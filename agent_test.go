@@ -1008,6 +1008,57 @@ func TestResolveInFlightWithoutResultAckReleasesOnce(t *testing.T) {
 	}
 }
 
+// TestRetriedResultKeepsSpoolChargeUntilAck verifies the retry lane's
+// accounting contract: a result whose write failed keeps the spool charge it
+// already carried (the retry lane does not re-enqueue), so exactly one
+// release happens when the re-sent result is finally acknowledged. Before
+// the fix the unhold released the charge and the final ack released it a
+// second time, driving byteUsage negative; the heartbeat then wrapped the
+// signed counter into a uint64 and reported a petabyte-scale spool.
+func TestRetriedResultKeepsSpoolChargeUntilAck(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := newResultQueueForAgentBytes(ctx, 1<<20)
+	s := &session{
+		ctx: ctx, topic: "agent:test", results: q,
+		writeCh: make(chan writeRequest, 1),
+	}
+	if !q.enqueue(outbound{event: "result", payload: json.RawMessage(`{}`)}) {
+		t.Fatal("enqueue failed")
+	}
+	w, err := s.queueResultFrame([]outbound{<-q.items}, "result", true)
+	if err != nil {
+		t.Fatalf("queueResultFrame: %v", err)
+	}
+	first := <-s.writeCh
+	putFrameBuffer(first.buf)
+	if err := s.resolveInFlight(w, errors.New("write failed")); err == nil {
+		t.Fatal("a failed write must report an error")
+	}
+	retried, ok := q.takeRetry()
+	if !ok {
+		t.Fatal("failed write must land in the retry lane")
+	}
+	w, err = s.queueResultFrame([]outbound{retried}, "result", true)
+	if err != nil {
+		t.Fatalf("queueResultFrame retry: %v", err)
+	}
+	second := <-s.writeCh
+	putFrameBuffer(second.buf)
+	if err := s.resolveInFlight(w, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := q.byteUsage.Load(); got != 0 {
+		t.Fatalf("byteUsage = %d after released retried result, want 0", got)
+	}
+	if got := q.depth.Load(); got != 0 {
+		t.Fatalf("depth = %d after released retried result, want 0", got)
+	}
+	if got := q.pendingAckCount(); got != 0 {
+		t.Fatalf("pendingAckCount = %d, want 0", got)
+	}
+}
+
 func TestFailedResultWriteClearsRejectionTracking(t *testing.T) {
 	s := &session{
 		ctx: context.Background(), results: testQueue(), writeCh: make(chan writeRequest, 1),

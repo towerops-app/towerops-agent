@@ -838,7 +838,7 @@ func (s *session) queueResultFrame(results []outbound, event string, spooled boo
 		// buffer.
 		bin, err := proto.Marshal(msg)
 		if err != nil {
-			s.unholdSpooled(results)
+			s.unringSpooled(results)
 			return nil, fmt.Errorf("encode %s frame: %w", frameEvent, err)
 		}
 		payload = bin
@@ -855,7 +855,7 @@ func (s *session) queueResultFrame(results []outbound, event string, spooled boo
 	buf, data, binaryFrame, envErr := marshalPhoenixEnvelope(
 		s.topic, frameEvent, s.joinRef, payload, &ref, s.v2, batched)
 	if envErr != nil {
-		s.unholdSpooled(results)
+		s.unringSpooled(results)
 		putFrameBuffer(buf)
 		return nil, fmt.Errorf("encode %s frame: %w", frameEvent, envErr)
 	}
@@ -868,7 +868,7 @@ func (s *session) queueResultFrame(results []outbound, event string, spooled boo
 	}, frameEvent) {
 		putFrameBuffer(buf)
 		s.trackPendingCleanup(ref, results)
-		s.unholdSpooled(results)
+		s.unringSpooled(results)
 		if s.ctx.Err() != nil {
 			return nil, s.sessionErr()
 		}
@@ -891,6 +891,16 @@ func (s *session) queueResultFrame(results []outbound, event string, spooled boo
 func (s *session) unholdSpooled(results []outbound) {
 	for _, result := range results {
 		s.results.unhold(result.sequence)
+	}
+}
+
+// unringSpooled removes held sequences for results returning to the retry
+// lane, which keeps the spool charge each retained payload already carries.
+// Releasing here would let the final ack release a charge that no longer
+// exists, driving byteUsage negative.
+func (s *session) unringSpooled(results []outbound) {
+	for _, result := range results {
+		s.results.unring(result.sequence)
 	}
 }
 
@@ -979,11 +989,13 @@ func (s *session) resolveInFlight(w *inFlightWrite, err error) error {
 }
 
 // retryResults puts a failed frame's results back at the head of the spool.
+// The retry lane keeps the charge each payload already carried, so the ring
+// entries come out without a release.
 func (s *session) retryResults(results []outbound) {
 	if len(results) == 0 {
 		return
 	}
-	s.unholdSpooled(results)
+	s.unringSpooled(results)
 	s.results.retryBatch(results)
 }
 
