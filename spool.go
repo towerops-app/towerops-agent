@@ -288,16 +288,29 @@ func (q *resultQueue) ackThrough(cumulative uint64) uint64 {
 // held entry was found and released, so a caller can skip a second release
 // for results that were never in the ring (issue 5151).
 func (q *resultQueue) dropSent(sequence uint64) bool {
-	if sequence == 0 {
+	entry, ok := q.takeSent(sequence)
+	if !ok {
 		return false
+	}
+	q.releaseLocked(entry, true)
+	return true
+}
+
+// takeSent removes one held entry from the sent ring and returns it, keeping
+// ordering dense. The caller decides the charge's fate: release it (the
+// payload is done or re-enters the spool through enqueue, which re-charges)
+// or keep it (the payload returns to the retry lane, which carries no charge
+// of its own and must keep the one it already holds).
+func (q *resultQueue) takeSent(sequence uint64) (outbound, bool) {
+	if sequence == 0 {
+		return outbound{}, false
 	}
 	q.sentMu.Lock()
 	defer q.sentMu.Unlock()
 	for i := range q.sentCount {
 		pos := (q.sentHead + i) % len(q.sent)
 		if q.sent[pos].sequence == sequence {
-			q.releaseLocked(q.sent[pos], true)
-			q.sent[pos] = outbound{}
+			entry := q.sent[pos]
 			// Keep ordering dense: shift the tail one slot forward.
 			for j := i + 1; j < q.sentCount; j++ {
 				from := (q.sentHead + j) % len(q.sent)
@@ -307,10 +320,10 @@ func (q *resultQueue) dropSent(sequence uint64) bool {
 			last := (q.sentHead + q.sentCount - 1) % len(q.sent)
 			q.sent[last] = outbound{}
 			q.sentCount--
-			return true
+			return entry, true
 		}
 	}
-	return false
+	return outbound{}, false
 }
 
 // releaseLocked frees a held result's capacity. returnBuf hands the pooled
@@ -334,30 +347,20 @@ func (q *resultQueue) releaseLocked(result outbound, returnBuf bool) {
 }
 
 // unhold removes one held sequence before its retry re-enters the spool. The
-// payload buffer is retained: the retry sends the exact same bytes.
+// charge is released because enqueue re-charges it; the payload buffer is
+// retained: the retry sends the exact same bytes.
 func (q *resultQueue) unhold(sequence uint64) {
-	if sequence == 0 {
-		return
+	if entry, ok := q.takeSent(sequence); ok {
+		q.releaseLocked(entry, false)
 	}
-	q.sentMu.Lock()
-	defer q.sentMu.Unlock()
-	for i := range q.sentCount {
-		pos := (q.sentHead + i) % len(q.sent)
-		if q.sent[pos].sequence == sequence {
-			q.releaseLocked(q.sent[pos], false)
-			q.sent[pos] = outbound{}
-			// Keep ordering dense: shift the tail one slot forward.
-			for j := i + 1; j < q.sentCount; j++ {
-				from := (q.sentHead + j) % len(q.sent)
-				to := (q.sentHead + j - 1) % len(q.sent)
-				q.sent[to] = q.sent[from]
-			}
-			last := (q.sentHead + q.sentCount - 1) % len(q.sent)
-			q.sent[last] = outbound{}
-			q.sentCount--
-			return
-		}
-	}
+}
+
+// unring removes one held sequence without releasing its charge: the retry
+// lane carries no charge of its own, so a result returning to it keeps the
+// budget its retained payload already holds. The ack or rejection that
+// settles the re-sent result releases it exactly once.
+func (q *resultQueue) unring(sequence uint64) {
+	_, _ = q.takeSent(sequence)
 }
 
 // releaseCapacity frees the retained capacity of a result without the sent
