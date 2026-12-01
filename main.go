@@ -53,9 +53,9 @@ func runMain(ctx context.Context, args []string) int {
 	trapBind := fs.String("trap-bind", envOrDefault("0.0.0.0", "TOWEROPS_TRAP_BIND"), "Address for the SNMP trap listener")
 	trapPort := fs.Uint("trap-port", envUint(162, "TOWEROPS_TRAP_PORT", "TRAP_PORT"), "UDP port for the SNMP trap listener")
 	trapCommunity := fs.String("trap-community", "", "Only accept traps carrying this community string (or set TOWEROPS_TRAP_COMMUNITY; default: any)")
-	hostKeysFile := fs.String("host-keys-file", envOrDefault(defaultHostKeysPath, "TOWEROPS_HOST_KEYS_FILE"), "Path to the SSH and TLS trust-on-first-use store")
+	hostKeysFile := fs.String("host-keys-file", envOrDefault(defaultHostKeysPath, "TOWEROPS_HOST_KEYS_FILE"), "Path to the MikroTik TLS trust-on-first-use store")
 	var forgetHostKeys stringListFlag
-	fs.Var(&forgetHostKeys, "forget-host-key", "Remove the stored SSH/TLS trust-on-first-use entry for ip:port and exit (repeatable; a running agent picks up the removal without a restart)")
+	fs.Var(&forgetHostKeys, "forget-host-key", "Remove the stored trust-on-first-use entries for ip:port and exit (repeatable; a running agent picks up the removal without a restart)")
 	legacyScheduling := fs.Bool("legacy-scheduling", envBool(false, "TOWEROPS_LEGACY_SCHEDULING"), "Run refreshed inventories once (rollback servers with periodic pushes only)")
 	snmpRate := fs.Uint("snmp-rate", envUint(0, "TOWEROPS_SNMP_RATE"), "Maximum SNMP request packets per second process-wide (0 disables)")
 	snmpDeviceRate := fs.Uint("snmp-device-rate", envUint(50, "TOWEROPS_SNMP_DEVICE_RATE"), "Maximum SNMP request packets per second per device (0 disables)")

@@ -50,13 +50,7 @@ func interopBytes(t *testing.T, fixtures map[string]string, name string) []byte 
 // checks their meaning with its actual decoder, following the trap golden test.
 func agentInteropMessages() map[string]proto.Message {
 	return map[string]proto.Message{
-		"heartbeat": &pb.AgentHeartbeat{
-			Version: "1.5.2", Hostname: "interop-agent", UptimeSeconds: 3600,
-			IpAddress: "192.0.2.10", Arch: "arm64", Container: true,
-			InterfaceSubnets: []string{"192.0.2.0/24"}, SchedulesJobs: true,
-			ReportsVantagePoint: true, SupportsConfigBackup: true,
-			ConfigBackupFeatures: []string{"plan_v1"},
-		},
+		"heartbeat":        interopHeartbeatWithRetiredFields(),
 		"heartbeat_legacy": &pb.AgentHeartbeat{Version: "1.4.0", Hostname: "legacy"},
 		"snmp_first": &pb.SnmpResult{
 			DeviceId: interopDeviceID, JobId: interopJobID, JobType: pb.JobType_DISCOVER,
@@ -74,19 +68,34 @@ func agentInteropMessages() map[string]proto.Message {
 			Sentences:       []*pb.MikrotikSentence{{Attributes: map[string]string{"name": "ether1", "comment": ""}}},
 			CommandFailures: []*pb.MikrotikCommandFailure{{Command: "/routing/bgp/session/print", Message: "not enough permissions"}},
 		},
-		"check":      &pb.CheckResult{CheckId: interopDeviceID, Output: "HTTP 200", ResponseTimeMs: 12.5, Timestamp: 1700000000},
-		"monitoring": &pb.MonitoringCheck{DeviceId: interopDeviceID, Status: "failure", Timestamp: 1700000000},
-		"backup_error": &pb.ConfigBackupResult{
-			DeviceId: interopDeviceID, JobId: interopJobID, ErrorCode: pb.ConfigBackupErrorCode_ENABLE_FAILED,
-			ErrorDetail: "privileged mode refused", HostKeyFingerprint: "SHA256:interop",
-			OsVersion: "17.3", Model: "lab", Identity: "edge", UserPolicies: []string{"read", "ssh"},
-			DurationMs: 250, Timestamp: 1700000000,
-		},
+		"check":               &pb.CheckResult{CheckId: interopDeviceID, Output: "HTTP 200", ResponseTimeMs: 12.5, Timestamp: 1700000000},
+		"monitoring":          &pb.MonitoringCheck{DeviceId: interopDeviceID, Status: "failure", Timestamp: 1700000000},
 		"credential_zero":     &pb.CredentialProbeResult{ProbeId: interopJobID, SysName: "first", Timestamp: 1700000000},
 		"credential_negative": &pb.CredentialProbeResult{ProbeId: interopJobID, MatchedIndex: -1, ErrorMessage: "timeout", Timestamp: 1700000000, DurationMs: 500},
 		"credential_min":      &pb.CredentialProbeResult{ProbeId: interopJobID, MatchedIndex: -2147483648},
 		"credential_max":      &pb.CredentialProbeResult{ProbeId: interopJobID, MatchedIndex: 2147483647},
 	}
+}
+
+// interopHeartbeatWithRetiredFields builds the "heartbeat" fixture as the
+// last build with config backups sent it: fields 11 (supports_config_backup)
+// and 12 (config_backup_features) are now reserved, so they ride as unknown
+// fields. Every known field set here is numbered below 11, so the unknown
+// fields marshal last and the bytes match the server's fixture, which proves
+// the server skips them.
+func interopHeartbeatWithRetiredFields() *pb.AgentHeartbeat {
+	hb := &pb.AgentHeartbeat{
+		Version: "1.5.2", Hostname: "interop-agent", UptimeSeconds: 3600,
+		IpAddress: "192.0.2.10", Arch: "arm64", Container: true,
+		InterfaceSubnets: []string{"192.0.2.0/24"}, SchedulesJobs: true,
+		ReportsVantagePoint: true,
+	}
+	retired := protowire.AppendTag(nil, 11, protowire.VarintType)
+	retired = protowire.AppendVarint(retired, 1)
+	retired = protowire.AppendTag(retired, 12, protowire.BytesType)
+	retired = protowire.AppendString(retired, "plan_v1")
+	hb.ProtoReflect().SetUnknown(retired)
+	return hb
 }
 
 // Raw field 2 values exercise int32's low-32-bit signed interpretation, not
@@ -181,13 +190,6 @@ func serverInteropMessages() map[string]proto.Message {
 			{JobId: "mikrotik:fixture", JobType: pb.JobType_MIKROTIK, DeviceId: interopDeviceID, IntervalSeconds: 30,
 				MikrotikDevice:   &pb.MikrotikDevice{Ip: "192.0.2.2", Port: 8729, Username: "fixture", Password: "fixture-password", UseSsl: true, SshPort: 2222},
 				MikrotikCommands: []*pb.MikrotikCommand{{Command: "/interface/print", Args: map[string]string{"detail": ""}, Words: []string{"?disabled=false", "?name=ether1", "?#|", "?name=ether1"}}}},
-			{JobId: "backup:fixture", JobType: pb.JobType_CONFIG_BACKUP, DeviceId: interopDeviceID,
-				ConfigBackup: &pb.ConfigBackupJob{Vendor: "cisco", Host: "192.0.2.3", SshPort: 22, Username: "fixture", Password: "fixture-password",
-					IncludeSecrets: true, ExpectedHostKeyFingerprint: "SHA256:fixture", TimeoutMs: 120000, MaxConfigBytes: 7340032, EnablePassword: "enable-fixture", PrivateKey: "fixture-key",
-					Plan: &pb.ConfigBackupPlan{Transport: pb.ConfigBackupTransport_CONFIG_BACKUP_TRANSPORT_SHELL, StepTimeoutMs: 20000, PagerPatterns: []string{"--More--"}, Steps: []*pb.ConfigBackupStep{
-						{Kind: pb.ConfigBackupStepKind_CONFIG_BACKUP_STEP_PRIVILEGED, Command: "enable", ExcludeOutput: true},
-						{Command: "show running-config", FallbackCommands: []string{"show configuration", "display current-configuration"}, Section: "config", IgnoreFailure: true},
-					}}}},
 		}},
 		"checks": &pb.CheckList{Checks: []*pb.Check{
 			{Id: interopDeviceID, CheckType: "http", IntervalSeconds: 60, TimeoutMs: 3000,

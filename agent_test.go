@@ -29,7 +29,6 @@ import (
 	"github.com/coder/websocket"
 	"github.com/gosnmp/gosnmp"
 	"github.com/towerops-app/towerops-agent/pb"
-	"golang.org/x/crypto/ssh"
 	"google.golang.org/protobuf/proto"
 	"pgregory.net/rapid"
 )
@@ -3065,9 +3064,6 @@ func TestRunSessionSendsImmediateHeartbeat(t *testing.T) {
 	if heartbeat.UptimeSeconds < 119 {
 		t.Errorf("heartbeat uptime_seconds = %d, want process uptime near 120s", heartbeat.UptimeSeconds)
 	}
-	if !slices.Equal(heartbeat.ConfigBackupFeatures, []string{"plan_v1"}) {
-		t.Errorf("heartbeat config_backup_features = %v, want [plan_v1]", heartbeat.ConfigBackupFeatures)
-	}
 
 	agtSendEvent(t, conn, topic, "restart", json.RawMessage(`{}`))
 	if err := <-done; !errors.Is(err, errRestartRequested) {
@@ -3937,7 +3933,6 @@ func TestSessionLoopFlushesQueuedResultsOnShutdown(t *testing.T) {
 		ping:     newWorkerPool(1),
 		checks:   newWorkerPool(1),
 		ubnt:     newWorkerPool(1),
-		backup:   newWorkerPool(1),
 		targets:  &targetGates{},
 	}
 	s := &session{
@@ -5378,11 +5373,6 @@ func TestJobTargetKey(t *testing.T) {
 			JobType:  pb.JobType_PING,
 			DeviceId: "dev-8",
 		}, "ping:device:dev-8"},
-		{"config backup gets its own namespace", &pb.AgentJob{
-			JobId:        "j11",
-			JobType:      pb.JobType_CONFIG_BACKUP,
-			ConfigBackup: &pb.ConfigBackupJob{Host: "10.0.0.1"},
-		}, "config_backup:10.0.0.1"},
 		{"credential probe keys on candidate ip", &pb.AgentJob{
 			JobId:   "j9",
 			JobType: pb.JobType_CREDENTIAL_PROBE,
@@ -5576,9 +5566,9 @@ func TestSequentialJobsOnSameTargetBothRun(t *testing.T) {
 	}
 }
 
-// Different job kinds on the same device must not serialize: a backup waits
-// behind no poll, and a ping behind neither. One job per kind runs
-// concurrently on the same target.
+// Different job kinds on the same device must not serialize: a MikroTik API
+// job waits behind no ping. One job per kind runs concurrently on the same
+// target.
 func TestDifferentKindsOnSameTargetRunConcurrently(t *testing.T) {
 	origJitter := dispatchJitterMax
 	dispatchJitterMax = 0
@@ -5586,15 +5576,12 @@ func TestDifferentKindsOnSameTargetRunConcurrently(t *testing.T) {
 
 	pools := testPools(t)
 
-	// Start a real engine ping, then submit a backup for the same device: it
-	// must not block on the ping's protocol-specific gate.
+	// Start a real engine ping, then submit a MikroTik job for the same
+	// device: it must not block on the ping's protocol-specific gate.
 	conn := tpTNewFakeICMPConn()
 	tpTUseFakeICMPConn(t, conn)
 	pingDone := make(chan struct{})
 	pingOut := testQueue()
-
-	pools.backup = newWorkerPool(1)
-	t.Cleanup(pools.backup.stop)
 
 	submitJob(context.Background(), &pb.AgentJob{
 		JobId:         "conc-ping",
@@ -5605,38 +5592,34 @@ func TestDifferentKindsOnSameTargetRunConcurrently(t *testing.T) {
 	}, pools, pingOut, func() { close(pingDone) }, false)
 	_ = tpTWaitSent(t, conn, 1)
 
-	backupRan := make(chan struct{})
+	mikrotikRan := make(chan struct{})
 	job := &pb.AgentJob{
-		JobId:   "conc-backup",
-		JobType: pb.JobType_CONFIG_BACKUP,
-		ConfigBackup: &pb.ConfigBackupJob{
-			Host:     "10.0.0.10",
-			Vendor:   "mikrotik",
-			Username: "u",
-		},
+		JobId:          "conc-mikrotik",
+		JobType:        pb.JobType_MIKROTIK,
+		MikrotikDevice: &pb.MikrotikDevice{Ip: "10.0.0.10", Username: "u"},
 	}
-	// The backup's dial is replaced by an instant failure so the test needs
-	// no SSH server; reaching executeConfigBackupJobCtx is the assertion.
-	origDial := sshDial
-	defer func() { sshDial = origDial }()
-	sshDial = func(context.Context, string, string, *ssh.ClientConfig) (*ssh.Client, error) {
-		close(backupRan)
+	// The API dial is replaced by an instant failure so the test needs no
+	// RouterOS device; reaching the dial is the assertion.
+	origDial := mikrotikDial
+	defer func() { mikrotikDial = origDial }()
+	mikrotikDial = func(context.Context, string, uint32, string, string, bool) (*mikrotikClient, error) {
+		close(mikrotikRan)
 		return nil, errors.New("dial stubbed")
 	}
 
-	backupDone := make(chan struct{})
-	submitJob(context.Background(), job, pools, testQueue(), func() { close(backupDone) }, false)
+	mikrotikDone := make(chan struct{})
+	submitJob(context.Background(), job, pools, testQueue(), func() { close(mikrotikDone) }, false)
 	select {
-	case <-backupRan:
+	case <-mikrotikRan:
 	case <-time.After(2 * time.Second):
-		t.Fatal("backup waited on the ping's gate — the kinds must not serialize")
+		t.Fatal("mikrotik job waited on the ping's gate; the kinds must not serialize")
 	}
 	// Let the coordinator finish before returning so it cannot race the
 	// cleanup that restores the package vars above.
 	select {
-	case <-backupDone:
+	case <-mikrotikDone:
 	case <-time.After(2 * time.Second):
-		t.Fatal("backup job never completed")
+		t.Fatal("mikrotik job never completed")
 	}
 	select {
 	case <-pingDone:
@@ -6121,7 +6104,7 @@ func TestPutFrameBufferDropsOversizedBuffers(t *testing.T) {
 	}
 
 	big := bytes.NewBuffer(make([]byte, 0, 2*maxPooledFrameBuffer))
-	big.WriteString("backup")
+	big.WriteString("discovery")
 	putFrameBuffer(big)
 	// An oversized buffer is left untouched for the GC instead of being
 	// reset and pooled.
@@ -6131,7 +6114,7 @@ func TestPutFrameBufferDropsOversizedBuffers(t *testing.T) {
 }
 
 func TestHandleMessageRefusesJobsDuringDrain(t *testing.T) {
-	for _, event := range []string{"jobs", "check_jobs", "discovery_job", "backup_job"} {
+	for _, event := range []string{"jobs", "check_jobs", "discovery_job"} {
 		t.Run(event, func(t *testing.T) {
 			pools := testPools(t)
 			pools.stopAccepting.Store(true)
@@ -6421,14 +6404,14 @@ func TestSessionLoopRetriesEarlyRejectionWithFullSpool(t *testing.T) {
 }
 
 func TestSubmitJobRefusesDuringSelfUpdateDrain(t *testing.T) {
-	for _, jobType := range []pb.JobType{pb.JobType_PING, pb.JobType_CONFIG_BACKUP} {
+	for _, jobType := range []pb.JobType{pb.JobType_PING, pb.JobType_MIKROTIK} {
 		for _, wait := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/wait=%t", jobType, wait), func(t *testing.T) {
 				pools := &jobPools{
-					ping: newWorkerPool(1), backup: newWorkerPool(1),
+					ping: newWorkerPool(1), mikrotik: newWorkerPool(1),
 					targets: &targetGates{},
 				}
-				t.Cleanup(func() { pools.ping.stop(); pools.backup.stop() })
+				t.Cleanup(func() { pools.ping.stop(); pools.mikrotik.stop() })
 				pools.stopAccepting.Store(true)
 				done := make(chan struct{}, 1)
 				accepted := submitJob(context.Background(), &pb.AgentJob{
@@ -6496,227 +6479,6 @@ func TestSubmitJobDispatchSaturated(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("no AGENT_BUSY notice for saturated dispatch")
 	}
-}
-
-func TestSubmitConfigBackupDispatchSaturated(t *testing.T) {
-	pools := &jobPools{
-		backup:  newWorkerPool(1),
-		notices: make(chan outbound, 4),
-		targets: &targetGates{},
-	}
-	t.Cleanup(func() { pools.backup.stop() })
-	for range cap(pools.backup.dispatch) {
-		if !pools.backup.acquireDispatch() {
-			t.Fatal("backup dispatch slot unexpectedly unavailable")
-		}
-	}
-	defer func() {
-		for range cap(pools.backup.dispatch) {
-			pools.backup.releaseDispatch()
-		}
-	}()
-
-	out := testQueue()
-	done := make(chan struct{})
-	job := &pb.AgentJob{
-		JobId:    "cb-saturated",
-		JobType:  pb.JobType_CONFIG_BACKUP,
-		DeviceId: "dev-sat",
-		ConfigBackup: &pb.ConfigBackupJob{
-			Host:     "192.0.2.1",
-			Username: "u",
-			Password: "p",
-		},
-	}
-	defer pools.targets.acquire(context.Background(), jobTargetKey(job))()
-	submitConfigBackupJob(context.Background(), job, pools, out, func() { close(done) }, false)
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("rejected backup dispatch did not run done")
-	}
-	result := wantResult[*pb.ConfigBackupResult](t, out, "config_backup_result", time.Second)
-	if result.ErrorCode != pb.ConfigBackupErrorCode_AGENT_BUSY {
-		t.Fatalf("error code = %v, want AGENT_BUSY", result.ErrorCode)
-	}
-}
-
-// Recurring backups wait for the device instead of failing AGENT_BUSY when
-// the one-shot dispatch slots are exhausted, matching submitJob's wait path.
-func TestSubmitConfigBackupWaitIgnoresDispatchSlots(t *testing.T) {
-	pools := &jobPools{
-		backup:  newWorkerPool(1),
-		notices: make(chan outbound, 4),
-		targets: &targetGates{},
-	}
-	t.Cleanup(func() { pools.backup.stop() })
-	for range cap(pools.backup.dispatch) {
-		pools.backup.acquireDispatch()
-	}
-	defer func() {
-		for range cap(pools.backup.dispatch) {
-			pools.backup.releaseDispatch()
-		}
-	}()
-	job := &pb.AgentJob{
-		JobId:        "cb-wait",
-		JobType:      pb.JobType_CONFIG_BACKUP,
-		DeviceId:     "dev-wait",
-		ConfigBackup: &pb.ConfigBackupJob{Host: "192.0.2.1", Username: "u", Password: "p", TimeoutMs: 50},
-	}
-	// Hold the device so the wait path parks on the gate until the job
-	// deadline.
-	defer pools.targets.acquire(context.Background(), jobTargetKey(job))()
-
-	out := testQueue()
-	if submitConfigBackupJob(context.Background(), job, pools, out, func() {}, true) {
-		t.Fatal("wait path reported success for a backup that never ran")
-	}
-	result := wantResult[*pb.ConfigBackupResult](t, out, "config_backup_result", time.Second)
-	if result.ErrorCode != pb.ConfigBackupErrorCode_TIMEOUT {
-		t.Fatalf("error code = %v (%q), want TIMEOUT from the gate wait", result.ErrorCode, result.ErrorDetail)
-	}
-}
-
-func TestSubmitConfigBackupWaitQueueHonorsJobDeadline(t *testing.T) {
-	origJitter := dispatchJitterMax
-	dispatchJitterMax = 0
-	pools := &jobPools{
-		backup:  newWorkerPool(1),
-		targets: &targetGates{},
-	}
-	sessionCtx, cancel := context.WithCancel(context.Background())
-	releaseWorker := make(chan struct{})
-	submitted := make(chan bool, 1)
-	submitFinished := make(chan struct{})
-	t.Cleanup(func() {
-		cancel()
-		close(releaseWorker)
-		select {
-		case <-submitFinished:
-		case <-time.After(time.Second):
-			t.Error("backup submission did not finish during cleanup")
-		}
-		pools.backup.stop()
-		dispatchJitterMax = origJitter
-	})
-	started := make(chan struct{})
-	if !pools.backup.submit(sessionCtx, func() { close(started); <-releaseWorker }) {
-		t.Fatal("backup pool rejected blocker")
-	}
-	<-started
-	for range cap(pools.backup.tasks) {
-		if !pools.backup.submit(sessionCtx, func() {}) {
-			t.Fatal("backup pool rejected task before its queue was full")
-		}
-	}
-
-	job := cbJob("192.0.2.1", 22)
-	job.ConfigBackup.TimeoutMs = 50
-	out := testQueue()
-	done := make(chan struct{})
-	go func() {
-		defer close(submitFinished)
-		submitted <- submitConfigBackupJob(sessionCtx, job, pools, out, func() { close(done) }, true)
-	}()
-	select {
-	case accepted := <-submitted:
-		if accepted {
-			t.Fatal("expired backup was admitted to the saturated queue")
-		}
-	case <-time.After(time.Second):
-		t.Fatal("backup queue admission stayed blocked after its job deadline")
-	}
-	select {
-	case <-done:
-	default:
-		t.Fatal("expired backup did not complete bookkeeping")
-	}
-	result := wantResult[*pb.ConfigBackupResult](t, out, "config_backup_result", time.Second)
-	if result.ErrorCode != pb.ConfigBackupErrorCode_TIMEOUT {
-		t.Fatalf("error code = %v (%q), want TIMEOUT from queue admission", result.ErrorCode, result.ErrorDetail)
-	}
-	release, _ := pools.targets.tryAcquire(jobTargetKey(job))
-	if release == nil {
-		t.Fatal("expired queue admission left the device gate held")
-	}
-	release()
-}
-
-// A recurring backup that is queued runs on the backup pool, reports its
-// result, and frees the device gate when it finishes.
-func TestSubmitConfigBackupWaitRuns(t *testing.T) {
-	origDial := sshDial
-	sshDial = func(context.Context, string, string, *ssh.ClientConfig) (*ssh.Client, error) {
-		return nil, errors.New("connection refused")
-	}
-	t.Cleanup(func() { sshDial = origDial })
-
-	pools := &jobPools{
-		backup:  newWorkerPool(1),
-		notices: make(chan outbound, 4),
-		targets: &targetGates{},
-	}
-	t.Cleanup(func() { pools.backup.stop() })
-	job := cbJob("192.0.2.1", 22)
-
-	out := testQueue()
-	done := make(chan struct{})
-	if !submitConfigBackupJob(context.Background(), job, pools, out, func() { close(done) }, true) {
-		t.Fatal("wait path rejected a backup on an open pool")
-	}
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("queued backup did not run done")
-	}
-	result := wantResult[*pb.ConfigBackupResult](t, out, "config_backup_result", time.Second)
-	if result.ErrorCode == pb.ConfigBackupErrorCode_AGENT_BUSY || result.ErrorCode == pb.ConfigBackupErrorCode_TIMEOUT {
-		t.Fatalf("error code = %v (%q), want the dial failure", result.ErrorCode, result.ErrorDetail)
-	}
-	// The task releases the gate just after done, so wait for it.
-	gateCtx, gateCancel := context.WithTimeout(context.Background(), time.Second)
-	defer gateCancel()
-	release := pools.targets.acquire(gateCtx, jobTargetKey(job))
-	if release == nil {
-		t.Fatal("device gate still held after the backup finished")
-	}
-	release()
-}
-
-// A recurring backup that gets the device gate but cannot be queued because
-// the backup pool has shut down must release the gate and report AGENT_BUSY.
-func TestSubmitConfigBackupWaitPoolClosed(t *testing.T) {
-	pools := &jobPools{
-		backup:  newWorkerPool(1),
-		notices: make(chan outbound, 4),
-		targets: &targetGates{},
-	}
-	pools.backup.stop()
-	job := &pb.AgentJob{
-		JobId:        "cb-closed",
-		JobType:      pb.JobType_CONFIG_BACKUP,
-		DeviceId:     "dev-closed",
-		ConfigBackup: &pb.ConfigBackupJob{Host: "192.0.2.1", Username: "u", Password: "p"},
-	}
-
-	out := testQueue()
-	doneCalls := 0
-	if submitConfigBackupJob(context.Background(), job, pools, out, func() { doneCalls++ }, true) {
-		t.Fatal("wait path reported success on a closed pool")
-	}
-	if doneCalls != 1 {
-		t.Fatalf("done called %d times, want 1", doneCalls)
-	}
-	result := wantResult[*pb.ConfigBackupResult](t, out, "config_backup_result", time.Second)
-	if result.ErrorCode != pb.ConfigBackupErrorCode_AGENT_BUSY {
-		t.Fatalf("error code = %v (%q), want AGENT_BUSY", result.ErrorCode, result.ErrorDetail)
-	}
-	release, _ := pools.targets.tryAcquire(jobTargetKey(job))
-	if release == nil {
-		t.Fatal("device gate still held after the rejected backup")
-	}
-	release()
 }
 
 func TestSubmitCheckRefusedDuringDrain(t *testing.T) {

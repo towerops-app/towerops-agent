@@ -465,9 +465,6 @@ func TestRuntimeSettingDefaults(t *testing.T) {
 	if got := checksPoolSize(); got != 11 {
 		t.Errorf("checksPoolSize = %d", got)
 	}
-	if got := backupPoolSize(); got != 8 {
-		t.Errorf("backupPoolSize = %d", got)
-	}
 
 	configureAgentRuntime(agentRuntimeConfig{})
 	if got := resultSpoolByteLimit(); got != defaultResultSpoolBytes {
@@ -1135,43 +1132,6 @@ func TestRecordAndDrainLocalAddr(t *testing.T) {
 		t.Errorf("empty channel must yield \"\": %q", got)
 	}
 }
-
-func TestShellCloseDeadlinePath(t *testing.T) {
-	// stdin that never drains: close abandons the write after
-	// shellWriteDeadline then unblocks when the channel closes.
-	fake := startFakeShellServer(t, "", "sw1> ", shellScript{})
-	defer fake.cleanup()
-	sess := cbShellSession(t, fake.addr, builtinPagerPatterns())
-	block := make(chan struct{})
-	sess.stdin = &cbBlockWriter{release: block}
-	done := make(chan struct{})
-	go func() {
-		sess.close()
-		close(done)
-	}()
-	time.Sleep(1100 * time.Millisecond) // let the deadline arm fire
-	close(block)
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("close hung past shellWriteDeadline")
-	}
-}
-
-type cbBlockWriter struct {
-	release chan struct{}
-	err     error
-}
-
-func (w *cbBlockWriter) Write(p []byte) (int, error) {
-	if w.release != nil {
-		<-w.release
-		w.release = nil
-	}
-	return len(p), w.err
-}
-
-func (w *cbBlockWriter) Close() error { return nil }
 
 func TestExecuteSnmpJobLimitedGetTimeout(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

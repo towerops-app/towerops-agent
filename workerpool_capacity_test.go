@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -272,4 +273,42 @@ func TestWorkerPoolRecurringRunsToResizedLimit(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatalf("running recurring tasks = %d of %d after resize; lane token capped the pool", pool.stats().Running, tasks)
 	}
+}
+
+// A waiting admission blocked on a full queue gives up when its context ends,
+// and hands back the busy count it took so a drain does not wait on it.
+func TestWorkerPoolWaitingAdmissionCancelledOnFullQueue(t *testing.T) {
+	pool := newWorkerPool(1)
+	defer pool.stop()
+
+	release := make(chan struct{})
+	started := make(chan struct{})
+	if !pool.submitMode(context.Background(), func() { close(started); <-release }, false) {
+		t.Fatal("first task rejected on an empty pool")
+	}
+	<-started
+	for range cap(pool.tasks) {
+		if !pool.submitMode(context.Background(), func() { <-release }, false) {
+			t.Fatal("one-shot submission rejected before the queue filled")
+		}
+	}
+	admitted := pool.busy.Load()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan bool, 1)
+	go func() {
+		result <- pool.admitLane(ctx, func() { t.Error("cancelled admission ran") }, true, false, laneOneShot)
+	}()
+	// The admission counts itself busy before it blocks on the queue send.
+	for pool.busy.Load() != admitted+1 {
+		runtime.Gosched()
+	}
+	cancel()
+	if <-result {
+		t.Fatal("cancelled admission was accepted")
+	}
+	if got := pool.busy.Load(); got != admitted {
+		t.Fatalf("busy = %d after the cancelled admission, want %d", got, admitted)
+	}
+	close(release)
 }

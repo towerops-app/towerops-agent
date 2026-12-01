@@ -272,7 +272,7 @@ const resultBatchFlushBytes = 256 << 10
 const resultBatchMaxEnvelopes = 500
 
 // batchableEvent reports whether a result is small enough to hold for the
-// batch window. Large discovery and backup frames go out alone immediately:
+// batch window. Large discovery frames go out alone immediately:
 // holding 8 MiB behind a 250 ms timer only delays their own write.
 func batchableEvent(event string, size int) bool {
 	if size > resultBatchFlushBytes/2 {
@@ -393,7 +393,7 @@ func (s *session) stageResults(lanes *[5][]outbound) {
 // more urgent. Without result_batch_v1 it is always the single highest-
 // priority result; with it, small results accumulate into one frame until
 // the byte target, a priority trap/ping arrives, or the flush timer fires.
-// Non-batchable bulk results (large discovery/backup frames) go out alone.
+// Non-batchable bulk results (large discovery frames) go out alone.
 func (s *session) nextResultFrame(lanes *[5][]outbound, flushDue bool) ([]outbound, string) {
 	// A server that did not negotiate result_batch_v1 gets one result per
 	// frame, highest priority first, as soon as it is staged. Holding a small

@@ -582,7 +582,7 @@ func TestFirstTickDelay(t *testing.T) {
 	// fires well within a session instead of up to a full interval later.
 	for _, iv := range []time.Duration{time.Hour, 24 * time.Hour} {
 		for i := range 64 {
-			id := fmt.Sprintf("backup:device-%d", i)
+			id := fmt.Sprintf("mikrotik:device-%d", i)
 			if delay := firstTickDelay(id, iv); delay < 0 || delay >= maxFirstTickDelay {
 				t.Fatalf("firstTickDelay(%q, %s) = %s, want within [0, %s)", id, iv, delay, maxFirstTickDelay)
 			}
@@ -641,16 +641,16 @@ func TestRecurringSchedulerLongIntervalRunsEachReconnect(t *testing.T) {
 	}
 }
 
-// Regression: an operator fixing a daily backup's credentials replaces the
-// assignment in place, and the new payload must run promptly rather than wait
-// out a hash offset of up to a day.
+// Regression: an operator fixing a daily MikroTik poll's credentials replaces
+// the assignment in place, and the new payload must run promptly rather than
+// wait out a hash offset of up to a day.
 func TestRecurringSchedulerChangedPayloadRunsImmediately(t *testing.T) {
 	clock := newManualScheduleClock()
 	scheduler := newRecurringScheduler(context.Background(), clock)
 	runs := make(chan scheduleInvocation, 2)
 
 	scheduler.replace(&scheduler.jobs, []scheduleSpec{
-		testScheduleSpec("backup:device-1", "bad-credentials", 24*time.Hour, runs),
+		testScheduleSpec("mikrotik:device-1", "bad-credentials", 24*time.Hour, runs),
 	})
 	fireFirstTickDelay(t, clock, 24*time.Hour)
 	first := nextInvocation(t, runs)
@@ -660,7 +660,7 @@ func TestRecurringSchedulerChangedPayloadRunsImmediately(t *testing.T) {
 	close(first.done)
 
 	scheduler.replace(&scheduler.jobs, []scheduleSpec{
-		testScheduleSpec("backup:device-1", "fixed-credentials", 24*time.Hour, runs),
+		testScheduleSpec("mikrotik:device-1", "fixed-credentials", 24*time.Hour, runs),
 	})
 	fixed := nextInvocation(t, runs)
 	// The next timer is the 24h interval, not a first-tick stagger.

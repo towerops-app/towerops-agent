@@ -18,18 +18,11 @@ Jobs the server can dispatch:
 - **SNMP discovery** - walks a device to enumerate sensors, interfaces and neighbours
 - **SNMP credential testing** - validates a credential set against a device before you save it
 - **ICMP monitoring** - reachability and round-trip time
-- **MikroTik RouterOS** - polling over the binary API, and configuration backup over the API or SSH `/export`.
+- **MikroTik RouterOS** - polling over the binary API.
   Every returned row is tagged with the command that produced it in the `__command` attribute.
   A command the device rejects is reported as a per-command failure (command and message, password
   redacted) and the job keeps the other commands' rows; the job-level error is set only when login or
   the connection fails, or when every command fails
-- **Configuration backup for every SSH vendor** - the server sends a backup plan
-  (a transport, an ordered command list, pager patterns and per-step timeouts)
-  and the agent executes it vendor-neutrally: each command on its own SSH exec
-  channel, or inside one interactive PTY shell where the agent learns the
-  device prompt, answers pager prompts, strips terminal escape sequences and
-  enters privileged mode with the job's enable password. MikroTik keeps its
-  built-in recipe and needs no plan
 - **LLDP topology** - LLDP-MIB walks that feed link discovery
 - **Service checks** - HTTP(S), TCP, DNS and TLS-certificate-expiry checks
 
@@ -44,7 +37,7 @@ Operational properties:
 - **Server driven** - assignment, schedule and credential changes take effect without restarting the agent
 - **Automatic reconnection** - exponential backoff with jitter, 1s to 10s
 - **Server-triggered update and restart** - see [Updating](#updating)
-- **Trust on first use** - SSH host keys and MikroTik TLS certificates are pinned on first contact
+- **Trust on first use** - MikroTik TLS certificates are pinned on first contact
 - **Trap forwarding survives reconnects** - the trap listener runs independently
   of the WebSocket session and queues up to 1000 traps while the agent is
   reconnecting
@@ -77,8 +70,8 @@ then to the system `ping` binary.
 
 The published image stores its trust-on-first-use data at
 `/data/known_hosts.json` and declares `/data` as a volume. Keep `/data` on a
-named volume or bind mount, as in the example, so SSH host keys and MikroTik TLS
-fingerprints remain pinned when the container is recreated.
+named volume or bind mount, as in the example, so MikroTik TLS fingerprints
+remain pinned when the container is recreated.
 
 For Compose, see [docker-compose.example.yml](docker-compose.example.yml).
 The Agents page in Towerops also generates a ready-to-paste Compose file with
@@ -95,7 +88,7 @@ Flags override their corresponding environment variables.
 | `TOWEROPS_LOG_LEVEL` | `--log-level` | `error`, `warn`, `info` or `debug` | `info` |
 | `TOWEROPS_LOG_FORMAT` | `--log-format` | `text` for human-readable lines, coloured only on a terminal, or `json` for structured records | `text` |
 | `TOWEROPS_INSECURE` | `--insecure` | Permit a plaintext `ws://` connection. Refused otherwise. | `false` |
-| `TOWEROPS_HOST_KEYS_FILE` | `--host-keys-file` | Path to the trust-on-first-use store for SSH host keys and MikroTik TLS fingerprints. The path is checked for writability at startup. | `./known_hosts.json` for a local binary; `/data/known_hosts.json` in the published image |
+| `TOWEROPS_HOST_KEYS_FILE` | `--host-keys-file` | Path to the trust-on-first-use store for MikroTik TLS fingerprints. The path is checked for writability at startup. | `./known_hosts.json` for a local binary; `/data/known_hosts.json` in the published image |
 | `TOWEROPS_TRAP_ENABLED` | `--trap-enabled` | Listen for SNMP traps | `false` |
 | `TOWEROPS_TRAP_BIND` | `--trap-bind` | Local address for the trap listener. Use `::` to receive traps from IPv6-only devices. | `0.0.0.0` |
 | `TOWEROPS_TRAP_PORT` | `--trap-port` | UDP port for the trap listener | `162` |
@@ -120,22 +113,22 @@ file instead of the environment and is preferred over `--token`, which is
 visible in the process table and warns on startup.
 
 `--forget-host-key <ip:port>` has no environment variable and may be repeated.
-It removes the `ssh:` and `tls:` trust-on-first-use entries (and any legacy
-un-namespaced entry) for that address from the `--host-keys-file` store and
-exits; no `--api-url` or `--token` is required. Use it after a RouterOS
-reinstall, certificate regeneration, or hardware swap instead of editing
-`known_hosts.json` by hand — the next job re-pins whatever the device
-presents, so run it only when the change is expected. In the published image:
+It removes the `tls:` trust-on-first-use entry (and any `ssh:` or legacy
+un-namespaced entry an older build stored) for that address from the
+`--host-keys-file` store and exits; no `--api-url` or `--token` is required.
+Use it after a RouterOS reinstall, certificate regeneration, or hardware swap
+instead of editing `known_hosts.json` by hand. The next job re-pins whatever
+the device presents, so run it only when the change is expected. In the published image:
 
 ```console
 docker run --rm -v towerops-agent-data:/data --entrypoint /usr/local/bin/towerops-agent \
-  ghcr.io/towerops-app/towerops-agent:latest --forget-host-key 192.0.2.10:22
+  ghcr.io/towerops-app/towerops-agent:latest --forget-host-key 192.0.2.10:8729
 ```
 
 ## Architecture
 
 ```
-Towerops server ──WebSocket/TLS──▶ agent ──▶ SNMP / ICMP / SSH / RouterOS API / HTTP
+Towerops server ──WebSocket/TLS──▶ agent ──▶ SNMP / ICMP / RouterOS API / HTTP
 ```
 
 1. The agent connects to `{TOWEROPS_API_URL}/socket/agent/websocket` and joins
@@ -144,8 +137,8 @@ Towerops server ──WebSocket/TLS──▶ agent ──▶ SNMP / ICMP / SSH /
    heartbeat. The server then sends revisioned per-device updates, with an
    atomic chunked full sync on join or after a rejected revision. Legacy
    servers can still push complete recurring `jobs` and `check_jobs`
-   inventories. Ad-hoc work uses the backwards-compatible `discovery_job` or
-   `backup_job` one-shot lanes.
+   inventories. Ad-hoc work uses the backwards-compatible `discovery_job`
+   one-shot lane.
 3. Recurring work uses a stable wall-clock phase derived from its assignment
    ID, spreading starts over the entire interval and preserving the phase
    across reconnects and fleet-wide inventory changes. One stable assignment
@@ -155,7 +148,7 @@ Towerops server ──WebSocket/TLS──▶ agent ──▶ SNMP / ICMP / SSH /
    of occupying a worker through every remaining request. Interactive overload
    remains visible to the server as an `AgentError`.
 5. Results enter a process-wide spool bounded by bytes and ordered into
-   priority lanes: pings and traps, checks, polls, then discovery and backups.
+   priority lanes: pings and traps, checks, polls, then discovery.
    Small results are batched for 250ms or up to 256 KiB. The agent retains each
    sequence until the server acknowledges persistent storage; a disconnect or
    socket-buffer loss therefore causes a replay rather than silent loss.
@@ -182,7 +175,7 @@ Towerops application version alone.
 | Component | Required behavior |
 |-----------|-------------------|
 | Towerops server | Populates recurring `AgentJob.interval_seconds`, pushes complete job/check inventories including empty lists, and clears completion claims when split-result frames are missing. |
-| Towerops agent | Schedules recurring work locally (`schedules_jobs`, available since 1.5.0), respects server result limits and advertises `plan_v1` for plan-driven backups. |
+| Towerops agent | Schedules recurring work locally (`schedules_jobs`, available since 1.5.0) and respects server result limits. |
 
 Use `--legacy-scheduling` only with an older rollback server that still
 periodically pushes work. The flag runs each received list once; it cannot
@@ -342,10 +335,10 @@ per-job detail.
 the published image, `/data` must be mounted persistently and the path should
 be `/data/known_hosts.json`.
 
-**SSH or MikroTik TLS connections refused.** The host key or certificate
-changed since it was pinned — a RouterOS reinstall, regenerated API-SSL
-certificate, or hardware swap all look like a MITM to the TOFU store. When the
-change is expected, remove the stale pin with `--forget-host-key <ip:port>`
+**MikroTik TLS connections refused.** The certificate changed since it was
+pinned. A RouterOS reinstall, regenerated API-SSL certificate, or hardware
+swap all look like a MITM to the TOFU store. When the change is expected,
+remove the stale pin with `--forget-host-key <ip:port>`
 (repeatable; see [Configuration](#configuration)) so the next job can re-pin.
 
 **ICMP checks or container startup failing.** Standard Docker already grants
@@ -371,22 +364,19 @@ addresses are still recorded against the organization.
 - The only listening socket is the optional trap listener. Traps are
   unauthenticated: restrict UDP 162 to your device network and set
   `TOWEROPS_TRAP_COMMUNITY` to filter on the community string.
-- SNMP community strings and SSH credentials are never logged.
-- **MikroTik TLS and SSH trust on first use.** RouterOS API-TLS and SSH
-  backup connections authenticate the device by pinning its certificate or
-  host-key fingerprint on first contact (`known_hosts.json`, see
-  `TOWEROPS_HOST_KEYS_FILE`). RouterOS serves a self-signed certificate, so
+- SNMP community strings and MikroTik credentials are never logged.
+- **MikroTik TLS trust on first use.** RouterOS API-TLS connections
+  authenticate the device by pinning its certificate fingerprint on first
+  contact (`known_hosts.json`, see `TOWEROPS_HOST_KEYS_FILE`). RouterOS serves a self-signed certificate, so
   the TLS handshake itself is not CA-verified: the first connection trusts
   whatever the device presents, and every later connection to the same
   address is rejected if the fingerprint changes. This protects against
   interception after first contact but not against an attacker present on
-  the very first connection — perform the first poll or backup on a trusted
-  network, or pre-seed `known_hosts.json` with the device's fingerprint. A
+  the very first connection. Perform the first poll on a trusted network, or
+  pre-seed `known_hosts.json` with the device's fingerprint. A
   rejected connection logs `TOFU`; run the agent with
   `--forget-host-key <ip:port>` to drop the stored entry and re-pin a
-  legitimately reinstalled or replaced device. Plan-driven configuration
-  backups over SSH use the same pinning for every vendor the server sends a
-  plan for, and advertise the `plan_v1` backup feature in the heartbeat.
+  legitimately reinstalled or replaced device.
 - Reporting a vulnerability: [SECURITY.md](SECURITY.md).
 
 ## License

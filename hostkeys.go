@@ -12,21 +12,20 @@ import (
 	"io"
 	"log/slog"
 	"maps"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
-
-	"golang.org/x/crypto/ssh"
 )
 
 const defaultHostKeysPath = "./known_hosts.json"
 
-// hostKeyStore implements trust-on-first-use (TOFU) for SSH host keys and TLS
-// cert fingerprints. Lookups and map mutation run under mu; the durable write
-// (marshal, fsync, rename) runs under saveMu so a sweep of new devices does
-// not serialize every SSH/TLS dial behind each other's fsyncs. gen counts map
+// hostKeyStore implements trust-on-first-use (TOFU) for TLS cert
+// fingerprints. Files written by older builds may also hold "ssh:" host key
+// entries; those still match, migrate and can be forgotten. Lookups and map
+// mutation run under mu; the durable write (marshal, fsync, rename) runs
+// under saveMu so a sweep of new devices does not serialize every TLS dial
+// behind each other's fsyncs. gen counts map
 // mutations and savedGen records the newest mutation a completed save covered.
 // pending maps each entry trusted or rewritten since the last save to the
 // generation that wrote it, so a match fails closed only on an entry that is
@@ -34,9 +33,9 @@ const defaultHostKeysPath = "./known_hosts.json"
 //
 // The file may also be edited out of process (--forget-host-key). base and
 // diskInfo record the file contents and identity this process last read or
-// wrote; before every write, and before rejecting a mismatched key or pinning
-// an algorithm, a changed file is three-way merged into keys so removals made
-// on disk are kept instead of being resurrected by the next save.
+// wrote; before every write, and before rejecting a mismatched key, a
+// changed file is three-way merged into keys so removals made on disk are
+// kept instead of being resurrected by the next save.
 type hostKeyStore struct {
 	path     string
 	mu       sync.Mutex
@@ -73,7 +72,7 @@ var hostKeyCreateTemp = func(dir, pattern string) (hostKeyTempFile, error) {
 }
 
 // initHostKeyStore installs the process-wide TOFU store, failing startup when
-// the path is unreadable or unwritable instead of the first SSH job.
+// the path is unreadable or unwritable instead of the first TLS dial.
 func initHostKeyStore(path string) error {
 	s := newHostKeyStore(path)
 	if s.loadErr != nil {
@@ -87,7 +86,7 @@ func initHostKeyStore(path string) error {
 }
 
 // getHostKeyStore returns the store installed by initHostKeyStore, which
-// runMain calls before any job can reach an SSH or TLS endpoint.
+// runMain calls before any job can reach a TLS endpoint.
 func getHostKeyStore() *hostKeyStore {
 	return globalHostKeys
 }
@@ -305,23 +304,14 @@ func (s *hostKeyStore) markPending(host string, gen uint64) {
 }
 
 // verify checks a fingerprint for host. Returns nil on match or first-use, error on mismatch.
-// Entries written through this path stay untyped; see verifySSHKey for the
-// typed SSH entries that pin HostKeyAlgorithms.
+// Entries written through this path stay untyped.
 func (s *hostKeyStore) verify(host, fingerprint string) error {
 	return s.verifyKey(host, fingerprint, "")
 }
 
-// verifySSHKey checks an SSH public key against the store under the "ssh:"
-// namespace, persisting it typed so pinnedKeyAlgorithm can restrict later
-// connections to the same key algorithm.
-func (s *hostKeyStore) verifySSHKey(host string, key ssh.PublicKey) error {
-	fingerprint := fmt.Sprintf("%x", sha256.Sum256(key.Marshal()))
-	return s.verifyKey(host, fingerprint, key.Type())
-}
-
 // storedHostKeyEntry renders a store value: a bare fingerprint for untyped
-// entries, or "<key type> <fingerprint>" for SSH keys so the pinned key's
-// algorithm survives a restart.
+// entries, or "<key type> <fingerprint>" for the typed SSH entries older
+// builds wrote.
 func storedHostKeyEntry(fingerprint, keyType string) string {
 	if keyType == "" {
 		return fingerprint
@@ -498,36 +488,6 @@ func (s *hostKeyStore) forget(host string) (bool, error) {
 		return false, fmt.Errorf("failed to persist host key removal for %s: %w", host, err)
 	}
 	return true, nil
-}
-
-// pinnedKeyAlgorithm returns the key type recorded for an ssh: host entry, or
-// "" when no typed entry exists, so callers can pin HostKeyAlgorithms.
-func (s *hostKeyStore) pinnedKeyAlgorithm(host string) string {
-	if s == nil {
-		return ""
-	}
-	// Pick up an out-of-process --forget-host-key first: a stale pin would
-	// fail the handshake on algorithm negotiation before the host key
-	// callback could notice the removal.
-	s.refresh()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.loadErr != nil {
-		return ""
-	}
-	if stored, ok := s.keys[host]; ok {
-		if keyType, _ := splitHostKeyEntry(stored); keyType != "" {
-			return keyType
-		}
-	}
-	return ""
-}
-
-// sshHostKeyCallback returns an ssh.HostKeyCallback that uses TOFU verification.
-func sshHostKeyCallback() ssh.HostKeyCallback {
-	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
-		return getHostKeyStore().verifySSHKey("ssh:"+remote.String(), key)
-	}
 }
 
 // tlsCertFingerprint returns the SHA-256 hex fingerprint of a DER-encoded certificate.

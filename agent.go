@@ -680,10 +680,10 @@ func (s *session) nextRef() string {
 // marshal copies that otherwise dominate allocation under result floods.
 var framePool = sync.Pool{New: func() any { return new(bytes.Buffer) }}
 
-// maxPooledFrameBuffer caps the buffers returned to framePool. A base64
-// config backup can grow a frame to several MiB; pooling it would pin that
-// memory and hand it to the next heartbeat, so oversized buffers are left
-// for the garbage collector instead.
+// maxPooledFrameBuffer caps the buffers returned to framePool. A discovery
+// report can grow a frame to several MiB; pooling it would pin that memory
+// and hand it to the next heartbeat, so oversized buffers are left for the
+// garbage collector instead.
 const maxPooledFrameBuffer = 64 << 10
 
 func putFrameBuffer(buf *bytes.Buffer) {
@@ -1307,20 +1307,16 @@ func (s *session) heartbeat() *pb.AgentHeartbeat {
 	}
 	localIPs, subnets := localVantagePoint()
 	hb := &pb.AgentHeartbeat{
-		Version:              version,
-		UptimeSeconds:        uint64(time.Since(processStart).Seconds()),
-		Arch:                 runtime.GOARCH,
-		Hostname:             s.hostname,
-		IpAddress:            s.ws.LocalIP(),
-		Container:            runningInContainer(),
-		SchedulesJobs:        localScheduling,
-		LocalIps:             localIPs,
-		InterfaceSubnets:     subnets,
-		ReportsVantagePoint:  true,
-		SupportsConfigBackup: true,
-		// The server dispatches plan-driven backups only to agents that
-		// advertise this feature; MikroTik backups need no plan.
-		ConfigBackupFeatures: []string{"plan_v1"},
+		Version:             version,
+		UptimeSeconds:       uint64(time.Since(processStart).Seconds()),
+		Arch:                runtime.GOARCH,
+		Hostname:            s.hostname,
+		IpAddress:           s.ws.LocalIP(),
+		Container:           runningInContainer(),
+		SchedulesJobs:       localScheduling,
+		LocalIps:            localIPs,
+		InterfaceSubnets:    subnets,
+		ReportsVantagePoint: true,
 		// Trap listener telemetry (issue 2754): the heartbeat is the only
 		// channel the listener's health can reach the server through.
 		TrapsEnabled:      trapsReportingEnabled.Load(),
@@ -1757,7 +1753,7 @@ func handleMessage(
 		}
 		applyJobList(ctx, msg.Event, &jobList, pools, out)
 
-	case "discovery_job", "backup_job":
+	case "discovery_job":
 		if pools.stopAccepting.Load() {
 			slog.Info("dropping one-shot jobs during "+intakeStopReason(ctx), "event", msg.Event)
 			return false, nil

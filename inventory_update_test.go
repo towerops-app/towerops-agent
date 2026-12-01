@@ -51,7 +51,6 @@ func TestInventoryFullSyncAppliesAtomically(t *testing.T) {
 		mikrotik: newWorkerPool(1),
 		ping:     newWorkerPool(1),
 		checks:   newWorkerPool(1),
-		backup:   newWorkerPool(1),
 		notices:  make(chan outbound, 1),
 		targets:  &targetGates{},
 	}
@@ -106,7 +105,6 @@ func TestInventoryIncrementalUpsertPreservesUnchanged(t *testing.T) {
 		mikrotik: newWorkerPool(1),
 		ping:     newWorkerPool(1),
 		checks:   newWorkerPool(1),
-		backup:   newWorkerPool(1),
 		notices:  make(chan outbound, 1),
 		targets:  &targetGates{},
 	}

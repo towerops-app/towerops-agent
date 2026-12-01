@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net"
 	"slices"
@@ -20,7 +19,6 @@ type jobPools struct {
 	mikrotik        *workerPool
 	ping            *workerPool
 	checks          *workerPool
-	backup          *workerPool
 	ubnt            *workerPool
 	notices         chan outbound
 	scheduler       *recurringScheduler
@@ -55,7 +53,7 @@ func (p *jobPools) loadSnapshots() []poolLoadSnapshot {
 		pool *workerPool
 	}{
 		{"snmp", p.snmp}, {"mikrotik", p.mikrotik}, {"ping", p.ping},
-		{"checks", p.checks}, {"backup", p.backup}, {"ubnt", p.ubnt},
+		{"checks", p.checks}, {"ubnt", p.ubnt},
 	}
 	loads := make([]poolLoadSnapshot, 0, len(definitions))
 	for _, definition := range definitions {
@@ -92,13 +90,13 @@ func (p *jobPools) pause() {
 }
 
 func (p *jobPools) all() []*workerPool {
-	return []*workerPool{p.snmp, p.mikrotik, p.ping, p.checks, p.backup, p.ubnt}
+	return []*workerPool{p.snmp, p.mikrotik, p.ping, p.checks, p.ubnt}
 }
 
 func (p *jobPools) stop(timeout time.Duration) []string {
 	pools := map[string]*workerPool{
 		"snmp": p.snmp, "mikrotik": p.mikrotik, "ping": p.ping, "checks": p.checks,
-		"backup": p.backup, "ubnt": p.ubnt,
+		"ubnt": p.ubnt,
 	}
 	done := make(chan string, len(pools))
 	for name, pool := range pools {
@@ -201,10 +199,6 @@ func submitJob(
 		return false
 	}
 	slog.Debug("starting job", "job_id", job.JobId, "type", job.JobType)
-
-	if job.JobType == pb.JobType_CONFIG_BACKUP {
-		return submitConfigBackupJob(ctx, job, pools, out, done, wait)
-	}
 
 	task := func(execute func()) func() {
 		return func() {
@@ -317,110 +311,19 @@ func submitJob(
 	return true
 }
 
-// submitConfigBackupJob dispatches a CONFIG_BACKUP job with its own deadline.
-// Unlike the shared path, the job context is created at dispatch — the server
-// starts its dispatch sweep when the job is sent, so the pool queue, the
-// jitter delay, and the per-target gate all count against the same budget as
-// the SSH work. A job that burns its budget waiting for the gate still reports
-// TIMEOUT rather than never answering.
-func submitConfigBackupJob(
-	ctx context.Context,
-	job *pb.AgentJob,
-	pools *jobPools,
-	out *resultQueue,
-	done func(),
-	wait bool,
-) bool {
-	jobCtx, cancel := context.WithTimeout(ctx, configBackupTimeout(job))
-	report := func(code pb.ConfigBackupErrorCode, detail string) {
-		sendResult(ctx, out, "config_backup_result", &pb.ConfigBackupResult{
-			DeviceId:    job.DeviceId,
-			JobId:       job.JobId,
-			ErrorCode:   code,
-			ErrorDetail: detail,
-			Timestamp:   time.Now().Unix(),
-		}, job.JobId)
-		slog.Warn("config backup not completed",
-			"job_id", job.JobId,
-			"device_id", job.DeviceId,
-			"error_code", code.String(),
-			"detail", detail,
-		)
-	}
-
-	// Read the jitter here, not inside the coordinator: it must not touch
-	// package globals that tests restore from cleanup.
-	delay := dispatchJitter()
-	key := jobTargetKey(job)
-	task := func(release func()) {
-		defer release()
-		defer done()
-		defer cancel()
-		executeConfigBackupJobCtx(ctx, jobCtx, job, out)
-	}
-
-	if wait {
-		// Recurring backups run on their scheduler goroutine like submitJob's
-		// wait path: the jitter, gate and queue waits are the backpressure,
-		// so a busy dispatcher delays the backup instead of failing it.
-		jitterDispatch(jobCtx, delay)
-		release := pools.targets.acquire(jobCtx, key)
-		if release == nil {
-			cancel()
-			report(pb.ConfigBackupErrorCode_TIMEOUT, "job deadline expired waiting for the device")
-			done()
-			return false
-		}
-		if !pools.backup.submitMode(jobCtx, func() { task(release) }, true) {
-			release()
-			timedOut := errors.Is(jobCtx.Err(), context.DeadlineExceeded)
-			cancel()
-			if timedOut {
-				report(pb.ConfigBackupErrorCode_TIMEOUT, "job deadline expired waiting for a worker")
-			} else {
-				report(pb.ConfigBackupErrorCode_AGENT_BUSY, "")
-			}
-			done()
-			return false
-		}
-		return true
-	}
-
-	// The gate is acquired by the coordinator rather than a worker, so a
-	// device already mid-backup doesn't pin a backup-pool slot other devices
-	// could use.
-	pools.backup.dispatchGated(jobCtx, ctx, pools.targets, key, delay, task,
-		func(reason dispatchFailure) {
-			cancel()
-			switch reason {
-			case dispatchCancelled:
-				report(pb.ConfigBackupErrorCode_TIMEOUT, "job deadline expired waiting for the device")
-			case dispatchBacklogged:
-				report(pb.ConfigBackupErrorCode_AGENT_BUSY, "backup dispatcher saturated")
-			default:
-				report(pb.ConfigBackupErrorCode_AGENT_BUSY, "")
-			}
-			done()
-		})
-	return true
-}
-
 // jobTargetKey identifies the device a job runs against so jobs for the same
 // target serialize. The device IP is preferred; jobs without one fall back to
 // the server-assigned device ID, then the job ID. The key is per protocol,
 // not per job type: every SNMP job (POLL, DISCOVER, CREDENTIAL_PROBE,
 // TEST_CREDENTIALS) shares the bare key so a device never serves two SNMP
-// walks at once. PING (ICMP), CONFIG_BACKUP (SSH) and MIKROTIK (RouterOS API)
-// each get a namespace — a stalled poll must not delay the outage signal a
-// ping delivers, and a backup queued behind a running poll can wait out the
-// poll's whole deadline, longer than the backup's dispatch budget.
+// walks at once. PING (ICMP) and MIKROTIK (RouterOS API) each get a
+// namespace, so a stalled poll cannot delay the outage signal a ping
+// delivers.
 func jobTargetKey(job *pb.AgentJob) string {
 	prefix := ""
 	switch job.JobType {
 	case pb.JobType_PING:
 		prefix = "ping:"
-	case pb.JobType_CONFIG_BACKUP:
-		prefix = "config_backup:"
 	case pb.JobType_MIKROTIK:
 		prefix = "mikrotik:"
 	}
@@ -429,9 +332,6 @@ func jobTargetKey(job *pb.AgentJob) string {
 	}
 	if job.MikrotikDevice != nil && job.MikrotikDevice.Ip != "" {
 		return prefix + hostPortKey(job.MikrotikDevice.Ip, job.MikrotikDevice.Port)
-	}
-	if job.ConfigBackup != nil && job.ConfigBackup.Host != "" {
-		return prefix + hostPortKey(job.ConfigBackup.Host, job.ConfigBackup.SshPort)
 	}
 	// Probe jobs carry the target in their candidates (snmp_device is nil):
 	// key on the shared address so a probe cannot run concurrently with a
