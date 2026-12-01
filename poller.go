@@ -78,7 +78,6 @@ func newProcessPoller(
 		mikrotik:        newWorkerPool(mikrotikPoolSize()),
 		ping:            newWorkerPool(pingPoolSize()),
 		checks:          newWorkerPool(checksPoolSize()),
-		backup:          newWorkerPool(backupPoolSize()),
 		ubnt:            newWorkerPool(ubntPoolSize()),
 		notices:         notices,
 		targets:         &targetGates{},
@@ -153,8 +152,6 @@ func checksPoolSize() int {
 	}
 	return 50
 }
-
-func backupPoolSize() int { return 8 }
 
 // UBNT discovery is a bounded UDP collection window: two workers is plenty
 // for sweeps that finish in a few seconds each.

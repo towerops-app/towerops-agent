@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -209,10 +208,11 @@ func TestInitHostKeyStore(t *testing.T) {
 	})
 }
 
-func TestSSHHostKeyCallbackLegacyAndNamespacedKeys(t *testing.T) {
-	original := globalHostKeys
-	t.Cleanup(func() { globalHostKeys = original })
-
+// TestHostKeyStoreLegacyAndNamespacedSSHKeys covers the "ssh:" entries older
+// builds wrote: a legacy un-namespaced entry still matches and migrates to the
+// typed namespaced form, a changed key is rejected under the namespaced name,
+// and a first use is stored typed and namespaced.
+func TestHostKeyStoreLegacyAndNamespacedSSHKeys(t *testing.T) {
 	trustedKey := hmTSSHPublicKey(t)
 	changedKey := hmTSSHPublicKey(t)
 	legacyAddress := "127.0.0.1:22"
@@ -227,22 +227,19 @@ func TestSSHHostKeyCallbackLegacyAndNamespacedKeys(t *testing.T) {
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	globalHostKeys = newHostKeyStore(path)
+	s := newHostKeyStore(path)
 
-	callback := sshHostKeyCallback()
-	legacyRemote := &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 22}
-	if err := callback("", legacyRemote, trustedKey); err != nil {
+	if err := hmTVerifySSHKey(s, "ssh:"+legacyAddress, trustedKey); err != nil {
 		t.Fatalf("legacy host key was rejected: %v", err)
 	}
-	if err := callback("", legacyRemote, changedKey); err == nil {
+	if err := hmTVerifySSHKey(s, "ssh:"+legacyAddress, changedKey); err == nil {
 		t.Fatal("changed legacy host key was accepted")
 	} else if !strings.Contains(err.Error(), "TOFU: host key changed for ssh:"+legacyAddress) {
 		t.Fatalf("mismatch error = %q, want namespaced host", err)
 	}
 
 	newAddress := "192.0.2.1:22"
-	newRemote := &net.TCPAddr{IP: net.ParseIP("192.0.2.1"), Port: 22}
-	if err := callback("", newRemote, changedKey); err != nil {
+	if err := hmTVerifySSHKey(s, "ssh:"+newAddress, changedKey); err != nil {
 		t.Fatalf("first-use host key was rejected: %v", err)
 	}
 	persistedData, err := os.ReadFile(path)
@@ -253,8 +250,8 @@ func TestSSHHostKeyCallbackLegacyAndNamespacedKeys(t *testing.T) {
 	if err := json.Unmarshal(persistedData, &persisted); err != nil {
 		t.Fatal(err)
 	}
-	// Entries are stored as "<key type> <fingerprint>" so the algorithm can be
-	// pinned on later dials; legacy entries migrate to this form on verify.
+	// Typed entries are stored as "<key type> <fingerprint>"; legacy entries
+	// migrate to this form on verify.
 	if got, want := persisted["ssh:"+legacyAddress], trustedKey.Type()+" "+legacyKeys[legacyAddress]; got != want {
 		t.Fatalf("legacy key migrated to %q = %q, want %q: %v", "ssh:"+legacyAddress, got, want, persisted)
 	}
@@ -370,6 +367,14 @@ func hmTSSHPublicKey(t *testing.T) ssh.PublicKey {
 		t.Fatalf("convert SSH key: %v", err)
 	}
 	return key
+}
+
+// hmTVerifySSHKey verifies key the way builds with SSH config backups did:
+// a typed entry under the caller's "ssh:" host, so tests can still seed and
+// match the entries those builds left in known_hosts.json.
+func hmTVerifySSHKey(s *hostKeyStore, host string, key ssh.PublicKey) error {
+	fingerprint := fmt.Sprintf("%x", sha256.Sum256(key.Marshal()))
+	return s.verifyKey(host, fingerprint, key.Type())
 }
 
 // hmTNewStore returns a store rooted in a fresh temp dir plus its path.
@@ -575,59 +580,6 @@ func TestHmSaveSuccessWritesAtomically(t *testing.T) {
 	}
 }
 
-// TestHostKeyStorePinnedKeyAlgorithm covers the typed store entry that lets
-// configBackupDial pin HostKeyAlgorithms: first-use records the
-// presented key type, legacy and untyped entries yield "" until a successful
-// verify migrates them, and a nil store is safe for pre-init calls.
-func TestHostKeyStorePinnedKeyAlgorithm(t *testing.T) {
-	s, _ := hmTNewStore(t)
-	key := hmTSSHPublicKey(t)
-	host := "ssh:192.0.2.7:22"
-
-	if got := s.pinnedKeyAlgorithm(host); got != "" {
-		t.Fatalf("unpinned host algorithm = %q, want empty", got)
-	}
-	if got := (*hostKeyStore)(nil).pinnedKeyAlgorithm(host); got != "" {
-		t.Fatalf("nil store algorithm = %q, want empty", got)
-	}
-
-	if err := s.verifySSHKey(host, key); err != nil {
-		t.Fatalf("first use failed: %v", err)
-	}
-	if got, want := s.pinnedKeyAlgorithm(host), ssh.KeyAlgoED25519; got != want {
-		t.Fatalf("pinned algorithm = %q, want %q", got, want)
-	}
-	if got, want := s.keys[host], ssh.KeyAlgoED25519+" "+fmt.Sprintf("%x", sha256.Sum256(key.Marshal())); got != want {
-		t.Fatalf("stored entry = %q, want %q", got, want)
-	}
-
-	// A TLS entry stores no key type, so it never pins SSH algorithms.
-	tlsHost := "tls:192.0.2.7:8729"
-	if err := s.verify(tlsHost, "certfp"); err != nil {
-		t.Fatalf("tls verify failed: %v", err)
-	}
-	if got := s.pinnedKeyAlgorithm(tlsHost); got != "" {
-		t.Fatalf("tls entry algorithm = %q, want empty", got)
-	}
-
-	// A legacy (un-namespaced) entry matches, then migrates to the typed
-	// namespaced form.
-	legacyHost := "ssh:192.0.2.8:22"
-	s.keys["192.0.2.8:22"] = fmt.Sprintf("%x", sha256.Sum256(key.Marshal()))
-	if got := s.pinnedKeyAlgorithm(legacyHost); got != "" {
-		t.Fatalf("legacy entry algorithm = %q, want empty before migration", got)
-	}
-	if err := s.verifySSHKey(legacyHost, key); err != nil {
-		t.Fatalf("legacy verify failed: %v", err)
-	}
-	if got := s.pinnedKeyAlgorithm(legacyHost); got != ssh.KeyAlgoED25519 {
-		t.Fatalf("post-migration algorithm = %q, want ssh-ed25519", got)
-	}
-	if _, ok := s.keys["192.0.2.8:22"]; ok {
-		t.Fatal("legacy entry was not migrated")
-	}
-}
-
 // TestHostKeyStoreForget covers the recovery path behind --forget-host-key:
 // "ip:port" clears the ssh:, tls: and legacy forms at once, a verbatim
 // namespaced key removes only itself, unknown hosts report not-found, and a
@@ -676,15 +628,14 @@ func TestHostKeyStoreForget(t *testing.T) {
 }
 
 // TestHostKeyStoreReadsDoNotWaitOnSave: with the durable write split behind
-// saveMu, map reads (pinnedKeyAlgorithm) and mismatch rejects must not block
+// saveMu, matches on durable entries and mismatch rejects must not block
 // behind another verify's in-flight fsync — only the mutating caller awaits
 // its save.
 func TestHostKeyStoreReadsDoNotWaitOnSave(t *testing.T) {
 	s, _ := hmTNewStore(t)
-	key := hmTSSHPublicKey(t)
 
-	// Seed a durable typed entry plus a plain entry for the mismatch check.
-	if err := s.verifySSHKey("ssh:192.0.2.10:22", key); err != nil {
+	// Seed a durable entry for the match and mismatch checks.
+	if err := s.verify("tls:192.0.2.10:8729", "fp10"); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
@@ -709,16 +660,20 @@ func TestHostKeyStoreReadsDoNotWaitOnSave(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- s.verifySSHKey("ssh:192.0.2.11:22", key)
+		done <- s.verify("tls:192.0.2.11:8729", "fp11")
 	}()
 	<-started // the first-use verify is now parked inside save()
 
 	fast := make(chan string, 2)
 	go func() {
-		fast <- s.pinnedKeyAlgorithm("ssh:192.0.2.10:22")
+		if err := s.verify("tls:192.0.2.10:8729", "fp10"); err != nil {
+			fast <- "match-rejected"
+		} else {
+			fast <- "match-accepted"
+		}
 	}()
 	go func() {
-		if err := s.verify("ssh:192.0.2.10:22", "different-fingerprint"); err != nil {
+		if err := s.verify("tls:192.0.2.10:8729", "different-fingerprint"); err != nil {
 			fast <- "mismatch-rejected"
 		} else {
 			fast <- "mismatch-accepted"
@@ -729,7 +684,7 @@ func TestHostKeyStoreReadsDoNotWaitOnSave(t *testing.T) {
 		select {
 		case got := <-fast:
 			switch got {
-			case ssh.KeyAlgoED25519, "mismatch-rejected":
+			case "match-accepted", "mismatch-rejected":
 			default:
 				t.Fatalf("unexpected read result %q", got)
 			}
@@ -742,7 +697,7 @@ func TestHostKeyStoreReadsDoNotWaitOnSave(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("first-use verify failed after release: %v", err)
 	}
-	if got := s.keys["ssh:192.0.2.11:22"]; got == "" {
+	if got := s.keys["tls:192.0.2.11:8729"]; got == "" {
 		t.Fatalf("new host key was not stored: %v", s.keys)
 	}
 }
@@ -804,7 +759,7 @@ func TestHostKeyStoreSavedGenCoverage(t *testing.T) {
 		// A typed namespaced entry seeded untyped migrates on verify.
 		s.keys["ssh:192.0.2.22:22"] = fp
 		failSaveCovered(t, s)
-		if err := s.verifySSHKey("ssh:192.0.2.22:22", key); err != nil {
+		if err := hmTVerifySSHKey(s, "ssh:192.0.2.22:22", key); err != nil {
 			t.Fatalf("expected nil for superseded migration failure, got %v", err)
 		}
 	})
@@ -815,7 +770,7 @@ func TestHostKeyStoreSavedGenCoverage(t *testing.T) {
 		fp := fmt.Sprintf("%x", sha256.Sum256(key.Marshal()))
 		s.keys["ssh:192.0.2.24:22"] = fp // untyped: written by an older release
 		failSave(t)
-		if err := s.verifySSHKey("ssh:192.0.2.24:22", key); err != nil {
+		if err := hmTVerifySSHKey(s, "ssh:192.0.2.24:22", key); err != nil {
 			t.Fatalf("untyped migration must not fail the verify: %v", err)
 		}
 		if s.keys["ssh:192.0.2.24:22"] != fp {
@@ -826,7 +781,7 @@ func TestHostKeyStoreSavedGenCoverage(t *testing.T) {
 	t.Run("typed-entry verify saves again when savedGen lags", func(t *testing.T) {
 		s, _ := hmTNewStore(t)
 		key := hmTSSHPublicKey(t)
-		if err := s.verifySSHKey("ssh:192.0.2.25:22", key); err != nil {
+		if err := hmTVerifySSHKey(s, "ssh:192.0.2.25:22", key); err != nil {
 			t.Fatalf("seed: %v", err)
 		}
 		// Mark the entry unsaved so the matching-entry path must save.
@@ -834,7 +789,7 @@ func TestHostKeyStoreSavedGenCoverage(t *testing.T) {
 		s.pending["ssh:192.0.2.25:22"] = s.gen
 		s.savedGen = 0
 		s.mu.Unlock()
-		if err := s.verifySSHKey("ssh:192.0.2.25:22", key); err != nil {
+		if err := hmTVerifySSHKey(s, "ssh:192.0.2.25:22", key); err != nil {
 			t.Fatalf("repeat verify failed: %v", err)
 		}
 	})
@@ -842,7 +797,7 @@ func TestHostKeyStoreSavedGenCoverage(t *testing.T) {
 	t.Run("typed-entry verify fails closed when the save fails", func(t *testing.T) {
 		s, _ := hmTNewStore(t)
 		key := hmTSSHPublicKey(t)
-		if err := s.verifySSHKey("ssh:192.0.2.26:22", key); err != nil {
+		if err := hmTVerifySSHKey(s, "ssh:192.0.2.26:22", key); err != nil {
 			t.Fatalf("seed: %v", err)
 		}
 		failSave(t)
@@ -850,7 +805,7 @@ func TestHostKeyStoreSavedGenCoverage(t *testing.T) {
 		s.pending["ssh:192.0.2.26:22"] = s.gen
 		s.savedGen = 0
 		s.mu.Unlock()
-		if err := s.verifySSHKey("ssh:192.0.2.26:22", key); err == nil {
+		if err := hmTVerifySSHKey(s, "ssh:192.0.2.26:22", key); err == nil {
 			t.Fatal("expected save failure to propagate")
 		}
 	})
@@ -884,14 +839,6 @@ func TestHostKeyStoreSavedGenCoverage(t *testing.T) {
 		}
 	})
 
-	t.Run("pinnedKeyAlgorithm returns empty on a broken store", func(t *testing.T) {
-		s, _ := hmTNewStore(t)
-		s.loadErr = errors.New("store unreadable")
-		s.keys["ssh:192.0.2.30:22"] = "ssh-ed25519 fp30"
-		if got := s.pinnedKeyAlgorithm("ssh:192.0.2.30:22"); got != "" {
-			t.Fatalf("pinnedKeyAlgorithm = %q, want empty", got)
-		}
-	})
 }
 
 // TestHostKeyStoreDirectorySyncFailureKeepsSavedEntry pins that a failed
@@ -1014,26 +961,6 @@ func TestHostKeyStoreRespectsOutOfProcessForget(t *testing.T) {
 	// A real mismatch is still rejected.
 	if err := daemon.verify("ssh:192.0.2.52:22", "attacker"); err == nil {
 		t.Fatal("mismatch accepted")
-	}
-}
-
-// TestHostKeyStorePinRefreshesAfterOutOfProcessForget: the pinned algorithm
-// is dropped once the entry is forgotten on disk, so a device with a new key
-// type can negotiate.
-func TestHostKeyStorePinRefreshesAfterOutOfProcessForget(t *testing.T) {
-	daemon, path := hmTNewStore(t)
-	key := hmTSSHPublicKey(t)
-	if err := daemon.verifySSHKey("ssh:192.0.2.53:22", key); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-	if got := daemon.pinnedKeyAlgorithm("ssh:192.0.2.53:22"); got != ssh.KeyAlgoED25519 {
-		t.Fatalf("pin = %q", got)
-	}
-	if code := runForgetHostKeys(path, []string{"192.0.2.53:22"}); code != 0 {
-		t.Fatalf("forget exit = %d", code)
-	}
-	if got := daemon.pinnedKeyAlgorithm("ssh:192.0.2.53:22"); got != "" {
-		t.Fatalf("pin after forget = %q, want empty", got)
 	}
 }
 

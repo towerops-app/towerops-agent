@@ -129,7 +129,7 @@ those fixtures.
 
 After upgrades, run the quality gates and exercise the binary against the
 actual Phoenix agent endpoint with disposable credentials. Cover complete
-and empty inventories, reconnect, probes and backups; a schema match or a
+and empty inventories, reconnect and probes; a schema match or a
 codec's own round trip is not interoperability proof. Release notifications
 require both bearer authentication and a timestamped HMAC over the exact
 body; do not disable the server verifier to accommodate CI.

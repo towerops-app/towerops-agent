@@ -525,14 +525,12 @@ func encodeOutbound(event string, msg proto.Message, jobID string) (outbound, bo
 }
 
 // usesReservedLane reports whether a result message carries data the server
-// cannot re-request — a discovery report or a config backup — and therefore
-// qualifies for the reserved spool lane.
+// cannot re-request (a discovery report) and therefore qualifies for the
+// reserved spool lane.
 func usesReservedLane(msg proto.Message) bool {
 	switch m := msg.(type) {
 	case *pb.SnmpResult:
 		return m.JobType == pb.JobType_DISCOVER
-	case *pb.ConfigBackupResult:
-		return true
 	default:
 		return false
 	}

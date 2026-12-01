@@ -331,9 +331,6 @@ func TestPollerDefaultsAndSizes(t *testing.T) {
 	if got := checksPoolSize(); got != 50 {
 		t.Errorf("checks pool = %d", got)
 	}
-	if got := backupPoolSize(); got != 8 {
-		t.Errorf("backup pool = %d", got)
-	}
 }
 
 func TestPollerLifecycle(t *testing.T) {

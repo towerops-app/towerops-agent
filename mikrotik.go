@@ -454,9 +454,9 @@ func mikrotikError(job *pb.AgentJob, msg string, ts int64) *pb.MikrotikResult {
 	}
 }
 
-// executeMikrotikJob handles a MikroTik API job including backup-via-SSH.
-// A nonzero job.DeadlineMs bounds the entire job — dial, commands and backup —
-// so a stalled device cannot pin a worker past the server's planned budget.
+// executeMikrotikJob handles a MikroTik API job. A nonzero job.DeadlineMs
+// bounds the entire job (dial and commands) so a stalled device cannot pin
+// a worker past the server's planned budget.
 func executeMikrotikJob(ctx context.Context, job *pb.AgentJob, out *resultQueue) {
 	dev := job.MikrotikDevice
 	if dev == nil {
@@ -564,11 +564,19 @@ func executeMikrotikJob(ctx context.Context, job *pb.AgentJob, out *resultQueue)
 }
 
 // sanitizeMikrotikFailure reduces a device's !trap or !fatal message to one
-// bounded line with the job password scrubbed, as classifyConfigBackupError
-// does.
+// bounded line with the job password scrubbed.
 func sanitizeMikrotikFailure(message, password string) string {
 	if password != "" {
 		message = strings.ReplaceAll(message, password, "***")
 	}
 	return firstLine(message, maxMikrotikFailureLen)
+}
+
+// firstLine keeps the text before the first newline, repaired to valid UTF-8
+// and truncated to max bytes.
+func firstLine(s string, max int) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	return truncateBytes(strings.ToValidUTF8(s, "\uFFFD"), max)
 }
