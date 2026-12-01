@@ -404,6 +404,18 @@ func TestHmNewHostKeyStoreUnreadablePath(t *testing.T) {
 	}
 }
 
+// A store that failed to load never merges the disk copy: it would replace
+// the pins it could not read with whatever parses now.
+func TestHmRefreshSkipsBrokenStore(t *testing.T) {
+	s := newHostKeyStore(t.TempDir())
+	if s.loadErr == nil {
+		t.Fatal("expected loadErr for unreadable store path")
+	}
+	if s.refresh() {
+		t.Fatal("refresh reported a change on a store that failed to load")
+	}
+}
+
 func TestHmNewHostKeyStoreCorruptJSONLoadErr(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "known_hosts.json")
 	if err := os.WriteFile(path, []byte("not json"), 0600); err != nil {
