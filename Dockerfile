@@ -22,8 +22,10 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 FROM cgr.dev/chainguard/wolfi-base:latest
 # ca-certificates-bundle is already in wolfi-base; only ping and setcap are
 # missing. libcap-utils is removed again in the same layer so the setcap
-# binary never ships in the released image.
-RUN apk upgrade --no-cache && apk add --no-cache iputils libcap-utils
+# binary never ships in the released image. iperf3 backs the THROUGHPUT_TEST
+# job's client mode (towerops issue 5499); the pure-Go fallback only measures
+# a bare TCP sink, not a real iperf3 -s peer.
+RUN apk upgrade --no-cache && apk add --no-cache iputils libcap-utils iperf3
 COPY --from=builder /app/towerops-agent /usr/local/bin/towerops-agent
 # wolfi's iputils ships no separate ping6 binary, and its `ping` resolves IPv6
 # targets itself - which is what the agent's exec fallback uses when ping6 is

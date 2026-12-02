@@ -79,6 +79,7 @@ func newProcessPoller(
 		ping:            newWorkerPool(pingPoolSize()),
 		checks:          newWorkerPool(checksPoolSize()),
 		ubnt:            newWorkerPool(ubntPoolSize()),
+		throughput:      newWorkerPool(1),
 		notices:         notices,
 		targets:         &targetGates{},
 		localScheduling: localScheduling,

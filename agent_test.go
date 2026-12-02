@@ -100,6 +100,7 @@ func testPools(t *testing.T) *jobPools {
 		ping:            newWorkerPool(4),
 		checks:          newWorkerPool(4),
 		ubnt:            newWorkerPool(2),
+		throughput:      newWorkerPool(1),
 		notices:         make(chan outbound, overloadNoticeQueueSize),
 		targets:         &targetGates{},
 		localScheduling: true,
@@ -115,6 +116,7 @@ func testPools(t *testing.T) *jobPools {
 		p.ping.stop()
 		p.checks.stop()
 		p.ubnt.stop()
+		p.throughput.stop()
 		p.pingEngine.shutdown()
 		if !p.scheduler.wait(time.Second) {
 			t.Error("scheduler did not stop")

@@ -54,6 +54,9 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Install iperf3
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends iperf3
+
       - name: Vet
         run: go vet ./...
 
