@@ -4,7 +4,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"net"
@@ -466,11 +465,8 @@ func TestThroughputIperf3LocalServer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	server := exec.Command(binary, "--server", "--one-off", "--bind", "127.0.0.1", "--port", fmt.Sprint(port))
-	stdout, err := server.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	server := exec.Command(binary, "--server", "--bind", "127.0.0.1", "--port", fmt.Sprint(port))
+	server.Stdout = os.Stderr
 	server.Stderr = os.Stderr
 	if err := server.Start(); err != nil {
 		t.Fatal(err)
@@ -491,26 +487,27 @@ func TestThroughputIperf3LocalServer(t *testing.T) {
 		}
 	}()
 
-	listening := make(chan bool, 1)
-	go func() {
-		scanner := bufio.NewScanner(stdout)
-		for scanner.Scan() {
-			if strings.Contains(scanner.Text(), "Server listening") {
-				listening <- true
-				return
-			}
+	// iperf3 versions differ on whether the listening line is stdout, stderr,
+	// or already buffered behind the first client. Probe the bound port instead;
+	// the server stays up until the real measurement because it is not --one-off.
+	listened := false
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && !listened {
+		select {
+		case err := <-waiting:
+			t.Fatalf("iperf3 server exited before listening: %v", err)
+		default:
 		}
-		listening <- false
-	}()
-	select {
-	case ok := <-listening:
-		if !ok {
-			t.Fatal("iperf3 server exited before listening")
+		conn, err := net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", port), 100*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			listened = true
+			break
 		}
-	case err := <-waiting:
-		t.Fatalf("iperf3 server exited before listening: %v", err)
-	case <-time.After(3 * time.Second):
-		t.Fatal("iperf3 server did not report its listener")
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !listened {
+		t.Fatal("iperf3 server did not listen on its probe port")
 	}
 
 	job := &pb.AgentJob{
