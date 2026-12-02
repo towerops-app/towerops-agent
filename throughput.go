@@ -445,9 +445,16 @@ func measureThroughputTCP(ctx context.Context, cfg throughputConfig, result *pb.
 	if err != nil {
 		return classifyThroughputDialError(err)
 	}
+	return measureThroughputConn(ctx, cfg, conn, result)
+}
+
+// measureThroughputConn reads the fallback measurement from an already
+// connected stream. Tests use this seam for deterministic read failures.
+func measureThroughputConn(ctx context.Context, cfg throughputConfig, conn net.Conn, result *pb.ThroughputTestResult) error {
 	defer func() { _ = conn.Close() }()
 
-	deadline := time.Now().Add(cfg.duration)
+	started := time.Now()
+	deadline := started.Add(cfg.duration)
 	var bytesRead int64
 	buf := make([]byte, 64*1024)
 	for {
@@ -474,10 +481,7 @@ func measureThroughputTCP(ctx context.Context, cfg throughputConfig, result *pb.
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	elapsed := cfg.duration - time.Until(deadline)
-	if elapsed <= 0 {
-		elapsed = cfg.duration
-	}
+	elapsed := max(time.Since(started), time.Nanosecond)
 	result.ThroughputMbps = float64(bytesRead) * 8 / elapsed.Seconds() / 1e6
 	return nil
 }

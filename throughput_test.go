@@ -5,7 +5,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -582,4 +584,378 @@ func TestHeartbeatSupportsThroughputTest(t *testing.T) {
 	if !hb.SupportsThroughputTest {
 		t.Error("heartbeat does not advertise supports_throughput_test")
 	}
+}
+
+func throughputJob(id, target string) *pb.AgentJob {
+	return &pb.AgentJob{
+		JobId:    id,
+		DeviceId: "dev-1",
+		JobType:  pb.JobType_THROUGHPUT_TEST,
+		ThroughputTest: &pb.ThroughputTestJob{
+			Target:          target,
+			DurationSeconds: 1,
+		},
+	}
+}
+
+func TestSubmitJobRoutesThroughputTest(t *testing.T) {
+	pools := testPools(t)
+	out := testQueue()
+	done := make(chan struct{})
+
+	if !submitJob(context.Background(), throughputJob("job-tp-route", ""), pools, out, func() { close(done) }, false) {
+		t.Fatal("throughput job was not admitted")
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("throughput task never finished")
+	}
+	result := wantResult[*pb.ThroughputTestResult](t, out, "throughput_test_result", 5*time.Second)
+	if result.Ok || !strings.Contains(result.ErrorMessage, "no target") {
+		t.Errorf("result = ok %v error %q, want the missing-target failure", result.Ok, result.ErrorMessage)
+	}
+}
+
+func TestThroughputJobSessionCancellation(t *testing.T) {
+	job := throughputJob("job-tp-cancel-before", "192.0.2.1")
+	out := testQueue()
+	sessionCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	executeThroughputJobCtx(sessionCtx, context.Background(), job, out)
+	select {
+	case result := <-out.items:
+		t.Fatalf("canceled session queued %+v", result)
+	default:
+	}
+
+	stubIperf3(t, "")
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	sessionCtx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	accepted := make(chan struct{})
+	go func() {
+		conn, err := ln.Accept()
+		if err == nil {
+			cancel()
+			_ = conn.Close()
+		}
+		close(accepted)
+	}()
+	addr := ln.Addr().(*net.TCPAddr)
+	job = throughputJob("job-tp-cancel-after", addr.IP.String())
+	job.ThroughputTest.Port = uint32(addr.Port)
+	executeThroughputJobCtx(sessionCtx, context.Background(), job, out)
+	<-accepted
+	select {
+	case result := <-out.items:
+		t.Fatalf("session canceled during measurement queued %+v", result)
+	default:
+	}
+}
+
+func TestSubmitThroughputJobUnavailablePool(t *testing.T) {
+	pools := testPools(t)
+	throughputPool := pools.throughput
+	pools.throughput = nil
+	t.Cleanup(func() { pools.throughput = throughputPool })
+	out := testQueue()
+	done := false
+
+	if submitThroughputJob(context.Background(), throughputJob("job-tp-no-pool", "192.0.2.1"), pools, out, func() { done = true }, false) {
+		t.Fatal("job was admitted without a throughput pool")
+	}
+	if !done {
+		t.Fatal("done callback was not run")
+	}
+	result := wantResult[*pb.ThroughputTestResult](t, out, "throughput_test_result", 5*time.Second)
+	if !strings.Contains(result.ErrorMessage, "dispatcher unavailable") {
+		t.Errorf("error_message = %q, want dispatcher unavailable", result.ErrorMessage)
+	}
+}
+
+func TestSubmitThroughputJobWaitSuccess(t *testing.T) {
+	pools := testPools(t)
+	out := testQueue()
+	done := make(chan struct{})
+
+	if !submitThroughputJob(context.Background(), throughputJob("job-tp-wait", ""), pools, out, func() { close(done) }, true) {
+		t.Fatal("waiting throughput job was not admitted")
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("waiting throughput task never finished")
+	}
+	_ = wantResult[*pb.ThroughputTestResult](t, out, "throughput_test_result", 5*time.Second)
+}
+
+func TestSubmitThroughputJobQueueRefusals(t *testing.T) {
+	t.Run("waiting pool refusal", func(t *testing.T) {
+		pools := testPools(t)
+		pools.throughput.pause()
+		out := testQueue()
+		done := false
+		if submitThroughputJob(context.Background(), throughputJob("job-tp-wait-full", "192.0.2.1"), pools, out, func() { done = true }, true) {
+			t.Fatal("paused pool admitted a waiting throughput job")
+		}
+		if !done {
+			t.Fatal("done callback was not run")
+		}
+		result := wantResult[*pb.ThroughputTestResult](t, out, "throughput_test_result", 5*time.Second)
+		if !strings.Contains(result.ErrorMessage, "dispatcher saturated") {
+			t.Errorf("error_message = %q, want dispatcher saturated", result.ErrorMessage)
+		}
+	})
+
+	t.Run("waiting deadline", func(t *testing.T) {
+		pools := testPools(t)
+		out := testQueue()
+		done := false
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+		if submitThroughputJob(ctx, throughputJob("job-tp-wait-deadline", "192.0.2.1"), pools, out, func() { done = true }, true) {
+			t.Fatal("expired context admitted a waiting throughput job")
+		}
+		if !done {
+			t.Fatal("done callback was not run")
+		}
+	})
+
+	t.Run("nonwaiting pool refusal", func(t *testing.T) {
+		pools := testPools(t)
+		pools.throughput.pause()
+		out := testQueue()
+		done := false
+		if submitThroughputJob(context.Background(), throughputJob("job-tp-nowait-full", "192.0.2.1"), pools, out, func() { done = true }, false) {
+			t.Fatal("paused pool admitted a throughput job")
+		}
+		if !done {
+			t.Fatal("done callback was not run")
+		}
+		result := wantResult[*pb.ThroughputTestResult](t, out, "throughput_test_result", 5*time.Second)
+		if !strings.Contains(result.ErrorMessage, "dispatcher saturated") {
+			t.Errorf("error_message = %q, want dispatcher saturated", result.ErrorMessage)
+		}
+	})
+}
+
+func TestBoundedBufferRetainsOnlyThePrefix(t *testing.T) {
+	buf := boundedBuffer{limit: 3}
+	if n, err := buf.Write([]byte("ab")); n != 2 || err != nil {
+		t.Fatalf("first write = %d, %v", n, err)
+	}
+	if n, err := buf.Write([]byte("cdef")); n != 4 || err != nil {
+		t.Fatalf("second write = %d, %v", n, err)
+	}
+	if n, err := buf.Write([]byte("z")); n != 1 || err != nil {
+		t.Fatalf("full write = %d, %v", n, err)
+	}
+	if got := string(buf.Bytes()); got != "abc" {
+		t.Errorf("buffer = %q, want abc", got)
+	}
+}
+
+func TestMeasureThroughputIperf3FailureBranches(t *testing.T) {
+	cfg := throughputConfig{
+		target:         "192.0.2.1",
+		port:           5201,
+		protocol:       pb.ThroughputProtocol_THROUGHPUT_PROTOCOL_TCP,
+		direction:      pb.ThroughputDirection_THROUGHPUT_DIRECTION_DOWNLOAD,
+		duration:       time.Second,
+		streams:        1,
+		connectTimeout: time.Second,
+	}
+
+	run := func(stdout, stderr string, exitCode int) error {
+		binary := writeFakeIperf3(t, stdout, stderr, exitCode)
+		return measureThroughputIperf3(context.Background(), binary, cfg, &pb.ThroughputTestResult{})
+	}
+
+	if err := run("", "backend failed\nmore detail", 1); err == nil || !strings.Contains(err.Error(), "backend failed") {
+		t.Errorf("stderr failure = %v", err)
+	}
+	if err := run("not an error document", "", 1); err == nil || !strings.Contains(err.Error(), "exit status 1") {
+		t.Errorf("exit failure = %v", err)
+	}
+	if err := run(`{"error":"refused despite success"}`, "", 0); err == nil || !strings.Contains(err.Error(), "refused despite success") {
+		t.Errorf("successful error document = %v", err)
+	}
+}
+
+func TestMeasureThroughputIperf3ContextKillsProcess(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "iperf3")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nsleep 5\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	cfg := throughputConfig{
+		target:         "192.0.2.1",
+		port:           5201,
+		protocol:       pb.ThroughputProtocol_THROUGHPUT_PROTOCOL_TCP,
+		direction:      pb.ThroughputDirection_THROUGHPUT_DIRECTION_DOWNLOAD,
+		duration:       time.Second,
+		streams:        1,
+		connectTimeout: time.Second,
+	}
+	if err := measureThroughputIperf3(ctx, path, cfg, &pb.ThroughputTestResult{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("error = %v, want context deadline exceeded", err)
+	}
+}
+
+func TestApplyIperf3EndFallbackFields(t *testing.T) {
+	binary := writeFakeIperf3(t, `{
+		"end": {
+			"sum": {"bits_per_second": 100000000},
+			"sum_sent": {"bits_per_second": 0, "retransmits": 7},
+			"sum_received": {"bits_per_second": 0}
+		}
+	}`, "", 0)
+	cfg := throughputConfig{
+		target:         "192.0.2.1",
+		port:           5201,
+		protocol:       pb.ThroughputProtocol_THROUGHPUT_PROTOCOL_TCP,
+		direction:      pb.ThroughputDirection_THROUGHPUT_DIRECTION_UPLOAD,
+		duration:       time.Second,
+		streams:        1,
+		connectTimeout: time.Second,
+	}
+	result := &pb.ThroughputTestResult{}
+	if err := measureThroughputIperf3(context.Background(), binary, cfg, result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Retransmits != 7 {
+		t.Errorf("retransmits = %v, want sum_sent fallback 7", result.Retransmits)
+	}
+	if result.ThroughputMbps != 100 {
+		t.Errorf("throughput_mbps = %v, want sum fallback 100", result.ThroughputMbps)
+	}
+}
+
+type throughputScriptRead struct {
+	n   int
+	err error
+}
+
+type throughputScriptConn struct {
+	reads []throughputScriptRead
+}
+
+func (c *throughputScriptConn) Read(p []byte) (int, error) {
+	if len(c.reads) == 0 {
+		return 0, io.EOF
+	}
+	read := c.reads[0]
+	c.reads = c.reads[1:]
+	if read.n > 0 {
+		p[0] = 'x'
+	}
+	return read.n, read.err
+}
+
+func (c *throughputScriptConn) Write(p []byte) (int, error) { return len(p), nil }
+func (c *throughputScriptConn) Close() error                { return nil }
+func (c *throughputScriptConn) LocalAddr() net.Addr         { return nil }
+func (c *throughputScriptConn) RemoteAddr() net.Addr        { return nil }
+func (c *throughputScriptConn) SetDeadline(time.Time) error { return nil }
+func (c *throughputScriptConn) SetReadDeadline(time.Time) error {
+	return nil
+}
+func (c *throughputScriptConn) SetWriteDeadline(time.Time) error {
+	return nil
+}
+
+func throughputFallbackConfig() throughputConfig {
+	return throughputConfig{
+		target:         "192.0.2.1",
+		port:           5201,
+		protocol:       pb.ThroughputProtocol_THROUGHPUT_PROTOCOL_TCP,
+		direction:      pb.ThroughputDirection_THROUGHPUT_DIRECTION_DOWNLOAD,
+		duration:       100 * time.Millisecond,
+		streams:        1,
+		connectTimeout: time.Second,
+	}
+}
+
+func TestMeasureThroughputConnReadBranches(t *testing.T) {
+	cfg := throughputFallbackConfig()
+	result := &pb.ThroughputTestResult{}
+	eofConn := &throughputScriptConn{reads: []throughputScriptRead{{n: 1}, {err: io.EOF}}}
+	if err := measureThroughputConn(context.Background(), cfg, eofConn, result); err != nil {
+		t.Fatalf("EOF measurement: %v", err)
+	}
+	if result.ThroughputMbps <= 0 {
+		t.Errorf("throughput_mbps = %v, want positive", result.ThroughputMbps)
+	}
+
+	boom := errors.New("read boom")
+	err := measureThroughputConn(context.Background(), cfg, &throughputScriptConn{reads: []throughputScriptRead{{err: boom}}}, &pb.ThroughputTestResult{})
+	if !errors.Is(err, boom) {
+		t.Errorf("generic read error = %v, want %v", err, boom)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err = measureThroughputConn(ctx, cfg, &throughputScriptConn{reads: []throughputScriptRead{{err: boom}}}, &pb.ThroughputTestResult{})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled read error = %v, want context canceled", err)
+	}
+
+	err = measureThroughputConn(ctx, cfg, &throughputScriptConn{reads: []throughputScriptRead{{err: errTimeoutForTest{}}}}, &pb.ThroughputTestResult{})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("post-loop context error = %v, want context canceled", err)
+	}
+}
+
+func TestMeasureThroughputConnNonpositiveDuration(t *testing.T) {
+	cfg := throughputFallbackConfig()
+	cfg.duration = -time.Nanosecond
+	if err := measureThroughputConn(context.Background(), cfg, &throughputScriptConn{}, &pb.ThroughputTestResult{}); err != nil {
+		t.Fatalf("nonpositive duration: %v", err)
+	}
+}
+
+func TestClassifyThroughputDialErrorBranches(t *testing.T) {
+	addr := &net.TCPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 5201}
+	timeout := &net.OpError{Op: "dial", Net: "tcp", Addr: addr, Err: errTimeoutForTest{}}
+	if err := classifyThroughputDialError(timeout); err == nil || !strings.Contains(err.Error(), "connect to 192.0.2.1:5201 timed out") {
+		t.Errorf("timeout classification = %v", err)
+	}
+
+	plain := errors.New("plain dial failure")
+	if err := classifyThroughputDialError(plain); !errors.Is(err, plain) {
+		t.Errorf("default classification = %v, want the original error", err)
+	}
+	if got := dialTarget(plain); got != "target" {
+		t.Errorf("dialTarget = %q, want target", got)
+	}
+}
+
+func TestApplyJobDeltaSubmitClosure(t *testing.T) {
+	pools := testPools(t)
+	out := testQueue()
+	job := throughputJob("job-tp-scheduled", "")
+	pools.scheduler.applyJobDelta([]*pb.AgentJob{job}, nil, pools, out)
+
+	pools.scheduler.mu.Lock()
+	entry := pools.scheduler.jobs[job.JobId]
+	pools.scheduler.mu.Unlock()
+	if entry == nil {
+		t.Fatal("job delta did not install the schedule entry")
+	}
+	done := make(chan struct{})
+	if !entry.spec.submit(context.Background(), func() { close(done) }) {
+		t.Fatal("scheduled throughput job was not admitted")
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("scheduled throughput job never finished")
+	}
+	_ = wantResult[*pb.ThroughputTestResult](t, out, "throughput_test_result", 5*time.Second)
 }
