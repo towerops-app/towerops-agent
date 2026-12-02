@@ -15,11 +15,15 @@ import (
 // jobPools holds the worker pools for each job type and the per-target
 // semaphores that serialize jobs for the same device across all of them.
 type jobPools struct {
-	snmp            *workerPool
-	mikrotik        *workerPool
-	ping            *workerPool
-	checks          *workerPool
-	ubnt            *workerPool
+	snmp     *workerPool
+	mikrotik *workerPool
+	ping     *workerPool
+	checks   *workerPool
+	ubnt     *workerPool
+	// One throughput worker: the job type is single-flight per agent (a
+	// second job is refused AGENT_BUSY, not queued), so the pool exists only
+	// for panic recovery and drain tracking, not concurrency.
+	throughput      *workerPool
 	notices         chan outbound
 	scheduler       *recurringScheduler
 	targets         *targetGates
@@ -53,7 +57,7 @@ func (p *jobPools) loadSnapshots() []poolLoadSnapshot {
 		pool *workerPool
 	}{
 		{"snmp", p.snmp}, {"mikrotik", p.mikrotik}, {"ping", p.ping},
-		{"checks", p.checks}, {"ubnt", p.ubnt},
+		{"checks", p.checks}, {"ubnt", p.ubnt}, {"throughput", p.throughput},
 	}
 	loads := make([]poolLoadSnapshot, 0, len(definitions))
 	for _, definition := range definitions {
@@ -90,13 +94,13 @@ func (p *jobPools) pause() {
 }
 
 func (p *jobPools) all() []*workerPool {
-	return []*workerPool{p.snmp, p.mikrotik, p.ping, p.checks, p.ubnt}
+	return []*workerPool{p.snmp, p.mikrotik, p.ping, p.checks, p.ubnt, p.throughput}
 }
 
 func (p *jobPools) stop(timeout time.Duration) []string {
 	pools := map[string]*workerPool{
 		"snmp": p.snmp, "mikrotik": p.mikrotik, "ping": p.ping, "checks": p.checks,
-		"ubnt": p.ubnt,
+		"ubnt": p.ubnt, "throughput": p.throughput,
 	}
 	done := make(chan string, len(pools))
 	for name, pool := range pools {
@@ -199,6 +203,10 @@ func submitJob(
 		return false
 	}
 	slog.Debug("starting job", "job_id", job.JobId, "type", job.JobType)
+
+	if job.JobType == pb.JobType_THROUGHPUT_TEST {
+		return submitThroughputJob(ctx, job, pools, out, done, wait)
+	}
 
 	task := func(execute func()) func() {
 		return func() {

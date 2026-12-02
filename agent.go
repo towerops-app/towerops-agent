@@ -1326,6 +1326,9 @@ func (s *session) heartbeat() *pb.AgentHeartbeat {
 		// the heartbeat alone for later protocol turns (result acks), while
 		// the join payload covers the initial inventory.
 		Capabilities: inventoryCapabilities(),
+		// The server only dispatches THROUGHPUT_TEST to agents that advertise
+		// this flag; results arrive on "throughput_test_result".
+		SupportsThroughputTest: true,
 	}
 
 	// Load telemetry (C6): one consistent snapshot of the process counters,
