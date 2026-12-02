@@ -263,7 +263,7 @@ func submitThroughputJob(
 		return true
 	}
 
-	if !pools.throughput.submit(jobCtx, task) {
+	if !pools.throughput.submitMode(jobCtx, task, false) {
 		cancel()
 		<-throughputFlight
 		report("AGENT_BUSY: throughput dispatcher saturated")
