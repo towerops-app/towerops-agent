@@ -124,7 +124,7 @@ func snmpWalkRoots(ctx context.Context, conn snmpQuerier, roots []string, v1 boo
 					if state != nil {
 						repetitions = int(state.noteBulkTooBig(uint32(repetitions)))
 					} else {
-						repetitions = max(1, repetitions/2)
+						repetitions = halveBulkRepetitions(repetitions)
 					}
 					continue
 				}
@@ -156,14 +156,14 @@ func snmpWalkRoots(ctx context.Context, conn snmpQuerier, roots []string, v1 boo
 				}
 				break
 			}
-			if len(packet.Variables) >= len(active)*repetitions {
+			if fullBulkResponse(len(packet.Variables), len(active), repetitions) {
 				// A full response means the device could have filled more: with
 				// device state, count it toward stepping the remembered size
 				// back up; without, raise the local repetitions directly.
 				if state != nil {
 					repetitions = int(state.noteBulkFull())
 				} else {
-					rows := len(packet.Variables) / len(active)
+					rows := rowsPerRoot(len(packet.Variables), len(active))
 					repetitions = min(64, max(repetitions, rows))
 				}
 			}
@@ -212,23 +212,8 @@ func snmpWalkRoots(ctx context.Context, conn snmpQuerier, roots []string, v1 boo
 			if len(exact) > 0 {
 				resolveExactRoots(conn, state, exact)
 			}
-			if total := len(packet.Variables); total > 0 {
-				distributed := time.Duration(0)
-				first := -1
-				for i, count := range counts {
-					if count == 0 {
-						continue
-					}
-					if first < 0 {
-						first = i
-					}
-					piece := elapsed * time.Duration(count) / time.Duration(total)
-					active[i].duration += piece
-					distributed += piece
-				}
-				if first >= 0 {
-					active[first].duration += elapsed - distributed
-				}
+			for i, piece := range durationPieces(counts, elapsed) {
+				active[i].duration += piece
 			}
 			// A reply shorter than the active set never reached the tail
 			// slots: those roots were not answered at all, so ending them
@@ -255,10 +240,7 @@ func snmpWalkRoots(ctx context.Context, conn snmpQuerier, roots []string, v1 boo
 		observed += st.duration
 	}
 	if observed > 0 {
-		scale := float64(queryElapsed) / float64(observed)
-		for _, st := range states {
-			st.duration = time.Duration(float64(st.duration) * scale)
-		}
+		scaleDurations(states, queryElapsed, observed)
 	}
 
 	buckets := make([]snmpResultBucket, 0, len(states))
@@ -270,6 +252,55 @@ func snmpWalkRoots(ctx context.Context, conn snmpQuerier, roots []string, v1 boo
 		errs = append(errs, snmpWalkRootError{root: canonicalOID(st.root), err: st.err, noResponse: st.noResponse, elapsed: queryElapsed})
 	}
 	return buckets, errs
+}
+
+func halveBulkRepetitions(repetitions int) int {
+	return max(1, repetitions/2)
+}
+
+func fullBulkResponse(variableCount, activeRoots, repetitions int) bool {
+	return variableCount >= activeRoots*repetitions
+}
+
+func rowsPerRoot(variableCount, activeRoots int) int {
+	return variableCount / activeRoots
+}
+
+func durationPieces(counts []int, elapsed time.Duration) []time.Duration {
+	pieces := make([]time.Duration, len(counts))
+	total := 0
+	for _, count := range counts {
+		total += count
+	}
+	if total == 0 {
+		return pieces
+	}
+	distributed := time.Duration(0)
+	first := -1
+	for i, count := range counts {
+		if count == 0 {
+			continue
+		}
+		if first < 0 {
+			first = i
+		}
+		piece := elapsed * time.Duration(count) / time.Duration(total)
+		pieces[i] = piece
+		distributed += piece
+	}
+	pieces[first] += elapsed - distributed
+	return pieces
+}
+
+func scaleDurations(states []*snmpWalkRootState, queryElapsed, observed time.Duration) {
+	scale := float64(queryElapsed) / float64(observed)
+	for _, st := range states {
+		st.duration = time.Duration(float64(st.duration) * scale)
+	}
+}
+
+func batchDuration(elapsed time.Duration, batchSize int) time.Duration {
+	return elapsed / time.Duration(batchSize)
 }
 
 func activeRoots(states []*snmpWalkRootState) []*snmpWalkRootState {
@@ -371,7 +402,7 @@ func exactRootsGet(conn snmpQuerier, batch []*snmpWalkRootState) error {
 	}
 	started := time.Now()
 	packet, err := conn.Get(oids)
-	elapsed := time.Since(started) / time.Duration(len(batch))
+	elapsed := batchDuration(time.Since(started), len(batch))
 	for _, st := range batch {
 		st.duration += elapsed
 	}
