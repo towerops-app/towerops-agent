@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"testing"
@@ -906,5 +907,102 @@ func TestMutationThroughputDurationAndRateArithmetic(t *testing.T) {
 	}
 	if got := throughputMbps(1_000_000, 500*time.Millisecond); got != 16 {
 		t.Fatalf("half-second throughput = %v Mbps, want 16", got)
+	}
+}
+
+func TestMutationTokenBucketZeroRateReserve(t *testing.T) {
+	now := time.Unix(100, 0)
+	b := controlledMutationBucket(10, &now)
+	b.setRate(0)
+	b.tokens = 0
+	if delay := b.reserve(); delay != 0 {
+		t.Fatalf("zero-rate reserve delay = %s, want zero", delay)
+	}
+	if b.tokens != 0 {
+		t.Fatalf("zero-rate reserve changed tokens to %v", b.tokens)
+	}
+}
+
+func TestMutationIncrementalFootprintAndUnversionedUpdate(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pools := &jobPools{
+		snmp:     newWorkerPool(1),
+		mikrotik: newWorkerPool(1),
+		ping:     newWorkerPool(1),
+		checks:   newWorkerPool(1),
+		notices:  make(chan outbound, 1),
+		targets:  &targetGates{},
+	}
+	defer pools.snmp.stop()
+	defer pools.mikrotik.stop()
+	defer pools.ping.stop()
+	defer pools.checks.stop()
+	results := newResultQueueForAgentBytes(ctx, 8<<20)
+	scheduler := newRecurringScheduler(ctx, realScheduleClock{})
+	pools.scheduler = scheduler
+	defer scheduler.cancelAll()
+
+	before := inventoryAvgDeviceBytes.Load()
+	inventoryAvgDeviceBytes.Store(123456789)
+	t.Cleanup(func() { inventoryAvgDeviceBytes.Store(before) })
+	update := &pb.AgentInventoryUpdate{
+		Revision:     0,
+		Upserts:      []*pb.AgentJob{{JobId: "job", IntervalSeconds: 60}},
+		UpsertChecks: []*pb.Check{{Id: "check", IntervalSeconds: 60}},
+	}
+	pools.appliedRevision.Store(99)
+	applyInventoryUpdate(pools, scheduler, update, results)
+	if _, present := scheduler.jobs["job"]; !present {
+		t.Fatal("unversioned incremental update was ignored as stale")
+	}
+	if inventoryAvgDeviceBytes.Load() == 123456789 {
+		t.Fatal("incremental job plus check inventory footprint was not recorded")
+	}
+}
+
+func TestMutationZeroDeviceSizingDoesNotResizeFreshPool(t *testing.T) {
+	pool := newWorkerPool(1)
+	defer pool.stop()
+	pools := &jobPools{snmp: pool}
+	applySNMPConcurrencySizing(pools, 0)
+	if got := pool.workerLimit(); got != 1 {
+		t.Fatalf("zero device count resized fresh SNMP pool to %d", got)
+	}
+}
+
+func TestMutationContainerMemoryLimitArithmeticAndFallback(t *testing.T) {
+	if got := containerMemoryLimit(1000); got != 900 {
+		t.Fatalf("container memory limit = %d, want 900", got)
+	}
+	original := readCgroupFile
+	t.Cleanup(func() { readCgroupFile = original })
+	calls := 0
+	readCgroupFile = func(path string) ([]byte, error) {
+		calls++
+		if strings.HasSuffix(path, "memory.max") {
+			return nil, errors.New("missing")
+		}
+		return []byte("1000"), nil
+	}
+	before := debug.SetMemoryLimit(-1)
+	defer debug.SetMemoryLimit(before)
+	configureMemoryLimit()
+	if got := debug.SetMemoryLimit(-1); got != 900 {
+		t.Fatalf("memory limit after v1 fallback = %d, want 900", got)
+	}
+	if calls != 2 {
+		t.Fatalf("cgroup reads = %d, want v2 then v1 fallback", calls)
+	}
+}
+
+func TestMutationJobSummaryActivityBits(t *testing.T) {
+	if jobSummaryHasActivity(0, 0, 0, 0) {
+		t.Fatal("zero job summary counters reported activity")
+	}
+	for i, values := range [][4]uint64{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}} {
+		if !jobSummaryHasActivity(values[0], values[1], values[2], values[3]) {
+			t.Fatalf("activity case %d was not reported", i)
+		}
 	}
 }

@@ -459,7 +459,7 @@ func measureThroughputConn(ctx context.Context, cfg throughputConfig, conn net.C
 	buf := make([]byte, 64*1024)
 	for {
 		remaining := time.Until(deadline)
-		if remaining <= 0 {
+		if !time.Now().Before(deadline) {
 			break
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(remaining))

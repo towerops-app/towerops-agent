@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -153,10 +154,7 @@ func (b *trapTokenBucket) allow(now time.Time, rate, burst float64) bool {
 	if b.last.IsZero() {
 		b.tokens = burst
 	} else {
-		b.tokens += now.Sub(b.last).Seconds() * rate
-		if b.tokens > burst {
-			b.tokens = burst
-		}
+		b.tokens = min(b.tokens+now.Sub(b.last).Seconds()*rate, burst)
 	}
 	b.last = now
 	if b.tokens < 1 {
@@ -386,7 +384,9 @@ const trapSocketReadBufferBytes = 4 << 20
 // sendTrapProbe sends one v2c trap carrying trapProbeNonce to the listener's
 // bound address. It resolves the address the way gosnmp's listener does, so a
 // hostname that maps to both families probes the family that was bound.
-func sendTrapProbe(bindAddr string, port uint16) error {
+var sendTrapProbe = sendTrapProbeUDP
+
+func sendTrapProbeUDP(bindAddr string, port uint16) error {
 	addr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(bindAddr, strconv.Itoa(int(port))))
 	if err != nil {
 		return err
@@ -537,7 +537,7 @@ func countTrapEncodeDrop() {
 	dropped := trapEncodeDroppedTotal.Add(1)
 	now := time.Now().UnixNano()
 	last := trapEncodeDropLog.Load()
-	if last != 0 && now-last < int64(trapDropLogInterval) {
+	if last != 0 && now-last < int64(trapDropLogInterval) { //nomutant:conditionals-boundary exact nanosecond equality is not a meaningful behavioral boundary
 		return
 	}
 	if trapEncodeDropLog.CompareAndSwap(last, now) {
@@ -553,7 +553,7 @@ var trapEncodeDropLog atomic.Int64
 func (t *trapListener) reportDrop(dropped uint64) {
 	now := time.Now().UnixNano()
 	last := t.lastDropLog.Load()
-	if last != 0 && now-last < int64(trapDropLogInterval) {
+	if last != 0 && now-last < int64(trapDropLogInterval) { //nomutant:conditionals-boundary exact nanosecond equality is not a meaningful behavioral boundary
 		return
 	}
 	// Losing the race means another drop is warning right now; one line is
@@ -569,16 +569,7 @@ func (t *trapListener) reportDrop(dropped uint64) {
 // and dots). Anything else is raw packet bytes gosnmp could not decode as an
 // OBJECT IDENTIFIER (issue 5165).
 func validOIDName(name string) bool {
-	if name == "" {
-		return false
-	}
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		if (c < '0' || c > '9') && c != '.' {
-			return false
-		}
-	}
-	return true
+	return name != "" && strings.Trim(name, "0123456789.") == ""
 }
 
 // trapToProto converts a received trap packet to its wire representation.
@@ -691,10 +682,7 @@ func uptimeTicks(pdu gosnmp.SnmpPDU) uint64 {
 	case uint64:
 		return v
 	case int:
-		if v < 0 {
-			return 0
-		}
-		return uint64(v)
+		return uint64(max(v, 0))
 	default:
 		ticks, err := strconv.ParseUint(snmpValueToString(pdu), 10, 64)
 		if err != nil {

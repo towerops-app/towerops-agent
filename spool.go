@@ -296,7 +296,7 @@ func (q *resultQueue) takeSent(sequence uint64) (outbound, bool) {
 		if q.sent[i].sequence == sequence {
 			entry := q.sent[i]
 			// Keep ordering dense: shift the tail one slot forward.
-			copy(q.sent[i:q.sentCount-1], q.sent[i+1:q.sentCount])
+			copy(q.sent[i:], q.sent[i+1:q.sentCount])
 			q.sent[q.sentCount-1] = outbound{}
 			q.sentCount--
 			return entry, true

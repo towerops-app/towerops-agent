@@ -305,6 +305,10 @@ func recordJobDropped() { jobSummary.dropped.Add(1) }
 // can shrink the window.
 var jobSummaryInterval = time.Minute
 
+func jobSummaryHasActivity(run, failed, partial, dropped uint64) bool {
+	return run|failed|partial|dropped != 0
+}
+
 // startJobSummaryLogger emits one summary line per interval until ctx ends.
 // The production agent loop starts it; tests call the record helpers and
 // read the counters directly.
@@ -325,7 +329,7 @@ func startJobSummaryLogger(ctx context.Context) context.CancelFunc {
 				failed := jobSummary.failed.Swap(0)
 				partial := jobSummary.partial.Swap(0)
 				dropped := jobSummary.dropped.Swap(0)
-				if run|failed|partial|dropped == 0 {
+				if !jobSummaryHasActivity(run, failed, partial, dropped) {
 					continue
 				}
 				slog.Info("job summary",
