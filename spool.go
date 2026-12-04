@@ -96,11 +96,9 @@ type resultQueue struct {
 	trapLimit int64
 
 	// sent is the pending-ack ring (C4/B8): results the agent sent and the
-	// server has not yet acknowledged, ordered by sequence. head/count make
-	// cumulative acks an O(1) pop from the front instead of a full-map scan.
+	// server has not yet acknowledged, ordered by sequence.
 	sentMu    sync.Mutex
 	sent      []outbound
-	sentHead  int
 	sentCount int
 }
 
@@ -229,15 +227,11 @@ func (q *resultQueue) hold(result outbound) {
 	q.sentMu.Lock()
 	defer q.sentMu.Unlock()
 	if q.sentCount == len(q.sent) {
-		grown := make([]outbound, len(q.sent)*2+8)
-		for i := range q.sentCount {
-			grown[i] = q.sent[(q.sentHead+i)%len(q.sent)]
-		}
+		grown := make([]outbound, len(q.sent)*2+8) //nomutant:arithmetic-base allocation capacity is performance-only
+		copy(grown, q.sent[:q.sentCount])
 		q.sent = grown
-		q.sentHead = 0
 	}
-	pos := (q.sentHead + q.sentCount) % len(q.sent)
-	q.sent[pos] = result
+	q.sent[q.sentCount] = result
 	q.sentCount++
 }
 
@@ -255,24 +249,20 @@ func (q *resultQueue) ackThrough(cumulative uint64) uint64 {
 	released := uint64(0)
 	kept := make([]outbound, 0, q.sentCount)
 	for i := range q.sentCount {
-		pos := (q.sentHead + i) % len(q.sent)
-		entry := q.sent[pos]
-		q.sent[pos] = outbound{}
+		entry := q.sent[i]
+		q.sent[i] = outbound{}
 		if entry.sequence > cumulative {
 			kept = append(kept, entry)
 			continue
 		}
 		q.releaseLocked(entry, true)
-		if entry.sequence > released {
-			released = entry.sequence
-		}
+		released = max(released, entry.sequence)
 	}
 	copy(q.sent, kept)
 	// Clear the vacated tail so stale payloads never linger in the ring.
 	for i := len(kept); i < q.sentCount; i++ {
 		q.sent[i] = outbound{}
 	}
-	q.sentHead = 0
 	q.sentCount = len(kept)
 	return released
 }
@@ -303,17 +293,11 @@ func (q *resultQueue) takeSent(sequence uint64) (outbound, bool) {
 	q.sentMu.Lock()
 	defer q.sentMu.Unlock()
 	for i := range q.sentCount {
-		pos := (q.sentHead + i) % len(q.sent)
-		if q.sent[pos].sequence == sequence {
-			entry := q.sent[pos]
+		if q.sent[i].sequence == sequence {
+			entry := q.sent[i]
 			// Keep ordering dense: shift the tail one slot forward.
-			for j := i + 1; j < q.sentCount; j++ {
-				from := (q.sentHead + j) % len(q.sent)
-				to := (q.sentHead + j - 1) % len(q.sent)
-				q.sent[to] = q.sent[from]
-			}
-			last := (q.sentHead + q.sentCount - 1) % len(q.sent)
-			q.sent[last] = outbound{}
+			copy(q.sent[i:], q.sent[i+1:q.sentCount])
+			q.sent[q.sentCount-1] = outbound{}
 			q.sentCount--
 			return entry, true
 		}
@@ -435,13 +419,11 @@ func (q *resultQueue) requeueUnacked() {
 	q.sentMu.Lock()
 	held := make([]outbound, 0, q.sentCount)
 	for i := range q.sentCount {
-		pos := (q.sentHead + i) % len(q.sent)
-		if q.sent[pos].sequence != 0 {
-			held = append(held, q.sent[pos])
+		if q.sent[i].sequence != 0 {
+			held = append(held, q.sent[i])
 		}
-		q.sent[pos] = outbound{}
+		q.sent[i] = outbound{}
 	}
-	q.sentHead = 0
 	q.sentCount = 0
 	q.sentMu.Unlock()
 	for _, result := range held {
@@ -497,7 +479,7 @@ func encodeOutbound(event string, msg proto.Message, jobID string) (outbound, bo
 		}
 		// Field 13 includes its own tag and varint in the reported size.
 		// Solve the small fixed point, then marshal the final form.
-		size := len(base) + 2
+		size := len(base)
 		for {
 			next := len(base) + 1 + varintLen(size)
 			if next == size {
@@ -569,7 +551,7 @@ func (q *resultQueue) reportDrop(jobID, event string) {
 	// never added twice.
 	now := time.Now().UnixNano()
 	last := q.lastDropLog.Load()
-	if last != 0 && now-last < int64(resultDropLogInterval) {
+	if last != 0 && now-last < int64(resultDropLogInterval) { //nomutant:conditionals-boundary exact nanosecond equality is not a meaningful behavioral boundary
 		return
 	}
 	if q.lastDropLog.CompareAndSwap(last, now) {

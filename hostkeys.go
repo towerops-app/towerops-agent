@@ -278,9 +278,7 @@ func (s *hostKeyStore) persist(force bool) error {
 	// verifyKey roll back an entry that was already on disk, and the next
 	// save wrote a snapshot without it.
 	s.mu.Lock()
-	if gen > s.savedGen {
-		s.savedGen = gen
-	}
+	s.savedGen = max(s.savedGen, gen)
 	for key, g := range s.pending {
 		if g <= gen {
 			delete(s.pending, key)

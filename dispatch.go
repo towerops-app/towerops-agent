@@ -155,7 +155,7 @@ func (p *jobPools) applyInventoryRevision(event string, revision uint64) {
 	}
 	for {
 		current := p.appliedRevision.Load()
-		if revision <= current {
+		if revision <= current { //nomutant:conditionals-boundary an equal-revision compare-and-swap is idempotent
 			break
 		}
 		if p.appliedRevision.CompareAndSwap(current, revision) {

@@ -110,6 +110,10 @@ func throughputJobTimeout(job *pb.AgentJob) time.Duration {
 	return cfg.connectTimeout + cfg.duration + throughputSlack
 }
 
+func throughputDurationValid(duration time.Duration) bool {
+	return duration <= throughputMaxDurationSeconds*time.Second
+}
+
 // executeThroughputJob runs one THROUGHPUT_TEST job without a caller-supplied
 // deadline. Used by tests.
 func executeThroughputJob(ctx context.Context, job *pb.AgentJob, out *resultQueue) {
@@ -154,7 +158,7 @@ func executeThroughputJobCtx(sessionCtx, jobCtx context.Context, job *pb.AgentJo
 		fail(cfg, "throughput test job has no target")
 		return
 	}
-	if cfg.duration > throughputMaxDurationSeconds*time.Second {
+	if !throughputDurationValid(cfg.duration) {
 		fail(cfg, "duration_seconds exceeds 60")
 		return
 	}
@@ -281,13 +285,9 @@ type boundedBuffer struct {
 }
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
-	if room := b.limit - len(b.data); room > 0 {
-		keep := p
-		if len(keep) > room {
-			keep = keep[:room]
-		}
-		b.data = append(b.data, keep...)
-	}
+	room := max(b.limit-len(b.data), 0)
+	keep := min(len(p), room)
+	b.data = append(b.data, p[:keep]...)
 	return len(p), nil
 }
 
@@ -428,7 +428,7 @@ func applyIperf3End(end *iperf3End, cfg throughputConfig, result *pb.ThroughputT
 		result.ThroughputMbps = end.SumReceived.BitsPerSecond / 1e6
 	}
 	// Some iperf3 builds omit the directional sums; fall back to end.sum.
-	if result.ThroughputMbps == 0 && end.Sum.BitsPerSecond > 0 {
+	if result.ThroughputMbps == 0 {
 		result.ThroughputMbps = end.Sum.BitsPerSecond / 1e6
 	}
 }
@@ -459,7 +459,7 @@ func measureThroughputConn(ctx context.Context, cfg throughputConfig, conn net.C
 	buf := make([]byte, 64*1024)
 	for {
 		remaining := time.Until(deadline)
-		if remaining <= 0 {
+		if !time.Now().Before(deadline) {
 			break
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(remaining))
@@ -482,8 +482,12 @@ func measureThroughputConn(ctx context.Context, cfg throughputConfig, conn net.C
 		return err
 	}
 	elapsed := max(time.Since(started), time.Nanosecond)
-	result.ThroughputMbps = float64(bytesRead) * 8 / elapsed.Seconds() / 1e6
+	result.ThroughputMbps = throughputMbps(bytesRead, elapsed)
 	return nil
+}
+
+func throughputMbps(bytesRead int64, elapsed time.Duration) float64 {
+	return float64(bytesRead) * 8 / elapsed.Seconds() / 1e6
 }
 
 // classifyThroughputDialError rewrites a dial error into a short result

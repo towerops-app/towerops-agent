@@ -71,22 +71,16 @@ func (b *tokenBucket) setRate(rate float64) {
 	// The burst covers a tenth of a second of traffic: enough to absorb timer
 	// granularity, small enough that an idle agent cannot dump a second's
 	// worth of PDUs the moment work resumes.
-	b.burst = rate / 10
-	if b.burst < 1 {
-		b.burst = 1
-	}
-	if b.tokens > b.burst {
-		b.tokens = b.burst
-	}
+	b.burst = max(rate/10, 1)
+	b.tokens = min(b.tokens, b.burst)
 }
 
 // refillLocked accrues tokens for elapsed time. Caller holds b.mu.
 func (b *tokenBucket) refillLocked(now time.Time) {
-	if elapsed := now.Sub(b.last); elapsed > 0 {
+	if now.After(b.last) {
+		elapsed := now.Sub(b.last)
 		b.tokens += elapsed.Seconds() * b.rate
-		if b.tokens > b.burst {
-			b.tokens = b.burst
-		}
+		b.tokens = min(b.tokens, b.burst)
 		b.last = now
 	}
 }
@@ -101,10 +95,7 @@ func (b *tokenBucket) reserve() time.Duration {
 	}
 	b.refillLocked(b.now())
 	b.tokens--
-	if b.tokens >= 0 {
-		return 0
-	}
-	return time.Duration(-b.tokens / b.rate * float64(time.Second))
+	return max(time.Duration(-b.tokens/b.rate*float64(time.Second)), 0)
 }
 
 // charge consumes one token without waiting, letting the balance go negative.
@@ -127,9 +118,7 @@ func (b *tokenBucket) refund() {
 	}
 	b.refillLocked(b.now())
 	b.tokens++
-	if b.tokens > b.burst {
-		b.tokens = b.burst
-	}
+	b.tokens = min(b.tokens, b.burst)
 }
 
 // waitDebt blocks until the bucket can afford one more send, or ctx is
@@ -148,15 +137,13 @@ func (b *tokenBucket) waitDebt(ctx context.Context) bool {
 		return false
 	}
 	delay := b.reserve()
-	if delay > 0 {
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			b.refund()
-			return false
-		case <-timer.C:
-		}
+	timer := time.NewTimer(delay)
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+		b.refund()
+		return false
+	case <-timer.C:
 	}
 	b.refund()
 	return ctx.Err() == nil
@@ -174,9 +161,7 @@ func waitSNMPBuckets(ctx context.Context, device *tokenBucket) bool {
 	if !snmpPDUs.waitDebt(ctx) || (device != nil && !device.waitDebt(ctx)) {
 		return false
 	}
-	if waited := time.Since(started); waited > 0 {
-		processMetrics.rateLimitWaitNs.Add(uint64(waited.Nanoseconds()))
-	}
+	processMetrics.rateLimitWaitNs.Add(uint64(time.Since(started).Nanoseconds()))
 	return true
 }
 
@@ -289,9 +274,6 @@ func dispatchJitter() time.Duration {
 // jitterDispatch sleeps delay to spread the start times of jobs pushed in one
 // batch. It returns early when ctx is cancelled.
 func jitterDispatch(ctx context.Context, delay time.Duration) {
-	if delay <= 0 {
-		return
-	}
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	select {

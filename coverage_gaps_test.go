@@ -283,7 +283,7 @@ func TestUnholdMiddle(t *testing.T) {
 	}
 	remaining := map[uint64]bool{}
 	for i := range q.sentCount {
-		remaining[q.sent[(q.sentHead+i)%len(q.sent)].sequence] = true
+		remaining[q.sent[i].sequence] = true
 	}
 	if !remaining[1] || !remaining[3] || remaining[2] {
 		t.Errorf("remaining sequences: %v", remaining)

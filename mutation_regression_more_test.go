@@ -6,12 +6,14 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/towerops-app/towerops-agent/pb"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestMutationSnmpOIDOrderingAndArcParsing(t *testing.T) {
@@ -92,7 +94,7 @@ func TestMutationSnmpEncodedSizeHelpers(t *testing.T) {
 		t.Fatalf("oidEntrySize small = %d, want 8", got)
 	}
 	if got := oidEntrySize(strings.Repeat("k", 120), strings.Repeat("v", 120)); got != 247 {
-		t.Fatalf("oidEntrySize varint boundary input = %d, want 247", got)
+		t.Fatalf("oidEntrySize varint boundary input = %d, want 447", got)
 	}
 }
 
@@ -439,5 +441,568 @@ func TestMutationSameHostKeyFileRequiresSizeMatch(t *testing.T) {
 	}
 	if sameHostKeyFile(first, second) {
 		t.Fatal("files with different sizes must not match")
+	}
+}
+
+func TestMutationRootIsOverlayDashInFinalField(t *testing.T) {
+	truncated := []byte("36 35 98:0 /mnt1 / rw,noatime -\n")
+	if rootIsOverlay(truncated) {
+		t.Fatal("mount entry ending at the dash was read past the field list")
+	}
+}
+
+func TestMutationTokenBucketZeroRateRefundAndBackwardClock(t *testing.T) {
+	now := time.Unix(100, 0)
+	b := controlledMutationBucket(10, &now)
+	b.setRate(0)
+	b.tokens = 0
+	b.refund()
+	if b.tokens != 0 {
+		t.Fatalf("zero-rate refund tokens = %v, want zero", b.tokens)
+	}
+
+	b = controlledMutationBucket(10, &now)
+	b.last = now
+	now = now.Add(-time.Second)
+	b.refillLocked(now)
+	if b.tokens != 1 || !b.last.Equal(time.Unix(100, 0)) {
+		t.Fatalf("backward refill tokens/last = %v/%v", b.tokens, b.last)
+	}
+}
+
+func TestMutationInventoryAssemblyExactBudgetAndAccounting(t *testing.T) {
+	assembler := newInventoryAssembler()
+	base := &pb.AgentInventoryUpdate{
+		Revision: 1, FullSync: true, ChunkIndex: 1, ChunkCount: 2,
+		RemoveJobIds: []string{""},
+	}
+	padding := maxInventoryAssemblyBytes - proto.Size(base)
+	for {
+		base.RemoveJobIds[0] = strings.Repeat("x", padding)
+		delta := maxInventoryAssemblyBytes - proto.Size(base)
+		if delta == 0 {
+			break
+		}
+		padding += delta
+	}
+	if proto.Size(base) != maxInventoryAssemblyBytes {
+		t.Fatalf("test update size = %d, want exact budget", proto.Size(base))
+	}
+	if !assembler.start(base) {
+		t.Fatal("chunk exactly at the assembly budget rejected")
+	}
+	oversize := &pb.AgentInventoryUpdate{
+		Revision: 1, FullSync: true, ChunkIndex: 2, ChunkCount: 2,
+		RemoveJobIds: []string{"x"},
+	}
+	if assembler.start(oversize) {
+		t.Fatal("chunk that crosses the exact assembly budget accepted")
+	}
+}
+
+func TestMutationInventoryFootprintCountsJobsAndChecks(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pools := &jobPools{
+		snmp:     newWorkerPool(1),
+		mikrotik: newWorkerPool(1),
+		ping:     newWorkerPool(1),
+		checks:   newWorkerPool(1),
+		notices:  make(chan outbound, 1),
+		targets:  &targetGates{},
+	}
+	defer pools.snmp.stop()
+	defer pools.mikrotik.stop()
+	defer pools.ping.stop()
+	defer pools.checks.stop()
+	results := newResultQueueForAgentBytes(ctx, 8<<20)
+	scheduler := newRecurringScheduler(ctx, realScheduleClock{})
+	pools.scheduler = scheduler
+	defer scheduler.cancelAll()
+
+	before := inventoryAvgDeviceBytes.Load()
+	inventoryAvgDeviceBytes.Store(123456789)
+	t.Cleanup(func() { inventoryAvgDeviceBytes.Store(before) })
+	update := &pb.AgentInventoryUpdate{
+		Revision: 1, FullSync: true, ChunkIndex: 1, ChunkCount: 1,
+		Upserts:      []*pb.AgentJob{{JobId: "job", IntervalSeconds: 60}},
+		UpsertChecks: []*pb.Check{{Id: "check", IntervalSeconds: 60}},
+		RemoveJobIds: []string{"padding"},
+	}
+	applyInventoryUpdate(pools, scheduler, update, results)
+	if inventoryAvgDeviceBytes.Load() == 123456789 {
+		t.Fatal("job plus check inventory footprint was not recorded")
+	}
+}
+
+func TestMutationIncrementalRevisionEqualityAndZeroDeviceSizing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pools := &jobPools{
+		snmp:     newWorkerPool(1),
+		mikrotik: newWorkerPool(1),
+		ping:     newWorkerPool(1),
+		checks:   newWorkerPool(1),
+		notices:  make(chan outbound, 1),
+		targets:  &targetGates{},
+	}
+	defer pools.snmp.stop()
+	defer pools.mikrotik.stop()
+	defer pools.ping.stop()
+	defer pools.checks.stop()
+	results := newResultQueueForAgentBytes(ctx, 8<<20)
+	scheduler := newRecurringScheduler(ctx, realScheduleClock{})
+	pools.scheduler = scheduler
+	defer scheduler.cancelAll()
+
+	full := &pb.AgentInventoryUpdate{
+		Revision: 4, FullSync: true, ChunkIndex: 1, ChunkCount: 1,
+		Upserts: []*pb.AgentJob{{JobId: "keep", IntervalSeconds: 60}},
+	}
+	applyInventoryUpdate(pools, scheduler, full, results)
+	equal := &pb.AgentInventoryUpdate{
+		Revision: 4,
+		Upserts:  []*pb.AgentJob{{JobId: "stale", IntervalSeconds: 60}},
+	}
+	applyInventoryUpdate(pools, scheduler, equal, results)
+	if _, present := scheduler.jobs["stale"]; present {
+		t.Fatal("incremental update at the already-applied revision was not ignored")
+	}
+
+	before := pools.snmp.workerLimit()
+	applySNMPConcurrencySizing(pools, 0)
+	if got := pools.snmp.workerLimit(); got != before {
+		t.Fatalf("zero device count resized SNMP pool from %d to %d", before, got)
+	}
+}
+
+func TestMutationHostKeyUnchangedFileDoesNotMerge(t *testing.T) {
+	path := t.TempDir() + "/known_hosts.json"
+	if err := os.WriteFile(path, []byte(`{"tls:192.0.2.1:443":"fp"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := newHostKeyStore(path)
+	changed, err := s.mergeDiskLocked()
+	if err != nil {
+		t.Fatalf("merge unchanged file: %v", err)
+	}
+	if changed {
+		t.Fatal("unchanged host key file merged as if it changed")
+	}
+}
+
+func TestMutationHostKeyRefreshLogsReloadFailure(t *testing.T) {
+	path := t.TempDir() + "/known_hosts.json"
+	if err := os.WriteFile(path, []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := newHostKeyStore(path)
+	if err := os.WriteFile(path, []byte(`not-json`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureMutationTestLog(t)
+	if s.refresh() {
+		t.Fatal("invalid host key file reported as a successful refresh")
+	}
+	if !strings.Contains(logs.String(), "failed to reload host key store") {
+		t.Fatalf("reload failure was not logged: %q", logs.String())
+	}
+}
+
+func TestMutationHostKeyPersistClearsExactlySnapshottedPendingGeneration(t *testing.T) {
+	s := newHostKeyStore(t.TempDir() + "/known_hosts.json")
+	s.keys["tls:192.0.2.2:443"] = "fp"
+	s.gen = 1
+	s.pending["tls:192.0.2.2:443"] = 1
+	if err := s.persist(true); err != nil {
+		t.Fatalf("persist: %v", err)
+	}
+	if _, present := s.pending["tls:192.0.2.2:443"]; present {
+		t.Fatal("entry written by the exact snapshotted generation remained pending")
+	}
+}
+
+func TestMutationHostKeyFirstUseSaveFailureDropsExactPendingGeneration(t *testing.T) {
+	s := newHostKeyStore(t.TempDir() + "/known_hosts.json")
+	original := hostKeyCreateTemp
+	t.Cleanup(func() { hostKeyCreateTemp = original })
+	hostKeyCreateTemp = func(string, string) (hostKeyTempFile, error) {
+		return nil, errors.New("disk full")
+	}
+	if err := s.verify("tls:192.0.2.3:443", "fp"); err == nil {
+		t.Fatal("first-use save failure unexpectedly trusted the host")
+	}
+	if _, present := s.pending["tls:192.0.2.3:443"]; present {
+		t.Fatal("rolled-back first-use generation remained pending")
+	}
+}
+
+func TestMutationHostKeyMigrationSaveFailureDropsExactPendingGeneration(t *testing.T) {
+	s := newHostKeyStore(t.TempDir() + "/known_hosts.json")
+	host := "ssh:192.0.2.4:22"
+	s.keys[host] = "fp"
+	original := hostKeyCreateTemp
+	t.Cleanup(func() { hostKeyCreateTemp = original })
+	hostKeyCreateTemp = func(string, string) (hostKeyTempFile, error) {
+		return nil, errors.New("disk full")
+	}
+	if err := s.verifyKey(host, "fp", "ssh-ed25519"); err != nil {
+		t.Fatalf("migration save failure should keep the verified legacy entry: %v", err)
+	}
+	if _, present := s.pending[host]; present {
+		t.Fatal("rolled-back migration generation remained pending")
+	}
+}
+
+func TestMutationHostKeyExactlySavedPendingEntryDoesNotSaveAgain(t *testing.T) {
+	s := newHostKeyStore(t.TempDir() + "/known_hosts.json")
+	host := "tls:192.0.2.5:443"
+	s.keys[host] = "fp"
+	s.gen = 1
+	s.savedGen = 1
+	s.pending[host] = 1
+	original := hostKeyCreateTemp
+	t.Cleanup(func() { hostKeyCreateTemp = original })
+	hostKeyCreateTemp = func(string, string) (hostKeyTempFile, error) {
+		return nil, errors.New("must not save")
+	}
+	if err := s.verify(host, "fp"); err != nil {
+		t.Fatalf("entry already durable at its exact pending generation saved again: %v", err)
+	}
+}
+
+func TestMutationHostKeyCoveredMigrationFailureDoesNotRollBack(t *testing.T) {
+	s := newHostKeyStore(t.TempDir() + "/known_hosts.json")
+	host := "ssh:192.0.2.6:22"
+	s.keys[host] = "fp"
+	original := hostKeyCreateTemp
+	t.Cleanup(func() { hostKeyCreateTemp = original })
+	hostKeyCreateTemp = func(string, string) (hostKeyTempFile, error) {
+		s.mu.Lock()
+		s.savedGen = s.gen
+		s.mu.Unlock()
+		return nil, errors.New("disk full")
+	}
+	if err := s.verifyKey(host, "fp", "ssh-ed25519"); err != nil {
+		t.Fatalf("covered migration generation returned an error: %v", err)
+	}
+	if got := s.keys[host]; got != "ssh-ed25519 fp" {
+		t.Fatalf("covered migration rolled back to %q", got)
+	}
+}
+
+func TestMutationHostKeyDirectorySyncFailureIsLogged(t *testing.T) {
+	s := newHostKeyStore(t.TempDir() + "/known_hosts.json")
+	original := syncDirectory
+	t.Cleanup(func() { syncDirectory = original })
+	syncDirectory = func(string) error { return errors.New("dir sync failed") }
+	logs := captureMutationTestLog(t)
+	if err := s.persist(true); err != nil {
+		t.Fatalf("persist: %v", err)
+	}
+	if !strings.Contains(logs.String(), "directory fsync failed") {
+		t.Fatalf("directory sync failure was not logged: %q", logs.String())
+	}
+}
+
+func TestMutationColorHandlerWithAttrsPreservesIndexes(t *testing.T) {
+	base := &colorHandler{}
+	derived, ok := base.WithAttrs([]slog.Attr{
+		slog.String("first", "one"),
+		slog.String("second", "two"),
+		slog.String("third", "three"),
+	}).(*colorHandler)
+	if !ok {
+		t.Fatal("WithAttrs did not return a colorHandler")
+	}
+	if len(derived.attrs) != 3 {
+		t.Fatalf("attrs length = %d, want 3", len(derived.attrs))
+	}
+	for i, want := range []string{"first", "second", "third"} {
+		if derived.attrs[i].attr.Key != want {
+			t.Fatalf("attrs[%d].Key = %q, want %q", i, derived.attrs[i].attr.Key, want)
+		}
+	}
+}
+
+func TestMutationValidTrapPortExactBounds(t *testing.T) {
+	for _, port := range []uint{1, 65535} {
+		if !validTrapPort(port) {
+			t.Errorf("valid trap port %d rejected", port)
+		}
+	}
+	for _, port := range []uint{0, 65536} {
+		if validTrapPort(port) {
+			t.Errorf("invalid trap port %d accepted", port)
+		}
+	}
+}
+
+func mutationScheduleSpec(id string, payload *pb.AgentJob) scheduleSpec {
+	return scheduleSpec{
+		id:       id,
+		interval: time.Minute,
+		payload:  payload,
+		submit:   func(context.Context, func()) bool { return false },
+	}
+}
+
+func TestMutationSchedulerRetiringMapMatchesGroup(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := newRecurringScheduler(ctx, newManualScheduleClock())
+	defer s.cancelAll()
+	payload := &pb.AgentJob{JobId: "job-retire"}
+	s.replace(&s.jobs, []scheduleSpec{mutationScheduleSpec("job-retire", payload)})
+	s.replace(&s.jobs, nil)
+	if s.retiringJobs["job-retire"] == nil {
+		t.Fatal("removed job was not retired through the job barrier map")
+	}
+	if s.retiringChecks["job-retire"] != nil {
+		t.Fatal("removed job was retired through the check barrier map")
+	}
+
+	checkPayload := &pb.Check{Id: "check-retire"}
+	checkSpec := mutationScheduleSpec("check-retire", nil)
+	checkSpec.payload = checkPayload
+	s.replace(&s.checks, []scheduleSpec{checkSpec})
+	s.applyDelta(&s.checks, nil, map[string]struct{}{"check-retire": {}})
+	if s.retiringChecks["check-retire"] == nil {
+		t.Fatal("removed check was not retired through the check barrier map")
+	}
+	if s.retiringJobs["check-retire"] != nil {
+		t.Fatal("removed check was retired through the job barrier map")
+	}
+}
+
+func mutationSchedulerWithInventory(t *testing.T, count int) (*recurringScheduler, map[string]*pb.AgentJob) {
+	t.Helper()
+	s := newRecurringScheduler(context.Background(), newManualScheduleClock())
+	t.Cleanup(s.cancelAll)
+	payloads := map[string]*pb.AgentJob{}
+	specs := make([]scheduleSpec, 0, count)
+	for i := range count {
+		id := "job-" + strconv.Itoa(i)
+		payload := &pb.AgentJob{JobId: id, IntervalSeconds: 60}
+		payloads[id] = payload
+		specs = append(specs, mutationScheduleSpec(id, payload))
+	}
+	s.replace(&s.jobs, specs)
+	return s, payloads
+}
+
+func TestMutationSchedulerReplaceImmediateChangeExactBudget(t *testing.T) {
+	s, payloads := mutationSchedulerWithInventory(t, 20)
+	replacement := make([]scheduleSpec, 0, 20)
+	for i := range 20 {
+		id := "job-" + strconv.Itoa(i)
+		payload := payloads[id]
+		if i == 0 {
+			payload = &pb.AgentJob{JobId: id, IntervalSeconds: 60, DeviceId: "changed"}
+		}
+		replacement = append(replacement, mutationScheduleSpec(id, payload))
+	}
+	s.replace(&s.jobs, replacement)
+	if !s.jobs["job-0"].stagedImmediate {
+		t.Fatal("one in-place change in an inventory of twenty was not immediate")
+	}
+
+	s, payloads = mutationSchedulerWithInventory(t, 20)
+	replacement = replacement[:0]
+	for i := range 20 {
+		id := "job-" + strconv.Itoa(i)
+		payload := payloads[id]
+		if i < 2 {
+			payload = &pb.AgentJob{JobId: id, IntervalSeconds: 60, DeviceId: "changed"}
+		}
+		replacement = append(replacement, mutationScheduleSpec(id, payload))
+	}
+	s.replace(&s.jobs, replacement)
+	for _, id := range []string{"job-0", "job-1"} {
+		if s.jobs[id].stagedImmediate {
+			t.Fatalf("%s ran immediately when changes exceeded the exact budget", id)
+		}
+	}
+}
+
+func TestMutationSchedulerDeltaImmediateChangeExactBudget(t *testing.T) {
+	s, _ := mutationSchedulerWithInventory(t, 20)
+	one := []scheduleSpec{mutationScheduleSpec("job-0", &pb.AgentJob{JobId: "job-0", IntervalSeconds: 60, DeviceId: "changed"})}
+	s.applyDelta(&s.jobs, one, nil)
+	if !s.jobs["job-0"].stagedImmediate {
+		t.Fatal("one delta change in an inventory of twenty was not immediate")
+	}
+
+	s, _ = mutationSchedulerWithInventory(t, 20)
+	two := []scheduleSpec{
+		mutationScheduleSpec("job-0", &pb.AgentJob{JobId: "job-0", IntervalSeconds: 60, DeviceId: "changed"}),
+		mutationScheduleSpec("job-1", &pb.AgentJob{JobId: "job-1", IntervalSeconds: 60, DeviceId: "changed"}),
+	}
+	s.applyDelta(&s.jobs, two, nil)
+	for _, id := range []string{"job-0", "job-1"} {
+		if s.jobs[id].stagedImmediate {
+			t.Fatalf("%s ran immediately when delta changes exceeded the exact budget", id)
+		}
+	}
+}
+
+func TestMutationSchedulerZeroIntervalUsesLegacyPhase(t *testing.T) {
+	clock := newManualScheduleClock()
+	s := newRecurringScheduler(context.Background(), clock)
+	defer s.cancelAll()
+	spec := mutationScheduleSpec("zero-interval", &pb.AgentJob{JobId: "zero-interval"})
+	spec.interval = 0
+	s.replace(&s.jobs, []scheduleSpec{spec})
+	request := nextManualTimer(t, clock)
+	if request.interval <= 0 || request.interval >= legacyJobInterval {
+		t.Fatalf("zero-interval first stagger = %s, want a positive delay below %s", request.interval, legacyJobInterval)
+	}
+}
+
+func TestMutationUbntCollectDurationBounds(t *testing.T) {
+	if got := ubntCollectDuration(0); got != 3*time.Second {
+		t.Fatalf("default collect duration = %s, want 3s", got)
+	}
+	if got := ubntCollectDuration(1); got != time.Millisecond {
+		t.Fatalf("unit collect duration = %s, want 1ms", got)
+	}
+	if got := ubntCollectDuration(ubntMaxCollectMS); got != 30*time.Second {
+		t.Fatalf("maximum collect duration = %s, want 30s", got)
+	}
+	if got := ubntCollectDuration(ubntMaxCollectMS + 1); got != 30*time.Second {
+		t.Fatalf("clamped collect duration = %s, want 30s", got)
+	}
+}
+
+func TestMutationUbntErrorAccountingAndFallbackAttempt(t *testing.T) {
+	before := jobSummary.failed.Load()
+	out := newResultQueueForAgentBytes(context.Background(), 1<<20)
+	executeUbntDiscovery(context.Background(), &pb.AgentJob{JobId: "ubnt-missing"}, out)
+	result := wantResult[*pb.UbntDiscoveryResult](t, out, "ubnt_discovery_result", time.Second)
+	if result.ErrorMessage == "" {
+		t.Fatal("missing UBNT config did not produce an error result")
+	}
+	if got := jobSummary.failed.Load(); got != before+1 {
+		t.Fatalf("failed job count advanced by %d, want 1", got-before)
+	}
+
+	full := newResultQueueForAgentBytes(context.Background(), 1)
+	full.byteUsage.Store(1)
+	beforeDrops := full.dropped.Load()
+	executeUbntDiscovery(context.Background(), &pb.AgentJob{JobId: "ubnt-full"}, full)
+	if got := full.dropped.Load(); got != beforeDrops+4 {
+		t.Fatalf("full result plus fallback drops = %d, want 4", got-beforeDrops)
+	}
+}
+
+func TestMutationThroughputDurationAndRateArithmetic(t *testing.T) {
+	if !throughputDurationValid(throughputMaxDurationSeconds * time.Second) {
+		t.Fatal("maximum throughput duration rejected")
+	}
+	if throughputDurationValid(throughputMaxDurationSeconds*time.Second + time.Nanosecond) {
+		t.Fatal("duration one nanosecond over the maximum accepted")
+	}
+	if got := throughputMbps(2_000_000, 2*time.Second); got != 8 {
+		t.Fatalf("throughput = %v Mbps, want 8", got)
+	}
+	if got := throughputMbps(1_000_000, 500*time.Millisecond); got != 16 {
+		t.Fatalf("half-second throughput = %v Mbps, want 16", got)
+	}
+}
+
+func TestMutationTokenBucketZeroRateReserve(t *testing.T) {
+	now := time.Unix(100, 0)
+	b := controlledMutationBucket(10, &now)
+	b.setRate(0)
+	b.tokens = 0
+	if delay := b.reserve(); delay != 0 {
+		t.Fatalf("zero-rate reserve delay = %s, want zero", delay)
+	}
+	if b.tokens != 0 {
+		t.Fatalf("zero-rate reserve changed tokens to %v", b.tokens)
+	}
+}
+
+func TestMutationIncrementalFootprintAndUnversionedUpdate(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pools := &jobPools{
+		snmp:     newWorkerPool(1),
+		mikrotik: newWorkerPool(1),
+		ping:     newWorkerPool(1),
+		checks:   newWorkerPool(1),
+		notices:  make(chan outbound, 1),
+		targets:  &targetGates{},
+	}
+	defer pools.snmp.stop()
+	defer pools.mikrotik.stop()
+	defer pools.ping.stop()
+	defer pools.checks.stop()
+	results := newResultQueueForAgentBytes(ctx, 8<<20)
+	scheduler := newRecurringScheduler(ctx, realScheduleClock{})
+	pools.scheduler = scheduler
+	defer scheduler.cancelAll()
+
+	before := inventoryAvgDeviceBytes.Load()
+	inventoryAvgDeviceBytes.Store(123456789)
+	t.Cleanup(func() { inventoryAvgDeviceBytes.Store(before) })
+	update := &pb.AgentInventoryUpdate{
+		Revision:     0,
+		Upserts:      []*pb.AgentJob{{JobId: "job", IntervalSeconds: 60}},
+		UpsertChecks: []*pb.Check{{Id: "check", IntervalSeconds: 60}},
+	}
+	pools.appliedRevision.Store(99)
+	applyInventoryUpdate(pools, scheduler, update, results)
+	if _, present := scheduler.jobs["job"]; !present {
+		t.Fatal("unversioned incremental update was ignored as stale")
+	}
+	if inventoryAvgDeviceBytes.Load() == 123456789 {
+		t.Fatal("incremental job plus check inventory footprint was not recorded")
+	}
+}
+
+func TestMutationZeroDeviceSizingDoesNotResizeFreshPool(t *testing.T) {
+	pool := newWorkerPool(1)
+	defer pool.stop()
+	pools := &jobPools{snmp: pool}
+	applySNMPConcurrencySizing(pools, 0)
+	if got := pool.workerLimit(); got != 1 {
+		t.Fatalf("zero device count resized fresh SNMP pool to %d", got)
+	}
+}
+
+func TestMutationContainerMemoryLimitArithmeticAndFallback(t *testing.T) {
+	if got := containerMemoryLimit(1000); got != 900 {
+		t.Fatalf("container memory limit = %d, want 900", got)
+	}
+	original := readCgroupFile
+	t.Cleanup(func() { readCgroupFile = original })
+	calls := 0
+	readCgroupFile = func(path string) ([]byte, error) {
+		calls++
+		if strings.HasSuffix(path, "memory.max") {
+			return nil, errors.New("missing")
+		}
+		return []byte("1000"), nil
+	}
+	before := debug.SetMemoryLimit(-1)
+	defer debug.SetMemoryLimit(before)
+	configureMemoryLimit()
+	if got := debug.SetMemoryLimit(-1); got != 900 {
+		t.Fatalf("memory limit after v1 fallback = %d, want 900", got)
+	}
+	if calls != 2 {
+		t.Fatalf("cgroup reads = %d, want v2 then v1 fallback", calls)
+	}
+}
+
+func TestMutationJobSummaryActivityBits(t *testing.T) {
+	if jobSummaryHasActivity(0, 0, 0, 0) {
+		t.Fatal("zero job summary counters reported activity")
+	}
+	for i, values := range [][4]uint64{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}} {
+		if !jobSummaryHasActivity(values[0], values[1], values[2], values[3]) {
+			t.Fatalf("activity case %d was not reported", i)
+		}
 	}
 }

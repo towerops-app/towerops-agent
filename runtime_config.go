@@ -68,10 +68,14 @@ func configureMemoryLimit() {
 			continue
 		}
 		if limit, ok := parseContainerMemoryLimit(string(data)); ok {
-			debug.SetMemoryLimit(limit * 9 / 10)
+			debug.SetMemoryLimit(containerMemoryLimit(limit))
 			return
 		}
 	}
+}
+
+func containerMemoryLimit(limit int64) int64 {
+	return limit * 9 / 10
 }
 
 // readCgroupFile reads a container memory-limit pseudo-file. Tests stub it

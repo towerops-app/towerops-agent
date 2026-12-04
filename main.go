@@ -35,6 +35,10 @@ func stopSignalNotifier(ctx context.Context, stop context.CancelFunc) {
 	stop()
 }
 
+func validTrapPort(port uint) bool {
+	return port != 0 && port <= 65535
+}
+
 // runMain is the testable entry point. Returns an exit code.
 func runMain(ctx context.Context, args []string) int {
 	// An unproven self-update must count every boot attempt, including the
@@ -185,7 +189,7 @@ func runMain(ctx context.Context, args []string) int {
 	var traps <-chan *pb.SnmpTrap
 	if *trapEnabled {
 		trapsReportingEnabled.Store(true)
-		if *trapPort == 0 || *trapPort > 65535 {
+		if !validTrapPort(*trapPort) {
 			fmt.Fprintf(os.Stderr, "error: --trap-port must be 1-65535, got %d\n", *trapPort)
 			return 1
 		}

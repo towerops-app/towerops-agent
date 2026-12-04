@@ -281,12 +281,17 @@ func (s *snmpDeviceState) noteBulkFull() uint32 {
 		return s.bulkMaxRepetition
 	}
 	s.bulkCleanReplies = 0
-	ceiling := uint32(hardCeiling)
-	if s.bulkFailCeiling > 1 && time.Since(s.bulkFailAt) < snmpAdaptiveCeilingTTL {
-		ceiling = min(ceiling, s.bulkFailCeiling-1)
-	}
+	ceiling := s.bulkCeilingAtLocked(time.Now(), hardCeiling)
 	s.bulkMaxRepetition = min(ceiling, s.bulkMaxRepetition+max(1, (ceiling-s.bulkMaxRepetition)/2))
 	return s.bulkMaxRepetition
+}
+
+func (s *snmpDeviceState) bulkCeilingAtLocked(now time.Time, hardCeiling uint32) uint32 {
+	ceiling := hardCeiling
+	if s.bulkFailCeiling > 1 && now.Sub(s.bulkFailAt) < snmpAdaptiveCeilingTTL {
+		ceiling = min(ceiling, s.bulkFailCeiling-1)
+	}
+	return ceiling
 }
 
 // snmpEngine is deliberately independent of worker pools. The scheduler owns
@@ -345,7 +350,7 @@ func (e *snmpEngine) setDeviceRate(rate float64) {
 // abandoned round cannot suppress probes forever (issue 5156).
 func snmpPingUnreachable(job *pb.AgentJob) bool {
 	staleOrUnreachable := func(entry deviceReachability) bool {
-		return !entry.reachable && time.Since(entry.at) < snmpPingHintMaxAge
+		return reachabilityBlocksProbe(entry, time.Now())
 	}
 	if job.DeviceId != "" {
 		if reachability, ok := lastDeviceReachability(job.DeviceId); ok {
@@ -368,6 +373,10 @@ func snmpWithoutRetries(ctx context.Context) context.Context {
 	return context.WithValue(ctx, snmpNoRetriesKey{}, true)
 }
 
+func reachabilityBlocksProbe(entry deviceReachability, now time.Time) bool {
+	return !entry.reachable && now.Sub(entry.at) < snmpPingHintMaxAge
+}
+
 func snmpRetriesDisabled(ctx context.Context) bool {
 	disabled, _ := ctx.Value(snmpNoRetriesKey{}).(bool)
 	return disabled
@@ -380,7 +389,7 @@ func (s *snmpDeviceState) dial(ctx context.Context, job *pb.AgentJob) (snmpQueri
 	s.sessionMu.Lock()
 	credentials := snmpCredentialsFromDevice(job.SnmpDevice)
 	now := time.Now()
-	if s.session != nil && (s.session.credentials != credentials || now.Sub(s.session.lastUsed) >= snmpSessionIdleTimeout) {
+	if s.session != nil && (s.session.credentials != credentials || snmpSessionExpired(s.session.lastUsed, now)) {
 		_ = s.session.conn.Conn.Close()
 		s.session = nil
 	}
@@ -476,7 +485,7 @@ func (s *snmpDeviceState) closeIdle(now time.Time, all bool) {
 		return
 	}
 	defer s.sessionMu.Unlock()
-	if s.session != nil && (all || now.Sub(s.session.lastUsed) >= snmpSessionIdleTimeout) {
+	if s.session != nil && (all || snmpSessionExpired(s.session.lastUsed, now)) {
 		_ = s.session.conn.Conn.Close()
 		s.session = nil
 	}
@@ -516,6 +525,10 @@ func resetSNMPDeviceState(job *pb.AgentJob) {
 	if state != nil {
 		state.closeIdle(time.Now(), true)
 	}
+}
+
+func snmpSessionExpired(lastUsed, now time.Time) bool {
+	return now.Sub(lastUsed) >= snmpSessionIdleTimeout
 }
 
 // snmpObservation is per-job, not per-device: B5 may shrink a batch only after
