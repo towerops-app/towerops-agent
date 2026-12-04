@@ -34,6 +34,10 @@ func immediateChangeSlots(inventorySize int) int {
 	return max(1, inventorySize/20)
 }
 
+func shouldRunImmediate(changed, inventorySize int) bool {
+	return changed > 0 && changed <= immediateChangeSlots(inventorySize)
+}
+
 type scheduleTimer interface {
 	C() <-chan time.Time
 	Stop() bool
@@ -368,7 +372,7 @@ func (s *recurringScheduler) replace(group *map[string]*scheduleEntry, specs []s
 		}
 		changed++
 	}
-	immediate := changed > 0 && changed <= immediateChangeSlots(inventorySize)
+	immediate := shouldRunImmediate(changed, inventorySize)
 
 	for id := range *group {
 		if _, ok := next[id]; !ok {
@@ -424,8 +428,6 @@ func (s *recurringScheduler) applyDelta(
 		current := (*group)[id]
 		if current == nil {
 			nextSize++
-		} else if current.spec.interval == spec.interval && current.spec.payload == spec.payload {
-			continue
 		}
 		fingerprint := payloadFingerprint(spec.payload)
 		if specMatches(current, spec, fingerprint) {
@@ -441,7 +443,7 @@ func (s *recurringScheduler) applyDelta(
 	}
 
 	inventorySize := max(len(*group), nextSize)
-	immediate := len(changes) > 0 && len(changes) <= immediateChangeSlots(inventorySize)
+	immediate := shouldRunImmediate(len(changes), inventorySize)
 	for _, change := range changes {
 		s.admitLocked(group, retiring, change.spec, change.fingerprint, immediate)
 	}
