@@ -122,10 +122,7 @@ func encodePhoenixV2Text(topic, event, joinRef string, ref *string, payload []by
 	}
 	// JSON Encoder appends a newline; Phoenix does not require it, but keeping
 	// frames byte-for-byte predictable makes golden tests and logs cleaner.
-	data := buf.Bytes()
-	if len(data) > 0 && data[len(data)-1] == '\n' {
-		data = data[:len(data)-1]
-	}
+	data := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 	buf.Truncate(len(data))
 	return buf, data, nil
 }
@@ -439,8 +436,7 @@ func (s *session) nextResultFrame(lanes *[5][]outbound, flushDue bool) ([]outbou
 				return batch, batch[0].event
 			}
 			size := candidate.wireSize()
-			if len(batch) > 0 &&
-				(batchBytes+size > resultBatchFlushBytes || len(batch) >= resultBatchMaxEnvelopes) {
+			if batchBytes+size > resultBatchFlushBytes {
 				break
 			}
 			lanes[lane] = lanes[lane][1:]

@@ -86,8 +86,25 @@ func TestMutationPhoenixV2ReplyFrameBoundaries(t *testing.T) {
 }
 
 func TestMutationPhoenixV2BroadcastFrameBoundaries(t *testing.T) {
+	minimal := []byte{0, 0, '{'}
+	got, err := decodePhoenixV2Broadcast(minimal)
+	if err != nil {
+		t.Fatalf("minimal broadcast rejected: %v", err)
+	}
+	if got.Topic != "" || got.Event != "" || string(got.Payload) != "{" {
+		t.Fatalf("minimal broadcast decoded as %+v payload %q", got, got.Payload)
+	}
+	emptyPayload := []byte{1, 0, 't'}
+	got, err = decodePhoenixV2Broadcast(emptyPayload)
+	if err != nil {
+		t.Fatalf("empty-payload broadcast rejected: %v", err)
+	}
+	if got.Topic != "t" || got.Event != "" || len(got.Payload) != 0 {
+		t.Fatalf("empty-payload broadcast decoded as %+v payload %q", got, got.Payload)
+	}
+
 	frame := []byte{1, 1, 't', 'e', '{'}
-	got, err := decodePhoenixV2Broadcast(frame)
+	got, err = decodePhoenixV2Broadcast(frame)
 	if err != nil {
 		t.Fatalf("exact-length broadcast rejected: %v", err)
 	}
@@ -336,6 +353,10 @@ func TestMutationResultQueueReleaseCapacityMatchesReleaseLocked(t *testing.T) {
 	if q.byteUsage.Load() != 0 || q.trapUsage.Load() != 0 || buf.Len() != 0 {
 		t.Fatalf("releaseCapacity state = bytes %d traps %d buflen %d", q.byteUsage.Load(), q.trapUsage.Load(), buf.Len())
 	}
+	if strings.Contains(logs.String(), "went negative") {
+		t.Fatal("zero releaseCapacity balance logged as negative")
+	}
+	logs.Reset()
 	q.releaseCapacity(outbound{event: "result", encodedBytes: 2}, false)
 	if q.byteUsage.Load() != -2 || !strings.Contains(logs.String(), "went negative") {
 		t.Fatalf("negative releaseCapacity state/log = %d %q", q.byteUsage.Load(), logs.String())
@@ -671,5 +692,31 @@ func TestMutationTCPResponseForOutputExactPrintableAndTruncationBoundaries(t *te
 	got := tcpResponseForOutput(over)
 	if !strings.HasSuffix(got, " [truncated; "+strconv.Itoa(maxTCPOutputBytes+1)+" bytes received]") {
 		t.Fatalf("over-cap output suffix = %q", got[len(got)-60:])
+	}
+}
+
+func TestMutationSendResultCancellationAttribution(t *testing.T) {
+	agentCtx, stopAgent := context.WithCancel(context.Background())
+	out := newResultQueueForAgentBytes(agentCtx, 1)
+	out.byteUsage.Store(1)
+	logs := captureMutationTestLog(t)
+
+	jobCtx, cancelJob := context.WithCancel(context.Background())
+	cancelJob()
+	if sendResult(jobCtx, out, "result", &pb.SnmpResult{}, "job-cancelled") {
+		t.Fatal("cancelled job result queued")
+	}
+	if !strings.Contains(logs.String(), "result discarded, job cancelled") ||
+		strings.Contains(logs.String(), "result dropped, agent stopped") {
+		t.Fatalf("job cancellation misattributed: %q", logs.String())
+	}
+
+	logs.Reset()
+	stopAgent()
+	if sendResult(context.Background(), out, "result", &pb.SnmpResult{JobId: "x"}, "agent-stopped") {
+		t.Fatal("result queued into a stopped zero-byte spool")
+	}
+	if !strings.Contains(logs.String(), "result dropped, agent stopped") {
+		t.Fatalf("agent-stop drop misattributed: %q", logs.String())
 	}
 }

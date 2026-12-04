@@ -52,8 +52,8 @@ func expandSnmpQueryOIDs(query *pb.SnmpQuery) []string {
 		return query.Oids
 	}
 	expanded := make([]string, 0,
-		len(query.Oids)+len(query.OidColumns)*len(query.OidIndexes))
-	seen := make(map[string]struct{}, len(query.OidColumns)*len(query.OidIndexes))
+		len(query.Oids)+len(query.OidColumns)*len(query.OidIndexes)) //nomutant:arithmetic-base allocation capacity is performance-only
+	seen := make(map[string]struct{}, len(query.OidColumns)*len(query.OidIndexes)) //nomutant:arithmetic-base allocation capacity is performance-only
 	appendOID := func(oid string) {
 		if oid == "" {
 			return
@@ -147,14 +147,15 @@ func (a *inventoryAssembler) start(update *pb.AgentInventoryUpdate) bool {
 		return true
 	}
 	size := proto.Size(update)
-	if a.bytes+size > maxInventoryAssemblyBytes {
+	total := a.bytes + size
+	if total > maxInventoryAssemblyBytes {
 		slog.Error("inventory full sync exceeds assembly memory bound",
 			"revision", update.Revision,
-			"bytes", a.bytes+size,
+			"bytes", total,
 			"max", maxInventoryAssemblyBytes)
 		return false
 	}
-	a.bytes += size
+	a.bytes = total
 	a.seen[update.ChunkIndex] = struct{}{}
 	a.upserts[update.ChunkIndex] = update.Upserts
 	a.upsertChecks[update.ChunkIndex] = update.UpsertChecks

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/towerops-app/towerops-agent/pb"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestMutationSnmpOIDOrderingAndArcParsing(t *testing.T) {
@@ -465,5 +466,240 @@ func TestMutationTokenBucketZeroRateRefundAndBackwardClock(t *testing.T) {
 	b.refillLocked(now)
 	if b.tokens != 1 || !b.last.Equal(time.Unix(100, 0)) {
 		t.Fatalf("backward refill tokens/last = %v/%v", b.tokens, b.last)
+	}
+}
+
+func TestMutationInventoryAssemblyExactBudgetAndAccounting(t *testing.T) {
+	assembler := newInventoryAssembler()
+	base := &pb.AgentInventoryUpdate{
+		Revision: 1, FullSync: true, ChunkIndex: 1, ChunkCount: 2,
+		RemoveJobIds: []string{""},
+	}
+	padding := maxInventoryAssemblyBytes - proto.Size(base)
+	for {
+		base.RemoveJobIds[0] = strings.Repeat("x", padding)
+		delta := maxInventoryAssemblyBytes - proto.Size(base)
+		if delta == 0 {
+			break
+		}
+		padding += delta
+	}
+	if proto.Size(base) != maxInventoryAssemblyBytes {
+		t.Fatalf("test update size = %d, want exact budget", proto.Size(base))
+	}
+	if !assembler.start(base) {
+		t.Fatal("chunk exactly at the assembly budget rejected")
+	}
+	oversize := &pb.AgentInventoryUpdate{
+		Revision: 1, FullSync: true, ChunkIndex: 2, ChunkCount: 2,
+		RemoveJobIds: []string{"x"},
+	}
+	if assembler.start(oversize) {
+		t.Fatal("chunk that crosses the exact assembly budget accepted")
+	}
+}
+
+func TestMutationInventoryFootprintCountsJobsAndChecks(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pools := &jobPools{
+		snmp:     newWorkerPool(1),
+		mikrotik: newWorkerPool(1),
+		ping:     newWorkerPool(1),
+		checks:   newWorkerPool(1),
+		notices:  make(chan outbound, 1),
+		targets:  &targetGates{},
+	}
+	defer pools.snmp.stop()
+	defer pools.mikrotik.stop()
+	defer pools.ping.stop()
+	defer pools.checks.stop()
+	results := newResultQueueForAgentBytes(ctx, 8<<20)
+	scheduler := newRecurringScheduler(ctx, realScheduleClock{})
+	pools.scheduler = scheduler
+	defer scheduler.cancelAll()
+
+	before := inventoryAvgDeviceBytes.Load()
+	inventoryAvgDeviceBytes.Store(123456789)
+	t.Cleanup(func() { inventoryAvgDeviceBytes.Store(before) })
+	update := &pb.AgentInventoryUpdate{
+		Revision: 1, FullSync: true, ChunkIndex: 1, ChunkCount: 1,
+		Upserts:      []*pb.AgentJob{{JobId: "job", IntervalSeconds: 60}},
+		UpsertChecks: []*pb.Check{{Id: "check", IntervalSeconds: 60}},
+		RemoveJobIds: []string{"padding"},
+	}
+	applyInventoryUpdate(pools, scheduler, update, results)
+	if inventoryAvgDeviceBytes.Load() == 123456789 {
+		t.Fatal("job plus check inventory footprint was not recorded")
+	}
+}
+
+func TestMutationIncrementalRevisionEqualityAndZeroDeviceSizing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pools := &jobPools{
+		snmp:     newWorkerPool(1),
+		mikrotik: newWorkerPool(1),
+		ping:     newWorkerPool(1),
+		checks:   newWorkerPool(1),
+		notices:  make(chan outbound, 1),
+		targets:  &targetGates{},
+	}
+	defer pools.snmp.stop()
+	defer pools.mikrotik.stop()
+	defer pools.ping.stop()
+	defer pools.checks.stop()
+	results := newResultQueueForAgentBytes(ctx, 8<<20)
+	scheduler := newRecurringScheduler(ctx, realScheduleClock{})
+	pools.scheduler = scheduler
+	defer scheduler.cancelAll()
+
+	full := &pb.AgentInventoryUpdate{
+		Revision: 4, FullSync: true, ChunkIndex: 1, ChunkCount: 1,
+		Upserts: []*pb.AgentJob{{JobId: "keep", IntervalSeconds: 60}},
+	}
+	applyInventoryUpdate(pools, scheduler, full, results)
+	equal := &pb.AgentInventoryUpdate{
+		Revision: 4,
+		Upserts:  []*pb.AgentJob{{JobId: "stale", IntervalSeconds: 60}},
+	}
+	applyInventoryUpdate(pools, scheduler, equal, results)
+	if _, present := scheduler.jobs["stale"]; present {
+		t.Fatal("incremental update at the already-applied revision was not ignored")
+	}
+
+	before := pools.snmp.workerLimit()
+	applySNMPConcurrencySizing(pools, 0)
+	if got := pools.snmp.workerLimit(); got != before {
+		t.Fatalf("zero device count resized SNMP pool from %d to %d", before, got)
+	}
+}
+
+func TestMutationHostKeyUnchangedFileDoesNotMerge(t *testing.T) {
+	path := t.TempDir() + "/known_hosts.json"
+	if err := os.WriteFile(path, []byte(`{"tls:192.0.2.1:443":"fp"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := newHostKeyStore(path)
+	changed, err := s.mergeDiskLocked()
+	if err != nil {
+		t.Fatalf("merge unchanged file: %v", err)
+	}
+	if changed {
+		t.Fatal("unchanged host key file merged as if it changed")
+	}
+}
+
+func TestMutationHostKeyRefreshLogsReloadFailure(t *testing.T) {
+	path := t.TempDir() + "/known_hosts.json"
+	if err := os.WriteFile(path, []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := newHostKeyStore(path)
+	if err := os.WriteFile(path, []byte(`not-json`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureMutationTestLog(t)
+	if s.refresh() {
+		t.Fatal("invalid host key file reported as a successful refresh")
+	}
+	if !strings.Contains(logs.String(), "failed to reload host key store") {
+		t.Fatalf("reload failure was not logged: %q", logs.String())
+	}
+}
+
+func TestMutationHostKeyPersistClearsExactlySnapshottedPendingGeneration(t *testing.T) {
+	s := newHostKeyStore(t.TempDir() + "/known_hosts.json")
+	s.keys["tls:192.0.2.2:443"] = "fp"
+	s.gen = 1
+	s.pending["tls:192.0.2.2:443"] = 1
+	if err := s.persist(true); err != nil {
+		t.Fatalf("persist: %v", err)
+	}
+	if _, present := s.pending["tls:192.0.2.2:443"]; present {
+		t.Fatal("entry written by the exact snapshotted generation remained pending")
+	}
+}
+
+func TestMutationHostKeyFirstUseSaveFailureDropsExactPendingGeneration(t *testing.T) {
+	s := newHostKeyStore(t.TempDir() + "/known_hosts.json")
+	original := hostKeyCreateTemp
+	t.Cleanup(func() { hostKeyCreateTemp = original })
+	hostKeyCreateTemp = func(string, string) (hostKeyTempFile, error) {
+		return nil, errors.New("disk full")
+	}
+	if err := s.verify("tls:192.0.2.3:443", "fp"); err == nil {
+		t.Fatal("first-use save failure unexpectedly trusted the host")
+	}
+	if _, present := s.pending["tls:192.0.2.3:443"]; present {
+		t.Fatal("rolled-back first-use generation remained pending")
+	}
+}
+
+func TestMutationHostKeyMigrationSaveFailureDropsExactPendingGeneration(t *testing.T) {
+	s := newHostKeyStore(t.TempDir() + "/known_hosts.json")
+	host := "ssh:192.0.2.4:22"
+	s.keys[host] = "fp"
+	original := hostKeyCreateTemp
+	t.Cleanup(func() { hostKeyCreateTemp = original })
+	hostKeyCreateTemp = func(string, string) (hostKeyTempFile, error) {
+		return nil, errors.New("disk full")
+	}
+	if err := s.verifyKey(host, "fp", "ssh-ed25519"); err != nil {
+		t.Fatalf("migration save failure should keep the verified legacy entry: %v", err)
+	}
+	if _, present := s.pending[host]; present {
+		t.Fatal("rolled-back migration generation remained pending")
+	}
+}
+
+func TestMutationHostKeyExactlySavedPendingEntryDoesNotSaveAgain(t *testing.T) {
+	s := newHostKeyStore(t.TempDir() + "/known_hosts.json")
+	host := "tls:192.0.2.5:443"
+	s.keys[host] = "fp"
+	s.gen = 1
+	s.savedGen = 1
+	s.pending[host] = 1
+	original := hostKeyCreateTemp
+	t.Cleanup(func() { hostKeyCreateTemp = original })
+	hostKeyCreateTemp = func(string, string) (hostKeyTempFile, error) {
+		return nil, errors.New("must not save")
+	}
+	if err := s.verify(host, "fp"); err != nil {
+		t.Fatalf("entry already durable at its exact pending generation saved again: %v", err)
+	}
+}
+
+func TestMutationHostKeyCoveredMigrationFailureDoesNotRollBack(t *testing.T) {
+	s := newHostKeyStore(t.TempDir() + "/known_hosts.json")
+	host := "ssh:192.0.2.6:22"
+	s.keys[host] = "fp"
+	original := hostKeyCreateTemp
+	t.Cleanup(func() { hostKeyCreateTemp = original })
+	hostKeyCreateTemp = func(string, string) (hostKeyTempFile, error) {
+		s.mu.Lock()
+		s.savedGen = s.gen
+		s.mu.Unlock()
+		return nil, errors.New("disk full")
+	}
+	if err := s.verifyKey(host, "fp", "ssh-ed25519"); err != nil {
+		t.Fatalf("covered migration generation returned an error: %v", err)
+	}
+	if got := s.keys[host]; got != "ssh-ed25519 fp" {
+		t.Fatalf("covered migration rolled back to %q", got)
+	}
+}
+
+func TestMutationHostKeyDirectorySyncFailureIsLogged(t *testing.T) {
+	s := newHostKeyStore(t.TempDir() + "/known_hosts.json")
+	original := syncDirectory
+	t.Cleanup(func() { syncDirectory = original })
+	syncDirectory = func(string) error { return errors.New("dir sync failed") }
+	logs := captureMutationTestLog(t)
+	if err := s.persist(true); err != nil {
+		t.Fatalf("persist: %v", err)
+	}
+	if !strings.Contains(logs.String(), "directory fsync failed") {
+		t.Fatalf("directory sync failure was not logged: %q", logs.String())
 	}
 }
