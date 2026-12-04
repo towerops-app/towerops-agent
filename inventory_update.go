@@ -5,7 +5,7 @@ package main
 
 import (
 	"log/slog"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -185,7 +185,7 @@ func (a *inventoryAssembler) merged() (
 	for index := range a.upserts {
 		indexes = append(indexes, index)
 	}
-	sort.Slice(indexes, func(i, j int) bool { return indexes[i] < indexes[j] })
+	slices.Sort(indexes)
 	for _, index := range indexes {
 		jobs = append(jobs, a.upserts[index]...)
 		checks = append(checks, a.upsertChecks[index]...)
@@ -357,5 +357,3 @@ func expandInventoryChecks(checks []*pb.Check) {
 	// Checks carry no OID columns today; the hook exists so a future Check
 	// compact form lands in one normalization path.
 }
-
-

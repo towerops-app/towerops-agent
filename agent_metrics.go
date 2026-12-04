@@ -8,7 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/pprof"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -45,9 +45,7 @@ var resultQueueDroppedTotal atomic.Uint64
 const scheduleLagCapacity = 2048
 
 func (m *agentMetrics) recordScheduleLag(lag time.Duration) {
-	if lag < 0 {
-		lag = 0
-	}
+	lag = max(lag, 0)
 	ms := uint64(lag.Milliseconds())
 	m.scheduleLagMu.Lock()
 	if len(m.scheduleLag) < scheduleLagCapacity {
@@ -70,7 +68,7 @@ func (m *agentMetrics) scheduleLagP95() (uint64, bool) {
 	if len(samples) == 0 {
 		return 0, false
 	}
-	sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
+	slices.Sort(samples)
 	index := len(samples) * 95 / 100
 	return samples[index], true
 }
