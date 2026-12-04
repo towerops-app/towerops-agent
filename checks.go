@@ -363,7 +363,7 @@ func drainHTTPBody(body io.Reader, contentLength int64) error {
 		return nil
 	}
 	if errors.Is(err, io.EOF) {
-		if contentLength >= 0 && n < contentLength {
+		if n < contentLength {
 			return io.ErrUnexpectedEOF
 		}
 		return nil

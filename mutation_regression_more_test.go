@@ -441,3 +441,29 @@ func TestMutationSameHostKeyFileRequiresSizeMatch(t *testing.T) {
 		t.Fatal("files with different sizes must not match")
 	}
 }
+
+func TestMutationRootIsOverlayDashInFinalField(t *testing.T) {
+	truncated := []byte("36 35 98:0 /mnt1 / rw,noatime -\n")
+	if rootIsOverlay(truncated) {
+		t.Fatal("mount entry ending at the dash was read past the field list")
+	}
+}
+
+func TestMutationTokenBucketZeroRateRefundAndBackwardClock(t *testing.T) {
+	now := time.Unix(100, 0)
+	b := controlledMutationBucket(10, &now)
+	b.setRate(0)
+	b.tokens = 0
+	b.refund()
+	if b.tokens != 0 {
+		t.Fatalf("zero-rate refund tokens = %v, want zero", b.tokens)
+	}
+
+	b = controlledMutationBucket(10, &now)
+	b.last = now
+	now = now.Add(-time.Second)
+	b.refillLocked(now)
+	if b.tokens != 1 || !b.last.Equal(time.Unix(100, 0)) {
+		t.Fatalf("backward refill tokens/last = %v/%v", b.tokens, b.last)
+	}
+}

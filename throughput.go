@@ -281,13 +281,9 @@ type boundedBuffer struct {
 }
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
-	if room := b.limit - len(b.data); room > 0 {
-		keep := p
-		if len(keep) > room {
-			keep = keep[:room]
-		}
-		b.data = append(b.data, keep...)
-	}
+	room := max(b.limit-len(b.data), 0)
+	keep := min(len(p), room)
+	b.data = append(b.data, p[:keep]...)
 	return len(p), nil
 }
 
@@ -428,7 +424,7 @@ func applyIperf3End(end *iperf3End, cfg throughputConfig, result *pb.ThroughputT
 		result.ThroughputMbps = end.SumReceived.BitsPerSecond / 1e6
 	}
 	// Some iperf3 builds omit the directional sums; fall back to end.sum.
-	if result.ThroughputMbps == 0 && end.Sum.BitsPerSecond > 0 {
+	if result.ThroughputMbps == 0 {
 		result.ThroughputMbps = end.Sum.BitsPerSecond / 1e6
 	}
 }
