@@ -4,11 +4,13 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"slices"
 	"strings"
@@ -393,9 +395,7 @@ func buildSnmpResultFrames(
 	// The bound applies to the base64 payload; keep the decoded protobuf
 	// under three quarters of it, minus the envelope/metadata headroom.
 	maxDecoded := maxPayload*3/4 - maxResultPayloadHeadroom - rootListsReserve(buckets)
-	if maxDecoded < 1024 {
-		maxDecoded = 1024
-	}
+	maxDecoded = max(maxDecoded, 1024)
 
 	newFrame := func() *pb.SnmpResult {
 		return &pb.SnmpResult{
@@ -439,34 +439,26 @@ func buildSnmpResultFrames(
 				len(frame.OidValues)+len(bucket.values) > maxResultOIDValues) && frameSize > 0 {
 				flush()
 			}
-			if len(bucket.values) > maxResultOIDValues {
-				remainingValues := len(bucket.values)
-				remainingDuration := bucket.duration
-				pieceValues := 0
-				for k, v := range bucket.values {
-					if len(frame.OidValues) == maxResultOIDValues {
-						// Attribute only this piece of the walk, retaining the
-						// remainder for later frames without copying the payload.
-						pieceDuration := remainingDuration/time.Duration(remainingValues)*time.Duration(pieceValues) +
-							remainingDuration%time.Duration(remainingValues)*time.Duration(pieceValues)/time.Duration(remainingValues)
-						frameDuration += pieceDuration
-						remainingDuration -= pieceDuration
-						remainingValues -= pieceValues
-						pieceValues = 0
-						flush()
-					}
-					frame.OidValues[k] = v
-					frameSize += oidEntrySize(k, v)
-					pieceValues++
+			remainingValues := len(bucket.values)
+			remainingDuration := bucket.duration
+			pieceValues := 0
+			for k, v := range bucket.values {
+				if len(frame.OidValues) == maxResultOIDValues {
+					// Attribute only this piece of the walk, retaining the
+					// remainder for later frames without copying the payload.
+					pieceDuration := remainingDuration/time.Duration(remainingValues)*time.Duration(pieceValues) +
+						remainingDuration%time.Duration(remainingValues)*time.Duration(pieceValues)/time.Duration(remainingValues)
+					frameDuration += pieceDuration
+					remainingDuration -= pieceDuration
+					remainingValues -= pieceValues
+					pieceValues = 0
+					flush()
 				}
-				frameDuration += remainingDuration
-			} else {
-				frameDuration += bucket.duration
-				for k, v := range bucket.values {
-					frame.OidValues[k] = v
-				}
-				frameSize += bucketSize
+				frame.OidValues[k] = v
+				frameSize += oidEntrySize(k, v)
+				pieceValues++
 			}
+			frameDuration += remainingDuration
 			if bucket.completed && bucket.label != "" {
 				frameRoots = append(frameRoots, bucket.label)
 			}
@@ -495,10 +487,8 @@ func buildSnmpResultFrames(
 			frame.OidValues[k] = v
 			frameSize += entry
 		}
-		if dropped > 0 {
-			slog.Debug("snmp result truncated to fit max_result_bytes",
-				"job_id", job.JobId, "root", label, "dropped", dropped)
-		}
+		slog.Debug("snmp result truncated to fit max_result_bytes",
+			"job_id", job.JobId, "root", label, "dropped", dropped)
 		if bucket.completed && bucket.label != "" {
 			frameRoots = append(frameRoots, bucket.label)
 		}
@@ -506,7 +496,7 @@ func buildSnmpResultFrames(
 	}
 	if frameSize > 0 || len(frameRoots) > 0 || len(frames) == 0 {
 		flush()
-	} else if frameDuration > 0 {
+	} else {
 		// Empty failed roots have no frame of their own, but their request
 		// time still belongs to the last result of this job.
 		last := frames[len(frames)-1]
@@ -684,11 +674,19 @@ func snmpOIDLess(a, b string) bool {
 		bn, bok := parseOIDArc(bArc)
 		if !aok || !bok {
 			// Preserve the legacy fallback for malformed arcs.
-			if aArc != bArc {
-				return aArc < bArc
+			switch cmp.Compare(aArc, bArc) {
+			case -1:
+				return true
+			case 1:
+				return false
 			}
-		} else if an != bn {
-			return an < bn
+		} else {
+			switch cmp.Compare(an, bn) {
+			case -1:
+				return true
+			case 1:
+				return false
+			}
 		}
 		ai, bi = aNext, bNext
 		if aNext == len(a) || bNext == len(b) {
@@ -704,7 +702,8 @@ func snmpOIDLess(a, b string) bool {
 
 // nextOIDArc returns the current dotted arc and the index just past its dot.
 func nextOIDArc(oid string, start int) (string, int) {
-	if start >= len(oid) {
+	switch cmp.Compare(start, len(oid)) {
+	case 0, 1:
 		return "", start
 	}
 	end := start
@@ -728,7 +727,7 @@ func parseOIDArc(arc string) (uint64, bool) {
 		if digit < '0' || digit > '9' {
 			return 0, false
 		}
-		if value > (1<<64-1)/10 || (value == (1<<64-1)/10 && uint64(digit-'0') > 1<<64-1-value*10) {
+		if value > math.MaxUint64/10 || (value == math.MaxUint64/10 && uint64(digit-'0') > math.MaxUint64-value*10) {
 			return 0, false
 		}
 		value = value*10 + uint64(digit-'0')
@@ -773,9 +772,7 @@ func snmpGetInto(conn snmpQuerier, dev *pb.SnmpDevice, state *snmpDeviceState, o
 				}
 				into[canonicalOID(v.Name)] = snmpValueToString(v)
 			}
-			if len(result.Variables) < len(oids) {
-				absent += recordOmittedOIDs(result.Variables, oids, into)
-			}
+			absent += recordOmittedOIDs(result.Variables, oids, into)
 			return absent, nil
 		case gosnmp.NoSuchName, gosnmp.TooBig:
 			if result.Error == gosnmp.NoSuchName && isSnmpV1(dev.Version) &&
@@ -873,9 +870,7 @@ func systemValues(packet *gosnmp.SnmpPacket) map[string]string {
 // sequence: the wire contract bounds these fields in bytes, and a mid-rune
 // cut would fail the server's UTF-8 validation anyway.
 func truncateBytes(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
+	n = min(n, len(s))
 	for !utf8.ValidString(s[:n]) {
 		n--
 	}
@@ -1123,8 +1118,8 @@ func newSnmpConn(ctx context.Context, dev *pb.SnmpDevice) (*gosnmp.GoSNMP, error
 	// bulk read or a dense column GET is never silently truncated by the
 	// socket, on every platform.
 	if udp, ok := conn.Conn.(*net.UDPConn); ok {
-		_ = udp.SetReadBuffer(256 * 1024)
-		_ = udp.SetWriteBuffer(256 * 1024)
+		_ = udp.SetReadBuffer(262144)
+		_ = udp.SetWriteBuffer(262144)
 	}
 
 	return conn, nil
@@ -1226,7 +1221,6 @@ func formatHex(b []byte) string {
 	}
 	h := hex.EncodeToString(b)
 	var buf strings.Builder
-	buf.Grow(len(h) + len(b) - 1)
 	for i := 0; i < len(h); i += 2 {
 		if i > 0 {
 			buf.WriteByte(':')

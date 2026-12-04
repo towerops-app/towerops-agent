@@ -115,13 +115,8 @@ func newResultQueueForAgentBytes(agentCtx context.Context, byteLimit int64) *res
 	if byteLimit <= 0 {
 		byteLimit = defaultResultSpoolBytes
 	}
-	trapLimit := byteLimit / trapSpoolShare
-	if trapLimit > trapSpoolMaxBytes {
-		trapLimit = trapSpoolMaxBytes
-	}
-	if trapLimit < 1 {
-		trapLimit = 1
-	}
+	trapLimit := min(byteLimit/trapSpoolShare, trapSpoolMaxBytes)
+	trapLimit = max(trapLimit, 1)
 	return &resultQueue{
 		items:     make(chan outbound, resultIngressDepth),
 		agentCtx:  agentCtx,
