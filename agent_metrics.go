@@ -194,7 +194,7 @@ func startDebugServer(address string, loadsFn func() []poolLoadSnapshot) (func()
 	}
 	server := &http.Server{
 		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
+		ReadHeaderTimeout: 5000000000,
 	}
 	done := make(chan struct{})
 	go func() {

@@ -110,6 +110,10 @@ func throughputJobTimeout(job *pb.AgentJob) time.Duration {
 	return cfg.connectTimeout + cfg.duration + throughputSlack
 }
 
+func throughputDurationValid(duration time.Duration) bool {
+	return duration <= throughputMaxDurationSeconds*time.Second
+}
+
 // executeThroughputJob runs one THROUGHPUT_TEST job without a caller-supplied
 // deadline. Used by tests.
 func executeThroughputJob(ctx context.Context, job *pb.AgentJob, out *resultQueue) {
@@ -154,7 +158,7 @@ func executeThroughputJobCtx(sessionCtx, jobCtx context.Context, job *pb.AgentJo
 		fail(cfg, "throughput test job has no target")
 		return
 	}
-	if cfg.duration > throughputMaxDurationSeconds*time.Second {
+	if !throughputDurationValid(cfg.duration) {
 		fail(cfg, "duration_seconds exceeds 60")
 		return
 	}
@@ -478,8 +482,12 @@ func measureThroughputConn(ctx context.Context, cfg throughputConfig, conn net.C
 		return err
 	}
 	elapsed := max(time.Since(started), time.Nanosecond)
-	result.ThroughputMbps = float64(bytesRead) * 8 / elapsed.Seconds() / 1e6
+	result.ThroughputMbps = throughputMbps(bytesRead, elapsed)
 	return nil
+}
+
+func throughputMbps(bytesRead int64, elapsed time.Duration) float64 {
+	return float64(bytesRead) * 8 / elapsed.Seconds() / 1e6
 }
 
 // classifyThroughputDialError rewrites a dial error into a short result

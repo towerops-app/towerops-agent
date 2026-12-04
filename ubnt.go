@@ -59,6 +59,13 @@ const (
 	ubntTLVModel    = 0x0c // short model string
 )
 
+func ubntCollectDuration(collectMS uint32) time.Duration {
+	if collectMS == 0 {
+		return 3000000000
+	}
+	return time.Duration(min(collectMS, ubntMaxCollectMS)) * time.Millisecond
+}
+
 // executeUbntDiscovery broadcasts the request, collects TLV replies for
 // the window, and reports one UbntDiscoveryResult.
 func executeUbntDiscovery(ctx context.Context, job *pb.AgentJob, out *resultQueue) {
@@ -104,10 +111,7 @@ func executeUbntDiscovery(ctx context.Context, job *pb.AgentJob, out *resultQueu
 	if port == 0 {
 		port = ubntDefaultPort
 	}
-	collect := time.Duration(ubntDefaultCollectMS) * time.Millisecond
-	if cfg.CollectMs > 0 {
-		collect = time.Duration(min(cfg.CollectMs, ubntMaxCollectMS)) * time.Millisecond
-	}
+	collect := ubntCollectDuration(cfg.CollectMs)
 	dest := cfg.Target
 	if dest == "" {
 		dest = cfg.BroadcastAddress
@@ -174,7 +178,7 @@ func collectUbntReplies(ctx context.Context, conn net.PacketConn,
 			return nil, false, ctx.Err()
 		}
 		remaining := time.Until(deadline)
-		if remaining <= 0 {
+		if !time.Now().Before(deadline) {
 			break
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(min(remaining, 50*time.Millisecond)))

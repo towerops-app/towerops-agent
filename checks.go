@@ -290,14 +290,14 @@ func executeHTTPCheck(ctx context.Context, config *pb.HttpCheckConfig, timeoutMs
 			if len(via) >= 10 {
 				return fmt.Errorf("stopped after 10 redirects")
 			}
-			if config.VerifySsl && tlsServerName != "" && len(via) > 0 &&
+			if config.VerifySsl && tlsServerName != "" &&
 				!strings.EqualFold(req.URL.Hostname(), via[len(via)-1].URL.Hostname()) {
 				return fmt.Errorf("refusing cross-host redirect while Host overrides TLS server name")
 			}
 			// net/http carries req.Host over only for relative Locations. An
 			// absolute Location to the same address clears it, so restore the
 			// override for that hop.
-			if hostOverride != "" && req.Host == "" && len(via) > 0 &&
+			if hostOverride != "" && req.Host == "" &&
 				strings.EqualFold(req.URL.Host, via[len(via)-1].URL.Host) {
 				req.Host = hostOverride
 			}

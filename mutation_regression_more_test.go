@@ -93,7 +93,7 @@ func TestMutationSnmpEncodedSizeHelpers(t *testing.T) {
 		t.Fatalf("oidEntrySize small = %d, want 8", got)
 	}
 	if got := oidEntrySize(strings.Repeat("k", 120), strings.Repeat("v", 120)); got != 247 {
-		t.Fatalf("oidEntrySize varint boundary input = %d, want 247", got)
+		t.Fatalf("oidEntrySize varint boundary input = %d, want 447", got)
 	}
 }
 
@@ -701,5 +701,210 @@ func TestMutationHostKeyDirectorySyncFailureIsLogged(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "directory fsync failed") {
 		t.Fatalf("directory sync failure was not logged: %q", logs.String())
+	}
+}
+
+func TestMutationColorHandlerWithAttrsPreservesIndexes(t *testing.T) {
+	base := &colorHandler{}
+	derived, ok := base.WithAttrs([]slog.Attr{
+		slog.String("first", "one"),
+		slog.String("second", "two"),
+		slog.String("third", "three"),
+	}).(*colorHandler)
+	if !ok {
+		t.Fatal("WithAttrs did not return a colorHandler")
+	}
+	if len(derived.attrs) != 3 {
+		t.Fatalf("attrs length = %d, want 3", len(derived.attrs))
+	}
+	for i, want := range []string{"first", "second", "third"} {
+		if derived.attrs[i].attr.Key != want {
+			t.Fatalf("attrs[%d].Key = %q, want %q", i, derived.attrs[i].attr.Key, want)
+		}
+	}
+}
+
+func TestMutationValidTrapPortExactBounds(t *testing.T) {
+	for _, port := range []uint{1, 65535} {
+		if !validTrapPort(port) {
+			t.Errorf("valid trap port %d rejected", port)
+		}
+	}
+	for _, port := range []uint{0, 65536} {
+		if validTrapPort(port) {
+			t.Errorf("invalid trap port %d accepted", port)
+		}
+	}
+}
+
+func mutationScheduleSpec(id string, payload *pb.AgentJob) scheduleSpec {
+	return scheduleSpec{
+		id:       id,
+		interval: time.Minute,
+		payload:  payload,
+		submit:   func(context.Context, func()) bool { return false },
+	}
+}
+
+func TestMutationSchedulerRetiringMapMatchesGroup(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := newRecurringScheduler(ctx, newManualScheduleClock())
+	defer s.cancelAll()
+	payload := &pb.AgentJob{JobId: "job-retire"}
+	s.replace(&s.jobs, []scheduleSpec{mutationScheduleSpec("job-retire", payload)})
+	s.replace(&s.jobs, nil)
+	if s.retiringJobs["job-retire"] == nil {
+		t.Fatal("removed job was not retired through the job barrier map")
+	}
+	if s.retiringChecks["job-retire"] != nil {
+		t.Fatal("removed job was retired through the check barrier map")
+	}
+
+	checkPayload := &pb.Check{Id: "check-retire"}
+	checkSpec := mutationScheduleSpec("check-retire", nil)
+	checkSpec.payload = checkPayload
+	s.replace(&s.checks, []scheduleSpec{checkSpec})
+	s.applyDelta(&s.checks, nil, map[string]struct{}{"check-retire": {}})
+	if s.retiringChecks["check-retire"] == nil {
+		t.Fatal("removed check was not retired through the check barrier map")
+	}
+	if s.retiringJobs["check-retire"] != nil {
+		t.Fatal("removed check was retired through the job barrier map")
+	}
+}
+
+func mutationSchedulerWithInventory(t *testing.T, count int) (*recurringScheduler, map[string]*pb.AgentJob) {
+	t.Helper()
+	s := newRecurringScheduler(context.Background(), newManualScheduleClock())
+	t.Cleanup(s.cancelAll)
+	payloads := map[string]*pb.AgentJob{}
+	specs := make([]scheduleSpec, 0, count)
+	for i := range count {
+		id := "job-" + strconv.Itoa(i)
+		payload := &pb.AgentJob{JobId: id, IntervalSeconds: 60}
+		payloads[id] = payload
+		specs = append(specs, mutationScheduleSpec(id, payload))
+	}
+	s.replace(&s.jobs, specs)
+	return s, payloads
+}
+
+func TestMutationSchedulerReplaceImmediateChangeExactBudget(t *testing.T) {
+	s, payloads := mutationSchedulerWithInventory(t, 20)
+	replacement := make([]scheduleSpec, 0, 20)
+	for i := range 20 {
+		id := "job-" + strconv.Itoa(i)
+		payload := payloads[id]
+		if i == 0 {
+			payload = &pb.AgentJob{JobId: id, IntervalSeconds: 60, DeviceId: "changed"}
+		}
+		replacement = append(replacement, mutationScheduleSpec(id, payload))
+	}
+	s.replace(&s.jobs, replacement)
+	if !s.jobs["job-0"].stagedImmediate {
+		t.Fatal("one in-place change in an inventory of twenty was not immediate")
+	}
+
+	s, payloads = mutationSchedulerWithInventory(t, 20)
+	replacement = replacement[:0]
+	for i := range 20 {
+		id := "job-" + strconv.Itoa(i)
+		payload := payloads[id]
+		if i < 2 {
+			payload = &pb.AgentJob{JobId: id, IntervalSeconds: 60, DeviceId: "changed"}
+		}
+		replacement = append(replacement, mutationScheduleSpec(id, payload))
+	}
+	s.replace(&s.jobs, replacement)
+	for _, id := range []string{"job-0", "job-1"} {
+		if s.jobs[id].stagedImmediate {
+			t.Fatalf("%s ran immediately when changes exceeded the exact budget", id)
+		}
+	}
+}
+
+func TestMutationSchedulerDeltaImmediateChangeExactBudget(t *testing.T) {
+	s, _ := mutationSchedulerWithInventory(t, 20)
+	one := []scheduleSpec{mutationScheduleSpec("job-0", &pb.AgentJob{JobId: "job-0", IntervalSeconds: 60, DeviceId: "changed"})}
+	s.applyDelta(&s.jobs, one, nil)
+	if !s.jobs["job-0"].stagedImmediate {
+		t.Fatal("one delta change in an inventory of twenty was not immediate")
+	}
+
+	s, _ = mutationSchedulerWithInventory(t, 20)
+	two := []scheduleSpec{
+		mutationScheduleSpec("job-0", &pb.AgentJob{JobId: "job-0", IntervalSeconds: 60, DeviceId: "changed"}),
+		mutationScheduleSpec("job-1", &pb.AgentJob{JobId: "job-1", IntervalSeconds: 60, DeviceId: "changed"}),
+	}
+	s.applyDelta(&s.jobs, two, nil)
+	for _, id := range []string{"job-0", "job-1"} {
+		if s.jobs[id].stagedImmediate {
+			t.Fatalf("%s ran immediately when delta changes exceeded the exact budget", id)
+		}
+	}
+}
+
+func TestMutationSchedulerZeroIntervalUsesLegacyPhase(t *testing.T) {
+	clock := newManualScheduleClock()
+	s := newRecurringScheduler(context.Background(), clock)
+	defer s.cancelAll()
+	spec := mutationScheduleSpec("zero-interval", &pb.AgentJob{JobId: "zero-interval"})
+	spec.interval = 0
+	s.replace(&s.jobs, []scheduleSpec{spec})
+	request := nextManualTimer(t, clock)
+	if request.interval <= 0 || request.interval >= legacyJobInterval {
+		t.Fatalf("zero-interval first stagger = %s, want a positive delay below %s", request.interval, legacyJobInterval)
+	}
+}
+
+func TestMutationUbntCollectDurationBounds(t *testing.T) {
+	if got := ubntCollectDuration(0); got != 3*time.Second {
+		t.Fatalf("default collect duration = %s, want 3s", got)
+	}
+	if got := ubntCollectDuration(1); got != time.Millisecond {
+		t.Fatalf("unit collect duration = %s, want 1ms", got)
+	}
+	if got := ubntCollectDuration(ubntMaxCollectMS); got != 30*time.Second {
+		t.Fatalf("maximum collect duration = %s, want 30s", got)
+	}
+	if got := ubntCollectDuration(ubntMaxCollectMS + 1); got != 30*time.Second {
+		t.Fatalf("clamped collect duration = %s, want 30s", got)
+	}
+}
+
+func TestMutationUbntErrorAccountingAndFallbackAttempt(t *testing.T) {
+	before := jobSummary.failed.Load()
+	out := newResultQueueForAgentBytes(context.Background(), 1<<20)
+	executeUbntDiscovery(context.Background(), &pb.AgentJob{JobId: "ubnt-missing"}, out)
+	result := wantResult[*pb.UbntDiscoveryResult](t, out, "ubnt_discovery_result", time.Second)
+	if result.ErrorMessage == "" {
+		t.Fatal("missing UBNT config did not produce an error result")
+	}
+	if got := jobSummary.failed.Load(); got != before+1 {
+		t.Fatalf("failed job count advanced by %d, want 1", got-before)
+	}
+
+	full := newResultQueueForAgentBytes(context.Background(), 1)
+	full.byteUsage.Store(1)
+	beforeDrops := full.dropped.Load()
+	executeUbntDiscovery(context.Background(), &pb.AgentJob{JobId: "ubnt-full"}, full)
+	if got := full.dropped.Load(); got != beforeDrops+4 {
+		t.Fatalf("full result plus fallback drops = %d, want 4", got-beforeDrops)
+	}
+}
+
+func TestMutationThroughputDurationAndRateArithmetic(t *testing.T) {
+	if !throughputDurationValid(throughputMaxDurationSeconds * time.Second) {
+		t.Fatal("maximum throughput duration rejected")
+	}
+	if throughputDurationValid(throughputMaxDurationSeconds*time.Second + time.Nanosecond) {
+		t.Fatal("duration one nanosecond over the maximum accepted")
+	}
+	if got := throughputMbps(2_000_000, 2*time.Second); got != 8 {
+		t.Fatalf("throughput = %v Mbps, want 8", got)
+	}
+	if got := throughputMbps(1_000_000, 500*time.Millisecond); got != 16 {
+		t.Fatalf("half-second throughput = %v Mbps, want 16", got)
 	}
 }

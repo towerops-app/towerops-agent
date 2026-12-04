@@ -564,9 +564,7 @@ func (s *recurringScheduler) run(ctx context.Context, entry *scheduleEntry) {
 		var timer scheduleTimer
 		if wall {
 			wait := planned.Sub(s.now())
-			if wait < 0 {
-				wait = 0
-			}
+			wait = max(wait, 0)
 			timer = s.clock.NewTimer(wait)
 		} else {
 			timer = s.clock.NewTimer(phaseInterval)

@@ -364,3 +364,24 @@ func TestFailedHandshakeReleasesIdleConnection(t *testing.T) {
 		t.Fatalf("failed handshake left %d server-side connections open", active.Load())
 	}
 }
+
+func TestMutationWSDialSendsAgentToken(t *testing.T) {
+	tokenHeader := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tokenHeader <- r.Header.Get("x-agent-token")
+		conn, err := websocket.Accept(w, r, nil)
+		if err == nil {
+			_ = conn.CloseNow()
+		}
+	}))
+	defer srv.Close()
+
+	ws, err := wsDial(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http"), "secret-token")
+	if err != nil {
+		t.Fatalf("wsDial: %v", err)
+	}
+	defer func() { _ = ws.Close() }()
+	if got := <-tokenHeader; got != "secret-token" {
+		t.Fatalf("x-agent-token = %q, want secret-token", got)
+	}
+}
