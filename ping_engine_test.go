@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/towerops-app/towerops-agent/pb"
+	"google.golang.org/protobuf/proto"
 )
 
 // peTInstallFakeICMP installs a scripted fake ICMP connection for one test
@@ -548,4 +549,46 @@ func TestPingEngineExpiryUsesBufferedReply(t *testing.T) {
 			t.Errorf("resolved: got %d, want 1", pj.resolved)
 		}
 	})
+}
+
+// TestPingEngineFinishSweepUsesBufferedReply covers a round that ends
+// (context cancel or deadline) while a probe's reply sits in the waiter's
+// own channel: the sweep must count it as answered, not lost (issue 242).
+func TestPingEngineFinishSweepUsesBufferedReply(t *testing.T) {
+	e, pj, out := newTestPingJob(t, false)
+	sock := &icmpSocket{waiters: make(map[pingKey]*pingWaiter)}
+	key := pingKey{id: 7, seq: 4}
+	w := &pingWaiter{dst: net.IPv4(127, 0, 0, 1), ch: make(chan icmpReply, 1)}
+	sock.waiters[key] = w
+	start := time.Now()
+	pj.probes[0] = pingProbe{
+		echo:   sentEcho{sock: sock, key: key, w: w},
+		start:  start,
+		waiter: w,
+		sent:   true,
+	}
+	e.waiterIndex[w] = pingProbeRef{job: pj, prob: 0}
+	e.live[pj] = struct{}{}
+	w.ch <- icmpReply{received: start.Add(5 * time.Millisecond)}
+
+	e.mu.Lock()
+	e.finishJobLocked(pj)
+	e.mu.Unlock()
+
+	select {
+	case res := <-out.items:
+		var check pb.MonitoringCheck
+		if err := proto.Unmarshal(res.protoPayload, &check); err != nil {
+			t.Fatalf("result decode: %v", err)
+		}
+		wantLoss := float64(pingProbeCount-1) * 100.0 / float64(pingProbeCount)
+		if check.Status != "success" || check.PacketLossPercent != wantLoss {
+			t.Errorf("status=%q loss=%f, want success loss=%f", check.Status, check.PacketLossPercent, wantLoss)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no result enqueued")
+	}
+	if len(sock.waiters) != 0 {
+		t.Error("socket must unregister the accounted waiter")
+	}
 }

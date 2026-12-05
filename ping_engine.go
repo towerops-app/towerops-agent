@@ -443,7 +443,7 @@ func (e *pingEngine) expireProbeLocked(pj *pingJob, idx int) {
 	// The socket feeds the waiter's own channel even when the engine's
 	// notify queue drops the event or the timer wins the mutex race, so a
 	// reply that arrived inside the window is no loss (issue 242).
-	if e.takeBufferedReplyLocked(pj, idx) {
+	if p.waiter != nil && e.takeBufferedReplyLocked(pj, idx) {
 		return
 	}
 	if p.waiter != nil {
@@ -462,13 +462,10 @@ func (e *pingEngine) expireProbeLocked(pj *pingJob, idx int) {
 // takeBufferedReplyLocked consults the probe waiter's own channel, the
 // lossless copy of every reply the socket delivers. A reply found there
 // within the probe's window is accounted exactly as a routed one. Returns
-// true when the probe was resolved by a buffered reply. Called with e.mu
-// held.
+// true when the probe was resolved by a buffered reply. The probe must
+// hold a waiter. Called with e.mu held.
 func (e *pingEngine) takeBufferedReplyLocked(pj *pingJob, idx int) bool {
 	p := &pj.probes[idx]
-	if p.waiter == nil {
-		return false
-	}
 	var reply icmpReply
 	select {
 	case reply = <-p.waiter.ch:
