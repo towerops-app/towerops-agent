@@ -153,3 +153,78 @@ func TestInventoryCapacityUsesMeasuredFootprint(t *testing.T) {
 		t.Fatalf("capacity = %d, want %d", got, want)
 	}
 }
+
+// TestInventoryFullSyncRefusedOncePerRevision covers issue 217: a full sync
+// that overflows the assembly bound produces exactly one refusal notice no
+// matter how many chunks follow, the assembler releases the partial chunks,
+// and a later revision assembles normally.
+func TestInventoryFullSyncRefusedOncePerRevision(t *testing.T) {
+	oldBound := maxInventoryAssemblyBytes
+	maxInventoryAssemblyBytes = 500
+	t.Cleanup(func() { maxInventoryAssemblyBytes = oldBound })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pools := &jobPools{
+		snmp:     newWorkerPool(1),
+		mikrotik: newWorkerPool(1),
+		ping:     newWorkerPool(1),
+		checks:   newWorkerPool(1),
+		notices:  make(chan outbound, 1),
+		targets:  &targetGates{},
+	}
+	results := newResultQueueForAgentBytes(ctx, 8<<20)
+	scheduler := newRecurringScheduler(ctx, realScheduleClock{})
+	pools.scheduler = scheduler
+	defer scheduler.cancelAll()
+
+	// Each chunk carries a job whose ID pads the encoded chunk to a few
+	// hundred bytes: the first chunk fits the 500 byte bound, the second
+	// overflows it, and chunks three to five must be ignored silently.
+	padding := string(make([]byte, 200))
+	for chunk := uint32(1); chunk <= 5; chunk++ {
+		applyInventoryUpdate(pools, scheduler, &pb.AgentInventoryUpdate{
+			Revision: 9, FullSync: true, ChunkIndex: chunk, ChunkCount: 5,
+			Upserts: []*pb.AgentJob{{JobId: padding + "-job", IntervalSeconds: 300}},
+		}, results)
+	}
+
+	notices := 0
+	for {
+		select {
+		case result := <-results.items:
+			if result.event == "error" {
+				notices++
+			}
+		default:
+			goto drained
+		}
+	}
+drained:
+	if notices != 1 {
+		t.Fatalf("refusal notices = %d, want exactly 1", notices)
+	}
+
+	assembler := poolsInventoryAssembler(pools)
+	assembler.mu.Lock()
+	heldBytes := assembler.bytes
+	heldChunks := len(assembler.upserts) + len(assembler.upsertChecks) +
+		len(assembler.removeJobs) + len(assembler.removeChecks)
+	assembler.mu.Unlock()
+	if heldBytes != 0 || heldChunks != 0 {
+		t.Fatalf("assembler still holds %d bytes in %d chunk maps after refusal", heldBytes, heldChunks)
+	}
+
+	// A later full sync with a new revision that fits is assembled and applied.
+	fitting := &pb.AgentInventoryUpdate{
+		Revision: 10, FullSync: true, ChunkIndex: 1, ChunkCount: 1,
+		Upserts: []*pb.AgentJob{{JobId: "small-job", IntervalSeconds: 300}},
+	}
+	applyInventoryUpdate(pools, scheduler, fitting, results)
+	if got := len(scheduler.jobs); got != 1 {
+		t.Fatalf("fitting full sync scheduled %d jobs, want 1", got)
+	}
+	if got := pools.appliedRevision.Load(); got != 10 {
+		t.Fatalf("applied revision = %d, want 10", got)
+	}
+}

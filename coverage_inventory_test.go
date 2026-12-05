@@ -51,15 +51,15 @@ func TestInventoryAssemblerGuards(t *testing.T) {
 	a := newInventoryAssembler()
 	// Duplicate chunk index is a no-op success, not a restart.
 	u := &pb.AgentInventoryUpdate{Revision: 1, ChunkIndex: 1, ChunkCount: 2}
-	if !a.start(u) {
+	if a.start(u) != assemblyAccepted {
 		t.Fatal("first chunk must start")
 	}
-	if !a.start(u) {
+	if a.start(u) != assemblyAccepted {
 		t.Fatal("duplicate chunk must be a no-op true")
 	}
 	// A different revision resets the assembly.
 	v := &pb.AgentInventoryUpdate{Revision: 2, ChunkIndex: 1, ChunkCount: 1}
-	if !a.start(v) {
+	if a.start(v) != assemblyAccepted {
 		t.Fatal("new revision must restart cleanly")
 	}
 	if a.revision != 2 {
@@ -80,7 +80,7 @@ func TestInventoryAssemblerGuards(t *testing.T) {
 			SnmpDevice:      &pb.SnmpDevice{Ip: strings.Repeat("9", 70<<20)},
 		}},
 	}
-	if assembler := poolsInventoryAssembler(pools); assembler.start(big) {
+	if assembler := poolsInventoryAssembler(pools); assembler.start(big) != assemblyRefused {
 		t.Fatal("70 MB chunk must trip the 64 MB assembly bound")
 	}
 	releaseInventoryAssembler(pools)

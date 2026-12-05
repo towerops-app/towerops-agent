@@ -488,14 +488,14 @@ func TestMutationInventoryAssemblyExactBudgetAndAccounting(t *testing.T) {
 	if proto.Size(base) != maxInventoryAssemblyBytes {
 		t.Fatalf("test update size = %d, want exact budget", proto.Size(base))
 	}
-	if !assembler.start(base) {
+	if assembler.start(base) != assemblyAccepted {
 		t.Fatal("chunk exactly at the assembly budget rejected")
 	}
 	oversize := &pb.AgentInventoryUpdate{
 		Revision: 1, FullSync: true, ChunkIndex: 2, ChunkCount: 2,
 		RemoveJobIds: []string{"x"},
 	}
-	if assembler.start(oversize) {
+	if assembler.start(oversize) != assemblyRefused {
 		t.Fatal("chunk that crosses the exact assembly budget accepted")
 	}
 }
