@@ -447,6 +447,23 @@ func TestRequeueRejectedPaths(t *testing.T) {
 		}
 	})
 
+	t.Run("refused batch requeue leaves nothing queued (issue 152)", func(t *testing.T) {
+		results := newResultQueueForAgentBytes(ctx, 16)
+		s := &session{ctx: ctx, results: results}
+		batch := []outbound{
+			{event: "result", sequence: 16, payload: json.RawMessage(strings.Repeat("x", 8))},
+			{event: "result", sequence: 17, payload: json.RawMessage(strings.Repeat("x", 9))},
+		}
+		s.requeueRejected(batch, 0)
+		if len(results.items) != 0 || results.byteUsage.Load() != 0 || results.depth.Load() != 0 {
+			t.Fatalf("dropped requeue left items=%d bytes=%d depth=%d, want all zero",
+				len(results.items), results.byteUsage.Load(), results.depth.Load())
+		}
+		if results.dropped.Load() != 2 {
+			t.Errorf("both rejected results must count as dropped, got %d", results.dropped.Load())
+		}
+	})
+
 	t.Run("single result on a full spool drops", func(t *testing.T) {
 		results := newResultQueueForAgentBytes(ctx, 10)
 		s := &session{ctx: ctx, results: results}
@@ -478,6 +495,77 @@ func TestResultQueueBatchAndRing(t *testing.T) {
 		}
 		if q.byteUsage.Load() != 0 {
 			t.Errorf("rollback must release the byte charge: %d", q.byteUsage.Load())
+		}
+	})
+
+	t.Run("refused enqueueBatch leaves nothing queued (issue 152)", func(t *testing.T) {
+		q := newResultQueueForAgentBytes(ctx, 16)
+		batch := []outbound{
+			{event: "result", sequence: 3, payload: json.RawMessage(strings.Repeat("x", 8))},
+			{event: "result", sequence: 4, payload: json.RawMessage(strings.Repeat("x", 9))},
+		}
+		if q.enqueueBatch(batch) {
+			t.Fatal("17 bytes must not fit a 16-byte spool")
+		}
+		if len(q.items) != 0 || q.byteUsage.Load() != 0 || q.depth.Load() != 0 {
+			t.Fatalf("refused batch left items=%d bytes=%d depth=%d, want all zero",
+				len(q.items), q.byteUsage.Load(), q.depth.Load())
+		}
+		if q.dropped.Load() != 2 {
+			t.Errorf("every result of a refused batch must count as dropped, got %d", q.dropped.Load())
+		}
+	})
+
+	t.Run("refused trap batch releases the trap budget", func(t *testing.T) {
+		q := newResultQueueForAgentBytes(ctx, 160)
+		batch := []outbound{
+			{event: "trap", payload: json.RawMessage(strings.Repeat("x", 15))},
+			{event: "trap", payload: json.RawMessage(strings.Repeat("x", 15))},
+		}
+		if q.enqueueBatch(batch) {
+			t.Fatal("30 trap bytes must not fit a 20-byte trap budget")
+		}
+		if len(q.items) != 0 || q.byteUsage.Load() != 0 || q.trapUsage.Load() != 0 || q.depth.Load() != 0 {
+			t.Fatalf("refused trap batch left items=%d bytes=%d traps=%d depth=%d",
+				len(q.items), q.byteUsage.Load(), q.trapUsage.Load(), q.depth.Load())
+		}
+	})
+
+	t.Run("accepted enqueueBatch charges every result", func(t *testing.T) {
+		q := newResultQueueForAgentBytes(ctx, 17)
+		batch := []outbound{
+			{event: "result", sequence: 5, encodedBytes: 1, payload: json.RawMessage(strings.Repeat("x", 8))},
+			{event: "result", sequence: 6, encodedBytes: 1, payload: json.RawMessage(strings.Repeat("x", 9))},
+		}
+		if !q.enqueueBatch(batch) {
+			t.Fatal("17 bytes must fit a 17-byte spool")
+		}
+		if len(q.items) != 2 || q.byteUsage.Load() != 17 || q.depth.Load() != 2 {
+			t.Fatalf("items=%d bytes=%d depth=%d, want 2, 17, 2",
+				len(q.items), q.byteUsage.Load(), q.depth.Load())
+		}
+		for _, want := range []int{8, 9} {
+			got := <-q.items
+			if got.sequence != 0 || got.encodedBytes != want {
+				t.Errorf("queued result sequence=%d charge=%d, want 0 and %d",
+					got.sequence, got.encodedBytes, want)
+			}
+		}
+	})
+
+	t.Run("full ingress keeps handed-over results charged", func(t *testing.T) {
+		q := newResultQueueForAgentBytes(ctx, 1<<20)
+		q.items = make(chan outbound, 1)
+		batch := []outbound{
+			{event: "result", payload: json.RawMessage(strings.Repeat("x", 8))},
+			{event: "result", payload: json.RawMessage(strings.Repeat("x", 9))},
+		}
+		if q.enqueueBatch(batch) {
+			t.Fatal("batch must fail when the ingress fills")
+		}
+		if len(q.items) != 1 || q.byteUsage.Load() != 8 || q.depth.Load() != 1 || q.dropped.Load() != 1 {
+			t.Fatalf("items=%d bytes=%d depth=%d dropped=%d, want 1, 8, 1, 1",
+				len(q.items), q.byteUsage.Load(), q.depth.Load(), q.dropped.Load())
 		}
 	})
 

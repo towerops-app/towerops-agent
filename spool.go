@@ -135,6 +135,26 @@ const (
 // exhausted. The result's lane is recorded before handoff; the session loop
 // picks lanes in priority order (C3).
 func (q *resultQueue) enqueue(result outbound) bool {
+	if !q.admit(&result) {
+		q.reportDrop("", result.event)
+		return false
+	}
+	select {
+	case q.items <- result:
+		return true
+	default:
+		// The ingress channel is small and fixed; treat it as bound
+		// exhaustion rather than blocking a worker.
+		q.releaseCapacity(result, true)
+		q.reportDrop("", result.event)
+		return false
+	}
+}
+
+// admit prepares result for the spool and charges its byte (and trap)
+// budget and depth. It reports no drop: the caller decides how a refusal is
+// counted. A charge taken here is undone with releaseCapacity.
+func (q *resultQueue) admit(result *outbound) bool {
 	// Delivery sequences are assigned in send order (queueResultFrame),
 	// not enqueue order: a priority trap that jumps ahead of queued
 	// polls must not receive a later sequence than results the server
@@ -150,7 +170,6 @@ func (q *resultQueue) enqueue(result outbound) bool {
 		for {
 			current := q.trapUsage.Load()
 			if current+int64(result.encodedBytes) > q.trapLimit {
-				q.reportDrop("", result.event)
 				return false
 			}
 			if q.trapUsage.CompareAndSwap(current, current+int64(result.encodedBytes)) {
@@ -165,7 +184,6 @@ func (q *resultQueue) enqueue(result outbound) bool {
 			if trapCharged {
 				q.trapUsage.Add(-int64(result.encodedBytes))
 			}
-			q.reportDrop("", result.event)
 			return false
 		}
 		if q.byteUsage.CompareAndSwap(current, current+int64(result.encodedBytes)) {
@@ -173,35 +191,40 @@ func (q *resultQueue) enqueue(result outbound) bool {
 		}
 	}
 	q.depth.Add(1)
-	select {
-	case q.items <- result:
-		return true
-	default:
-		// The ingress channel is small and fixed; treat it as bound
-		// exhaustion rather than blocking a worker.
-		q.releaseCapacity(result, true)
-		q.reportDrop("", result.event)
-		return false
-	}
+	return true
 }
 
-// enqueueBatch reserves a place for every result of a batch at once, so a
-// batch is never half-dropped. The first failure rolls back the reservations
-// already taken and drops the whole frame.
+// enqueueBatch charges every result of a batch before any of them reaches
+// the ingress channel, so a refused batch leaves nothing queued and nothing
+// charged. A result handed to the channel cannot be taken back, and
+// releasing its charge there would ship it uncharged and drive byteUsage
+// negative on its ack (issue 152). Every result of a refused batch counts as
+// a drop. The only partial outcome is the fixed ingress channel filling
+// mid-batch: results already handed over stay queued with their charge, and
+// the rest are released and dropped. Buffers stay with the payloads.
 func (q *resultQueue) enqueueBatch(results []outbound) bool {
-	queued := make([]outbound, 0, len(results))
+	admitted := make([]outbound, 0, len(results))
 	for _, result := range results {
-		if q.enqueue(result) {
-			// enqueue charges wireSize(), not the caller's encodedBytes; keep
-			// the charged value so rollback releases the exact same budget.
-			result.encodedBytes = result.wireSize()
-			queued = append(queued, result)
-			continue
+		if !q.admit(&result) {
+			for _, taken := range admitted {
+				q.releaseCapacity(taken, false)
+			}
+			for _, dropped := range results {
+				q.reportDrop("", dropped.event)
+			}
+			return false
 		}
-		for _, taken := range queued {
-			// Remove the just-queued copies; the caller retries the batch
-			// once capacity recovers. Buffers stay with the payloads.
-			q.releaseCapacity(taken, false)
+		admitted = append(admitted, result)
+	}
+	for i, result := range admitted {
+		select {
+		case q.items <- result:
+			continue
+		default:
+		}
+		for _, rest := range admitted[i:] {
+			q.releaseCapacity(rest, false)
+			q.reportDrop("", rest.event)
 		}
 		return false
 	}
