@@ -543,7 +543,12 @@ func ScenarioSchedulePhase(id string, interval time.Duration, now time.Time) tim
 	phase := int64(time.Duration(hash.Sum64() % uint64(interval)))
 	// The scheduler aligns UnixNano instants; time.Truncate counts from a
 	// different zero, so derive the previous planned instant from UnixNano.
+	// Floor the modulo: Go's % keeps the dividend's sign, so a pre-1970
+	// instant would otherwise yield a negative remainder and a future phase.
 	elapsed := now.UnixNano() % int64(interval)
+	if elapsed < 0 {
+		elapsed += int64(interval)
+	}
 	planned := now.UnixNano() - elapsed + phase
 	if planned > now.UnixNano() {
 		planned -= int64(interval)
