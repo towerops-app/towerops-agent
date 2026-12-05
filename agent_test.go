@@ -1997,6 +1997,108 @@ func TestPoolOverloadReportsEveryJobClassWithoutUsingResultSpool(t *testing.T) {
 	}
 }
 
+// TestPingInvalidJobIsNotReportedAsPoolOverload pins the server telemetry
+// contract: a malformed PING job is the job's fault, not agent saturation,
+// so its rejection must not carry the worker-pool-overload prefix the
+// server counts as capacity telemetry. A refusal from a full engine queue
+// keeps the overload message.
+func TestPingInvalidJobIsNotReportedAsPoolOverload(t *testing.T) {
+	engine := newPingEngine(context.Background())
+	t.Cleanup(engine.shutdown)
+	notices := make(chan outbound, 4)
+	p := &jobPools{
+		ping:       newWorkerPool(1),
+		notices:    notices,
+		targets:    &targetGates{},
+		pingEngine: engine,
+	}
+	t.Cleanup(p.ping.stop)
+	out := newResultQueue(4)
+
+	dispatchJob(context.Background(), &pb.AgentJob{
+		JobId: "ping-no-device", DeviceId: "device-9", JobType: pb.JobType_PING,
+	}, p, out)
+	dispatchJob(context.Background(), &pb.AgentJob{
+		JobId:      "ping-bad-ip",
+		DeviceId:   "device-10",
+		JobType:    pb.JobType_PING,
+		SnmpDevice: &pb.SnmpDevice{Ip: "router.example"},
+	}, p, out)
+
+	readNotice := func() *pb.AgentError {
+		t.Helper()
+		select {
+		case notice := <-notices:
+			if notice.event != "error" {
+				t.Fatalf("notice event = %q, want error", notice.event)
+			}
+			return decodeQueuedResult[*pb.AgentError](t, notice)
+		case <-time.After(5 * time.Second):
+			t.Fatal("no error notice for the ping job")
+			return nil
+		}
+	}
+
+	got := map[string]string{}
+	for range 2 {
+		result := readNotice()
+		got[result.JobId] = result.Message
+	}
+	for _, jobID := range []string{"ping-no-device", "ping-bad-ip"} {
+		message, ok := got[jobID]
+		if !ok {
+			t.Fatalf("no error notice for %q", jobID)
+		}
+		if strings.HasPrefix(message, "worker pool overloaded; retry ") {
+			t.Fatalf("invalid ping job %q misreported as overload: %q", jobID, message)
+		}
+		if message != "ping job has no usable target address" {
+			t.Fatalf("invalid ping job %q message = %q", jobID, message)
+		}
+	}
+}
+
+// TestPingFullEngineQueueKeepsOverloadMessage: only a genuine capacity
+// refusal may carry the overload prefix the server counts as saturation.
+func TestPingFullEngineQueueKeepsOverloadMessage(t *testing.T) {
+	engine := newPingEngine(context.Background())
+	// The engine never starts, so there are no goroutines to stop; draining
+	// the stuffed queue is unnecessary and cancel only releases the context.
+	t.Cleanup(engine.cancel)
+	for range pingSubmitQueue {
+		engine.submit <- &pingJob{}
+	}
+	notices := make(chan outbound, 4)
+	p := &jobPools{
+		ping:       newWorkerPool(1),
+		notices:    notices,
+		targets:    &targetGates{},
+		pingEngine: engine,
+	}
+	t.Cleanup(p.ping.stop)
+	out := newResultQueue(4)
+
+	dispatchJob(context.Background(), &pb.AgentJob{
+		JobId:      "ping-overload",
+		DeviceId:   "device-11",
+		JobType:    pb.JobType_PING,
+		SnmpDevice: &pb.SnmpDevice{Ip: "192.0.2.44"},
+	}, p, out)
+
+	select {
+	case notice := <-notices:
+		if notice.event != "error" {
+			t.Fatalf("notice event = %q, want error", notice.event)
+		}
+		result := decodeQueuedResult[*pb.AgentError](t, notice)
+		if result.Message != "worker pool overloaded; retry PING job" {
+			t.Fatalf("full engine queue message = %q, want the overload notice", result.Message)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no error notice for the refused ping job")
+	}
+}
+
 func TestResultQueueKeepsRetryAheadOfNewerResults(t *testing.T) {
 	// Budget: first (17B) plus newer (2B) fit; a third 2B result does not.
 	queue := newResultQueueForAgentBytes(context.Background(), 20)
