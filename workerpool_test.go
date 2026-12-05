@@ -536,3 +536,136 @@ func TestDispatchGatedCancelledDuringJitter(t *testing.T) {
 		t.Fatal("cancelled job never reported")
 	}
 }
+
+// TestSetWorkerLimitUnblocksDuringSaturation pins the freeze from issue
+// 225: admissions park inside the pool while the queue is saturated, and
+// the resize the server applies through the inventory path must still
+// return in bounded time instead of waiting for every parked admission.
+func TestSetWorkerLimitUnblocksDuringSaturation(t *testing.T) {
+	pool := newWorkerPool(1)
+	defer pool.stop()
+
+	release := make(chan struct{})
+	started := make(chan struct{})
+	if !pool.submitMode(context.Background(), func() { close(started); <-release }, false) {
+		t.Fatal("pool refused its first task")
+	}
+	<-started
+	// Fill the queue, then park recurring submissions: they hold the lane
+	// tokens and block on the full queue.
+	for range cap(pool.tasks) {
+		if !pool.submitMode(context.Background(), func() { <-release }, false) {
+			t.Fatal("queue admitted fewer tasks than its capacity")
+		}
+	}
+	const parked = 8
+	var admissions sync.WaitGroup
+	for range parked {
+		admissions.Add(1)
+		go func() {
+			defer admissions.Done()
+			pool.submitMode(context.Background(), func() {}, true)
+		}()
+	}
+	// Let the parked submissions reach their blocking selects.
+	time.Sleep(50 * time.Millisecond)
+
+	done := make(chan struct{})
+	go func() {
+		pool.setWorkerLimit(4)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("setWorkerLimit blocked behind parked admissions")
+	}
+
+	statsDone := make(chan struct{})
+	go func() {
+		pool.stats()
+		pool.workerLimit()
+		pool.refusing()
+		close(statsDone)
+	}()
+	select {
+	case <-statsDone:
+	case <-time.After(time.Second):
+		t.Fatal("pool stats blocked behind a waiting resize")
+	}
+
+	// An unchanged limit is a no-op even with admissions parked.
+	doneSame := make(chan struct{})
+	go func() {
+		pool.setWorkerLimit(4)
+		close(doneSame)
+	}()
+	select {
+	case <-doneSame:
+	case <-time.After(time.Second):
+		t.Fatal("setWorkerLimit with an unchanged limit blocked")
+	}
+	// Unblock the workers: the queue drains, the lane tokens free and the
+	// parked admissions land.
+	close(release)
+	admissions.Wait()
+}
+
+// TestStopReleasesParkedAdmissions: stop must return even with submissions
+// parked on a saturated queue, every parked submission must return false,
+// and no send may race the channel close.
+func TestStopReleasesParkedAdmissions(t *testing.T) {
+	pool := newWorkerPool(1)
+
+	release := make(chan struct{})
+	started := make(chan struct{})
+	if !pool.submitMode(context.Background(), func() { close(started); <-release }, false) {
+		t.Fatal("pool refused its first task")
+	}
+	<-started
+	for range cap(pool.tasks) {
+		if !pool.submitMode(context.Background(), func() {}, false) {
+			t.Fatal("queue admitted fewer tasks than its capacity")
+		}
+	}
+	const parked = 8
+	results := make(chan bool, parked)
+	var admissions sync.WaitGroup
+	for range parked {
+		admissions.Add(1)
+		go func() {
+			defer admissions.Done()
+			results <- pool.submitMode(context.Background(), func() {}, true)
+		}()
+	}
+	time.Sleep(50 * time.Millisecond)
+
+	go pool.stop()
+	// The admissions must return false before stop can finish: stop closes
+	// the stopped channel, the parked selects wake on it while the queue is
+	// still full, and only then does stop wait for the blocked worker.
+	admissions.Wait()
+	for range parked {
+		if admitted := <-results; admitted {
+			t.Error("a parked submission was admitted across stop")
+		}
+	}
+	close(release)
+	stopped := make(chan struct{})
+	go func() {
+		pool.stop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stop blocked behind the drained worker")
+	}
+	// A late submission must be refused, never panic on the closed channel.
+	if pool.submitMode(context.Background(), func() {}, true) {
+		t.Error("submission after stop must be refused")
+	}
+	if pool.submitMode(context.Background(), func() {}, false) {
+		t.Error("one-shot submission after stop must be refused")
+	}
+}
