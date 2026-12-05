@@ -49,13 +49,12 @@ func peTSubmitJob(t *testing.T, deviceID string, timeoutMs uint32) (*tpTFakeICMP
 	e.start()
 	t.Cleanup(e.shutdown)
 
-	ok := submitPingJob(context.Background(), e, &pb.AgentJob{
+	if v := submitPingJob(context.Background(), e, &pb.AgentJob{
 		JobId:         "pe-" + deviceID,
 		DeviceId:      deviceID,
 		SnmpDevice:    &pb.SnmpDevice{Ip: "127.0.0.1"},
 		PingTimeoutMs: timeoutMs,
-	}, out, func() {})
-	if !ok {
+	}, out, func() {}); v != pingSubmitOK {
 		t.Fatal("submitPingJob rejected a job on an empty queue")
 	}
 	return conn, out
@@ -216,7 +215,7 @@ func TestPingEngineSubmitNonBlocking(t *testing.T) {
 		PingTimeoutMs: 3000,
 	}, out, func() {})
 	elapsed := time.Since(start)
-	if !ok {
+	if ok != pingSubmitOK {
 		t.Fatal("submitPingJob rejected a job on an empty queue")
 	}
 	if elapsed > 50*time.Millisecond {
@@ -248,7 +247,7 @@ func TestPingEngineShutdownReleasesQueuedJobs(t *testing.T) {
 				SnmpDevice:    &pb.SnmpDevice{Ip: "127.0.0.1"},
 				PingTimeoutMs: 5000,
 			}
-			if !submitPingJob(context.Background(), e, job, newResultQueue(4), done) {
+			if submitPingJob(context.Background(), e, job, newResultQueue(4), done) != pingSubmitOK {
 				done()
 			}
 		}(i)
@@ -289,9 +288,8 @@ func TestPingEngineNilDeviceRejected(t *testing.T) {
 
 	out := newResultQueue(1)
 	done := make(chan struct{})
-	ok := submitPingJob(context.Background(), e, &pb.AgentJob{JobId: "pe-nil"}, out, func() { close(done) })
-	if ok {
-		t.Error("submitPingJob accepted a nil-device job; want rejection")
+	if v := submitPingJob(context.Background(), e, &pb.AgentJob{JobId: "pe-nil"}, out, func() { close(done) }); v != pingSubmitInvalid {
+		t.Errorf("nil-device job: got verdict %v, want pingSubmitInvalid", v)
 	}
 	select {
 	case <-done:
@@ -320,13 +318,12 @@ func TestPingEngineLocalSendFailureReportsAgentError(t *testing.T) {
 		reachabilityMu.Unlock()
 	}()
 
-	ok := submitPingJob(context.Background(), e, &pb.AgentJob{
+	if v := submitPingJob(context.Background(), e, &pb.AgentJob{
 		JobId:         "pe-local",
 		DeviceId:      "pe-local",
 		SnmpDevice:    &pb.SnmpDevice{Ip: "10.0.0.1"},
 		PingTimeoutMs: 1000,
-	}, out, func() {})
-	if !ok {
+	}, out, func() {}); v != pingSubmitOK {
 		t.Fatal("submitPingJob rejected a job on an empty queue")
 	}
 

@@ -178,14 +178,24 @@ func (e *pingEngine) shutdown() {
 	}
 }
 
-// submitPingJob enqueues one ping round without holding a worker. Returns
-// false when the queue is full or the engine is stopping; the caller owns
-// done() in that case.
-func submitPingJob(ctx context.Context, e *pingEngine, job *pb.AgentJob, out *resultQueue, done func()) bool {
+// pingSubmitVerdict is the outcome of offering one ping round to the
+// engine. Only a capacity refusal is agent overload; an invalid job is the
+// job's fault and must not be reported as saturation.
+type pingSubmitVerdict int
+
+const (
+	pingSubmitOK pingSubmitVerdict = iota
+	pingSubmitInvalid
+	pingSubmitFull
+)
+
+// submitPingJob enqueues one ping round without holding a worker. On any
+// refusal the caller owns done() and the target gate.
+func submitPingJob(ctx context.Context, e *pingEngine, job *pb.AgentJob, out *resultQueue, done func()) pingSubmitVerdict {
 	pj, ok := newPingJob(ctx, job, out, done)
 	if !ok {
 		// Refusal: the caller owns done and the target gate.
-		return false
+		return pingSubmitInvalid
 	}
 	// The mutex orders the send against shutdown: once stopped is set the
 	// engine never reads submit again, so a queued job would never finish.
@@ -193,18 +203,18 @@ func submitPingJob(ctx context.Context, e *pingEngine, job *pb.AgentJob, out *re
 	defer e.mu.Unlock()
 	if e.stopped {
 		pj.cancel()
-		return false
+		return pingSubmitFull
 	}
 	select {
 	case e.submit <- pj:
-		return true
+		return pingSubmitOK
 	default:
 		// Refusal: the caller owns done and the target gate. Calling done
 		// here as well would release the gate twice and wedge the worker on
 		// a drained semaphore.
 		pj.cancel()
 		recordJobDropped()
-		return false
+		return pingSubmitFull
 	}
 }
 

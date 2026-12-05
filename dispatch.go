@@ -252,14 +252,26 @@ func submitJob(
 		pools.ping.dispatchGated(ctx, ctx, pools.targets, jobTargetKey(job),
 			dispatchJitter(),
 			func(release func()) {
-				if pools.pingEngine == nil || !submitPingJob(ctx, pools.pingEngine, job, out, func() {
-					release()
-					done()
-				}) {
-					release()
-					reportPoolRejection(ctx, pools.notices, job.DeviceId, job.JobId, job.JobType.String())
-					done()
+				verdict := pingSubmitFull
+				if pools.pingEngine != nil {
+					verdict = submitPingJob(ctx, pools.pingEngine, job, out, func() {
+						release()
+						done()
+					})
 				}
+				if verdict == pingSubmitOK {
+					return
+				}
+				release()
+				if verdict == pingSubmitInvalid {
+					// A malformed job is not agent saturation: the overload
+					// prefix would feed the server's capacity telemetry.
+					reportJobRejection(ctx, pools.notices, job.DeviceId, job.JobId, job.JobType.String(),
+						"ping job has no usable target address")
+				} else {
+					reportPoolRejection(ctx, pools.notices, job.DeviceId, job.JobId, job.JobType.String())
+				}
+				done()
 			},
 			func(reason dispatchFailure) {
 				if reason != dispatchCancelled {

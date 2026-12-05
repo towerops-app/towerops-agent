@@ -553,8 +553,8 @@ func TestSubmitPingJobPaths(t *testing.T) {
 
 	// Bad device → refusal returns false; done stays the caller's job.
 	done := make(chan struct{}, 1)
-	if submitPingJob(context.Background(), e, &pb.AgentJob{JobId: "bad"}, newResultQueue(4), func() { done <- struct{}{} }) {
-		t.Error("job without device must fail")
+	if v := submitPingJob(context.Background(), e, &pb.AgentJob{JobId: "bad"}, newResultQueue(4), func() { done <- struct{}{} }); v != pingSubmitInvalid {
+		t.Errorf("job without device: got verdict %v, want pingSubmitInvalid", v)
 	}
 	select {
 	case <-done:
@@ -574,8 +574,8 @@ func TestSubmitPingJobPaths(t *testing.T) {
 		full.submit <- &pingJob{ctx: context.Background(), cancel: func() {}}
 	}
 	done2 := make(chan struct{}, 1)
-	if submitPingJob(context.Background(), full, job, newResultQueue(4), func() { done2 <- struct{}{} }) {
-		t.Error("full queue must refuse")
+	if v := submitPingJob(context.Background(), full, job, newResultQueue(4), func() { done2 <- struct{}{} }); v != pingSubmitFull {
+		t.Errorf("full queue: got verdict %v, want pingSubmitFull", v)
 	}
 	select {
 	case <-done2:
@@ -589,8 +589,8 @@ func TestSubmitPingJobPaths(t *testing.T) {
 	// A stopped engine must refuse: after shutdown nothing reads submit.
 	e.shutdown()
 	done3 := make(chan struct{}, 1)
-	if submitPingJob(context.Background(), e, job, newResultQueue(4), func() { done3 <- struct{}{} }) {
-		t.Error("stopped engine must refuse")
+	if v := submitPingJob(context.Background(), e, job, newResultQueue(4), func() { done3 <- struct{}{} }); v != pingSubmitFull {
+		t.Errorf("stopped engine: got verdict %v, want pingSubmitFull", v)
 	}
 }
 
