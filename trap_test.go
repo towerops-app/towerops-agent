@@ -543,6 +543,94 @@ func TestTrapListenerHandle(t *testing.T) {
 	}
 }
 
+// The server validates every trap before storing it: specific_trap must fit
+// a signed 32-bit integer and trap_oid, enterprise and source_ip must each
+// be at most 255 bytes. A trap that fails is never stored, so forwarding it
+// only consumes queue, rate budget and spool for nothing (issue 231).
+func TestTrapListenerDropsServerRejects(t *testing.T) {
+	addr := &net.UDPAddr{IP: net.ParseIP("192.0.2.60"), Port: 5000}
+	v1 := func(specific int, enterprise string) *gosnmp.SnmpPacket {
+		return &gosnmp.SnmpPacket{
+			Version: gosnmp.Version1,
+			PDUType: gosnmp.Trap,
+			SnmpTrap: gosnmp.SnmpTrap{
+				Enterprise:   enterprise,
+				GenericTrap:  genericEnterpriseSpecific,
+				SpecificTrap: specific,
+			},
+		}
+	}
+
+	t.Run("negative specific trap is dropped", func(t *testing.T) {
+		l := &trapListener{traps: make(chan *pb.SnmpTrap, 1)}
+		l.handle(v1(-5, ".1.3.6.1.4.1.9"), addr)
+		if len(l.traps) != 0 {
+			t.Errorf("queued %d traps, want 0", len(l.traps))
+		}
+	})
+
+	t.Run("specific trap above int32 is dropped", func(t *testing.T) {
+		l := &trapListener{traps: make(chan *pb.SnmpTrap, 1)}
+		l.handle(v1(math.MaxInt32+1, ".1.3.6.1.4.1.9"), addr)
+		if len(l.traps) != 0 {
+			t.Errorf("queued %d traps, want 0", len(l.traps))
+		}
+	})
+
+	t.Run("max int32 specific trap is forwarded", func(t *testing.T) {
+		l := &trapListener{traps: make(chan *pb.SnmpTrap, 1)}
+		l.handle(v1(math.MaxInt32, ".1.3.6.1.4.1.9"), addr)
+		if len(l.traps) != 1 {
+			t.Fatalf("queued %d traps, want 1", len(l.traps))
+		}
+		trap := <-l.traps
+		if trap.SpecificTrap != math.MaxInt32 {
+			t.Errorf("SpecificTrap = %d, want %d", trap.SpecificTrap, math.MaxInt32)
+		}
+	})
+
+	oidOfLen := func(n int) string {
+		base := "1.3.6.1.4.1."
+		return base + strings.Repeat("9", n-len(base))
+	}
+
+	t.Run("over-long v2c trap oid is dropped", func(t *testing.T) {
+		l := &trapListener{traps: make(chan *pb.SnmpTrap, 1)}
+		l.handle(&gosnmp.SnmpPacket{
+			Version: gosnmp.Version2c,
+			PDUType: gosnmp.SNMPv2Trap,
+			Variables: []gosnmp.SnmpPDU{
+				{Name: oidSnmpTrapOID, Type: gosnmp.ObjectIdentifier, Value: "." + oidOfLen(300)},
+			},
+		}, addr)
+		if len(l.traps) != 0 {
+			t.Errorf("queued %d traps, want 0", len(l.traps))
+		}
+	})
+
+	t.Run("255 byte v2c trap oid is forwarded", func(t *testing.T) {
+		l := &trapListener{traps: make(chan *pb.SnmpTrap, 1)}
+		l.handle(&gosnmp.SnmpPacket{
+			Version: gosnmp.Version2c,
+			PDUType: gosnmp.SNMPv2Trap,
+			Variables: []gosnmp.SnmpPDU{
+				{Name: oidSnmpTrapOID, Type: gosnmp.ObjectIdentifier, Value: "." + oidOfLen(255)},
+			},
+		}, addr)
+		if len(l.traps) != 1 {
+			t.Fatalf("queued %d traps, want 1", len(l.traps))
+		}
+	})
+
+	t.Run("over-long v1 enterprise is dropped", func(t *testing.T) {
+		l := &trapListener{traps: make(chan *pb.SnmpTrap, 1)}
+		l.handle(v1(5, "."+oidOfLen(300)), addr)
+		if len(l.traps) != 0 {
+			t.Errorf("queued %d traps, want 0", len(l.traps))
+		}
+	})
+}
+
 // freeUDPPort reserves and immediately releases an ephemeral UDP port so the
 // trap listener has a port to bind that no other test is using.
 func freeUDPPort(t *testing.T) uint16 {

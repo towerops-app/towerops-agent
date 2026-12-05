@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"strconv"
 	"strings"
@@ -32,6 +33,10 @@ const (
 	// maxTrapVarbinds bounds how much of a hostile or broken device's trap we
 	// forward. Real traps carry a handful of bindings.
 	maxTrapVarbinds = 128
+
+	// maxTrapOIDBytes mirrors the server's 255-byte limit on trap_oid and
+	// enterprise; a longer trap is rejected there and never stored.
+	maxTrapOIDBytes = 255
 
 	// trapQueueSize is how many traps we hold while no session is connected.
 	// Traps are unsolicited and bursty (a switch reboot fans out dozens), so the
@@ -472,13 +477,27 @@ func (t *trapListener) handle(packet *gosnmp.SnmpPacket, addr *net.UDPAddr) {
 		slog.Debug("dropping v1 trap with out-of-range generic trap", "source", addr.IP.String(), "generic_trap", packet.GenericTrap)
 		return
 	}
+	if packet.PDUType == gosnmp.Trap && (packet.SpecificTrap < 0 || packet.SpecificTrap > math.MaxInt32) {
+		// The server requires specific_trap to fit a signed 32-bit integer;
+		// anything wider is never stored, so it must not consume rate
+		// budget or a queue slot either.
+		slog.Debug("dropping v1 trap with out-of-range specific trap", "source", addr.IP.String(), "specific_trap", packet.SpecificTrap)
+		return
+	}
+
+	trap := trapToProto(packet, addr)
+	if len(trap.TrapOid) > maxTrapOIDBytes || len(trap.Enterprise) > maxTrapOIDBytes {
+		// The server rejects OID strings over 255 bytes. Dropping beats
+		// truncating: a cut OID identifies a different trap.
+		slog.Debug("dropping trap with over-long oid", "source", addr.IP.String(), "trap_oid_len", len(trap.TrapOid), "enterprise_len", len(trap.Enterprise))
+		return
+	}
 
 	if !t.admit(addr, time.Now()) {
 		trapRateLimitedTotal.Add(1)
 		return
 	}
 
-	trap := trapToProto(packet, addr)
 	select {
 	case t.traps <- trap:
 		slog.Debug("received snmp trap", "source", trap.SourceIp, "trap_oid", trap.TrapOid, "varbinds", len(trap.Varbinds))
@@ -586,7 +605,7 @@ func trapToProto(packet *gosnmp.SnmpPacket, addr *net.UDPAddr) *pb.SnmpTrap {
 	if packet.PDUType == gosnmp.Trap {
 		trap.Enterprise = trimOID(packet.Enterprise)
 		trap.GenericTrap = uint32(packet.GenericTrap)   //nolint:gosec // handle drops values outside 0-6
-		trap.SpecificTrap = uint32(packet.SpecificTrap) //nolint:gosec // device-supplied trap number
+		trap.SpecificTrap = uint32(packet.SpecificTrap) //nolint:gosec // handle drops values outside 0 to MaxInt32
 		trap.UptimeTicks = uint64(packet.Timestamp)
 		trap.TrapOid = v1TrapOID(trap.Enterprise, packet.GenericTrap, packet.SpecificTrap)
 		trap.AgentAddress = v1AgentAddress(packet.AgentAddress)
