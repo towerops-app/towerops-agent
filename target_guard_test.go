@@ -54,7 +54,17 @@ func TestPrivateTargetControlClassifies(t *testing.T) {
 		{"6to4 private", "[2002:a00:5::]:80", true},
 		{"teredo private server", "[2001:0:a00:5:1:2:3:4]:80", true},
 		{"teredo private client", "[2001:0:4136:e378:8000:63bf:f5ff:fffa]:80", true},
+		{"zoned link-local v6", "[fe80::1%eth0]:80", true},
+		{"zoned ula", "[fc00::%a]:80", true},
+		{"zoned ula fd", "[fd00::1%eth0]:80", true},
+		{"zoned loopback v6", "[::1%lo]:443", true},
+		{"zoned multicast v6", "[ff02::1%eth0]:80", true},
+		{"zoned ipv4-mapped loopback", "[::ffff:127.0.0.1%eth0]:80", true},
+		{"zoned 6to4 private", "[2002:a00:5::%eth0]:80", true},
+		{"zoned teredo private server", "[2001:0:a00:5:1:2:3:4%eth0]:80", true},
+		{"zoned link-local no port", "fe80::1%eth0", true},
 		{"public v4", "8.8.8.8:53", false},
+		{"zoned public v6", "[2606:4700:4700::1111%eth0]:443", false},
 		{"public v6", "[2606:4700:4700::1111]:443", false},
 		{"rfc1918-adjacent but outside", "172.15.0.1:22", false},
 		{"not a literal", "not-an-ip", false},
@@ -68,6 +78,32 @@ func TestPrivateTargetControlClassifies(t *testing.T) {
 				t.Fatalf("%s refused: %v", tc.address, err)
 			}
 		})
+	}
+}
+
+// Issue 153: netip.Prefix.Contains never matches a zoned address, so the
+// zone must be stripped before classifying or a scoped literal slips past.
+func TestPrivateTargetIPZoned(t *testing.T) {
+	for _, tc := range []struct {
+		host string
+		deny bool
+	}{
+		{"fe80::1%eth0", true},
+		{"[fe80::1%eth0]", true},
+		{"fc00::%a", true},
+		{"[fc00::%a]", true},
+		{"fd12:3456::1%25eth0", true},
+		{"::1%lo", true},
+		{"[::1%lo]", true},
+		{"::ffff:10.0.0.5%eth0", true},
+		{"2002:a00:5::%eth0", true},
+		{"2001:0:4136:e378:8000:63bf:f5ff:fffa%eth0", true},
+		{"2606:4700:4700::1111%eth0", false},
+		{"[2606:4700:4700::1111%eth0]", false},
+	} {
+		if got := privateTargetIP(tc.host); got != tc.deny {
+			t.Errorf("privateTargetIP(%q) = %v, want %v", tc.host, got, tc.deny)
+		}
 	}
 }
 
