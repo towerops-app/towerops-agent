@@ -122,8 +122,6 @@ type pingProbe struct {
 // deviceReachability is the per-device ping outcome the SNMP engine reads.
 type deviceReachability struct {
 	reachable bool
-	rttMs     float64
-	lossPct   float64
 	at        time.Time
 }
 
@@ -547,7 +545,7 @@ func (e *pingEngine) finishJobLocked(pj *pingJob) {
 		} else {
 			// A round cut short by a reconnect or inventory replace measured
 			// nothing: it must not publish an "unreachable" hint (issue 5156).
-			publishReachability(pj.job.DeviceId, pj.ip, pj.replies > 0, pj.firstRTT, lossPercent)
+			publishReachability(pj.job.DeviceId, pj.ip, pj.replies > 0)
 			slog.Debug("ping job complete", "device", pj.job.DeviceId, "status", status,
 				"replies", pj.replies, "probes", pingProbeCount, "loss_percent", lossPercent)
 			sendResult(pj.ctx, pj.out, "monitoring_check", result, pj.job.JobId)
@@ -712,7 +710,7 @@ func (e *pingEngine) execPingRound(pj *pingJob) {
 		} else {
 			// A round cut short by a reconnect or inventory replace measured
 			// nothing: it must not publish an "unreachable" hint (issue 5156).
-			publishReachability(pj.job.DeviceId, pj.ip, pj.replies > 0, pj.firstRTT, lossPercent)
+			publishReachability(pj.job.DeviceId, pj.ip, pj.replies > 0)
 			slog.Debug("ping job complete", "device", pj.job.DeviceId, "status", status,
 				"replies", pj.replies, "probes", pingProbeCount, "loss_percent", lossPercent)
 			sendResult(pj.ctx, pj.out, "monitoring_check", result, pj.job.JobId)
@@ -744,11 +742,9 @@ func pingIsLocalExecError(err error) bool {
 }
 
 // publishReachability records a ping round's outcome for the SNMP engine.
-func publishReachability(deviceID string, ip net.IP, reachable bool, rttMs, lossPct float64) {
+func publishReachability(deviceID string, ip net.IP, reachable bool) {
 	entry := deviceReachability{
 		reachable: reachable,
-		rttMs:     rttMs,
-		lossPct:   lossPct,
 		at:        time.Now(),
 	}
 	reachabilityMu.Lock()
@@ -773,4 +769,22 @@ func lastIPReachability(ip string) (deviceReachability, bool) {
 	defer reachabilityMu.RUnlock()
 	entry, ok := reachByIP[ip]
 	return entry, ok
+}
+
+// expireReachability evicts entries too old for reachabilityBlocksProbe to
+// honour, so devices removed from the inventory and re-addressed targets do
+// not accumulate in the maps for the life of the process.
+func expireReachability(now time.Time) {
+	reachabilityMu.Lock()
+	defer reachabilityMu.Unlock()
+	for id, entry := range reachByDevice {
+		if now.Sub(entry.at) >= snmpPingHintMaxAge {
+			delete(reachByDevice, id)
+		}
+	}
+	for ip, entry := range reachByIP {
+		if now.Sub(entry.at) >= snmpPingHintMaxAge {
+			delete(reachByIP, ip)
+		}
+	}
 }

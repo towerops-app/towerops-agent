@@ -27,7 +27,7 @@ func TestMutationSNMPSilentProbeExactSkipBudget(t *testing.T) {
 	deviceID := "mutation-silent-budget"
 	job := mutationEngineSNMPJob(deviceID, "192.0.2.71")
 	t.Cleanup(func() { mutationClearReachability(deviceID, "192.0.2.71") })
-	publishReachability(deviceID, nil, false, 0, 100)
+	publishReachability(deviceID, nil, false)
 
 	state := newSNMPDeviceState(1)
 	state.silentSkips = snmpSilentMaxSkips - 1

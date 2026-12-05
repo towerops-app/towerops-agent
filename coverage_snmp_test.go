@@ -128,13 +128,13 @@ func TestSNMPPingUnreachable(t *testing.T) {
 	if snmpPingUnreachable(job) {
 		t.Error("no reachability data must not skip polling")
 	}
-	publishReachability("dev-gone", nil, false, 0, 100)
+	publishReachability("dev-gone", nil, false)
 	if !snmpPingUnreachable(job) {
 		t.Error("unreachable device id must skip polling")
 	}
 	// A device without a DeviceId falls back to the IP lookup.
 	ipJob := &pb.AgentJob{SnmpDevice: &pb.SnmpDevice{Ip: "10.9.8.7"}}
-	publishReachability("", net.ParseIP("10.9.8.7"), false, 0, 100)
+	publishReachability("", net.ParseIP("10.9.8.7"), false)
 	if !snmpPingUnreachable(ipJob) {
 		t.Error("unreachable ip must skip polling")
 	}
@@ -317,7 +317,7 @@ func TestExecuteSnmpJobSilentProbe(t *testing.T) {
 	}
 
 	// Silent + unreachable ping hint skips the probe entirely.
-	publishReachability("cov-silent-dev", nil, false, 0, 100)
+	publishReachability("cov-silent-dev", nil, false)
 	defer func() {
 		reachabilityMu.Lock()
 		delete(reachByDevice, "cov-silent-dev")
@@ -402,7 +402,7 @@ func TestSilentSNMPPingHintBounds(t *testing.T) {
 
 		state := defaultSNMPEngine.state(job)
 		state.markSilent(false)
-		publishReachability(job.DeviceId, nil, false, 0, 100)
+		publishReachability(job.DeviceId, nil, false)
 
 		dialCount = 0
 		for i := 0; i < snmpSilentMaxSkips+2; i++ {
@@ -423,7 +423,7 @@ func TestSilentSNMPPingHintBounds(t *testing.T) {
 
 		state := defaultSNMPEngine.state(job)
 		state.markSilent(true)
-		publishReachability(job.DeviceId, nil, false, 0, 100)
+		publishReachability(job.DeviceId, nil, false)
 
 		dialCount = 0
 		executeSnmpJob(ctx, job, out)
