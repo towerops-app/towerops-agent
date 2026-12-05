@@ -107,11 +107,11 @@ type pingJob struct {
 
 // pingProbe is one echo request's state inside a job.
 type pingProbe struct {
-	echo    sentEcho
-	start   time.Time
-	waiter  *pingWaiter
-	rttMs   float64
-	err     error
+	echo   sentEcho
+	start  time.Time
+	waiter *pingWaiter
+	rttMs  float64
+	err    error
 	// localErr marks a failure inside the agent rather than silence from
 	// the device (issue 5162).
 	localErr bool
