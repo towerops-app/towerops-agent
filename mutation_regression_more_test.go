@@ -752,13 +752,37 @@ func TestMutationSchedulerRetiringMapMatchesGroup(t *testing.T) {
 	defer cancel()
 	s := newRecurringScheduler(ctx, newManualScheduleClock())
 	defer s.cancelAll()
+
+	// Seed each group's retiring map with a barrier that stays open until
+	// the test ends. Admission must pick it up as the predecessor from the
+	// matching map, and removal hands it straight back, so no retire
+	// goroutine can delete the entry while the assertions read it.
+	jobBarrier := make(chan struct{})
+	checkBarrier := make(chan struct{})
+	defer close(checkBarrier)
+	defer close(jobBarrier)
+	s.mu.Lock()
+	s.retiringJobs["job-retire"] = jobBarrier
+	s.retiringChecks["check-retire"] = checkBarrier
+	s.mu.Unlock()
+
 	payload := &pb.AgentJob{JobId: "job-retire"}
 	s.replace(&s.jobs, []scheduleSpec{mutationScheduleSpec("job-retire", payload)})
+	s.mu.Lock()
+	if got := s.jobs["job-retire"].predecessor; got != (<-chan struct{})(jobBarrier) {
+		s.mu.Unlock()
+		t.Fatal("added job did not wait on the job barrier map")
+	}
+	s.mu.Unlock()
 	s.replace(&s.jobs, nil)
-	if s.retiringJobs["job-retire"] == nil {
+	s.mu.Lock()
+	jobRetired := s.retiringJobs["job-retire"] == (<-chan struct{})(jobBarrier)
+	jobInChecks := s.retiringChecks["job-retire"] != nil
+	s.mu.Unlock()
+	if !jobRetired {
 		t.Fatal("removed job was not retired through the job barrier map")
 	}
-	if s.retiringChecks["job-retire"] != nil {
+	if jobInChecks {
 		t.Fatal("removed job was retired through the check barrier map")
 	}
 
@@ -766,11 +790,21 @@ func TestMutationSchedulerRetiringMapMatchesGroup(t *testing.T) {
 	checkSpec := mutationScheduleSpec("check-retire", nil)
 	checkSpec.payload = checkPayload
 	s.replace(&s.checks, []scheduleSpec{checkSpec})
+	s.mu.Lock()
+	if got := s.checks["check-retire"].predecessor; got != (<-chan struct{})(checkBarrier) {
+		s.mu.Unlock()
+		t.Fatal("added check did not wait on the check barrier map")
+	}
+	s.mu.Unlock()
 	s.applyDelta(&s.checks, nil, map[string]struct{}{"check-retire": {}})
-	if s.retiringChecks["check-retire"] == nil {
+	s.mu.Lock()
+	checkRetired := s.retiringChecks["check-retire"] == (<-chan struct{})(checkBarrier)
+	checkInJobs := s.retiringJobs["check-retire"] != nil
+	s.mu.Unlock()
+	if !checkRetired {
 		t.Fatal("removed check was not retired through the check barrier map")
 	}
-	if s.retiringJobs["check-retire"] != nil {
+	if checkInJobs {
 		t.Fatal("removed check was retired through the job barrier map")
 	}
 }
