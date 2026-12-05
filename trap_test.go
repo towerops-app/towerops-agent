@@ -330,7 +330,7 @@ func TestUptimeTicks(t *testing.T) {
 		{
 			name: "uint64",
 			pdu:  gosnmp.SnmpPDU{Name: oidSysUpTime, Type: gosnmp.Counter64, Value: uint64(9876543210)},
-			want: 9876543210,
+			want: math.MaxUint32,
 		},
 		{
 			name: "positive int",
@@ -1326,13 +1326,13 @@ func TestPropTpUptimeTicks(t *testing.T) {
 			pdu = gosnmp.SnmpPDU{Name: oidSysUpTime, Type: gosnmp.TimeTicks, Value: v}
 			want = uint64(v)
 		case "uint":
-			v := rapid.Uint64Range(0, math.MaxUint32).Draw(t, "uint")
+			v := rapid.Uint64().Draw(t, "uint")
 			pdu = gosnmp.SnmpPDU{Name: oidSysUpTime, Type: gosnmp.TimeTicks, Value: uint(v)}
-			want = v
+			want = min(v, maxTrapUptimeTicks)
 		case "uint64":
 			v := rapid.Uint64().Draw(t, "uint64")
 			pdu = gosnmp.SnmpPDU{Name: oidSysUpTime, Type: gosnmp.Counter64, Value: v}
-			want = v
+			want = min(v, maxTrapUptimeTicks)
 		case "int":
 			v := rapid.IntRange(0, math.MaxInt32).Draw(t, "int")
 			pdu = gosnmp.SnmpPDU{Name: oidSysUpTime, Type: gosnmp.Integer, Value: v}
@@ -1349,7 +1349,7 @@ func TestPropTpUptimeTicks(t *testing.T) {
 		case "digit-string":
 			v := rapid.Uint64().Draw(t, "digits")
 			pdu = gosnmp.SnmpPDU{Name: oidSysUpTime, Type: gosnmp.OctetString, Value: []byte(strconv.FormatUint(v, 10))}
-			want = v
+			want = min(v, maxTrapUptimeTicks)
 		}
 
 		if got := uptimeTicks(pdu); got != want {
@@ -1792,4 +1792,41 @@ func TestValidOIDName(t *testing.T) {
 			t.Errorf("validOIDName(%q) = %v, want %v", tc.name, got, tc.ok)
 		}
 	}
+}
+
+// TimeTicks is a 32 bit SNMP type and the server rejects a trap whose
+// uptime_ticks exceeds 4,294,967,295, so a device that sends sysUpTime as
+// Counter64 or a large decimal string must have the value clamped instead
+// of losing every trap to a server-side rejection.
+func TestTrapUptimeTicksClamped(t *testing.T) {
+	t.Run("uint64 above max uint32 clamps", func(t *testing.T) {
+		got := uptimeTicks(gosnmp.SnmpPDU{Type: gosnmp.TimeTicks, Value: uint64(1) << 40})
+		if got != math.MaxUint32 {
+			t.Errorf("uptimeTicks = %d, want %d", got, uint64(math.MaxUint32))
+		}
+	})
+
+	t.Run("large decimal string clamps", func(t *testing.T) {
+		got := uptimeTicks(gosnmp.SnmpPDU{Type: gosnmp.OctetString, Value: []byte("99999999999")})
+		if got != math.MaxUint32 {
+			t.Errorf("uptimeTicks = %d, want %d", got, uint64(math.MaxUint32))
+		}
+	})
+
+	t.Run("in-range values pass through", func(t *testing.T) {
+		got := uptimeTicks(gosnmp.SnmpPDU{Type: gosnmp.TimeTicks, Value: uint32(123456)})
+		if got != 123456 {
+			t.Errorf("uptimeTicks = %d, want 123456", got)
+		}
+	})
+
+	t.Run("v1 header timestamp above max uint32 clamps", func(t *testing.T) {
+		trap := trapToProto(&gosnmp.SnmpPacket{
+			Version: gosnmp.Version1, PDUType: gosnmp.Trap,
+			SnmpTrap: gosnmp.SnmpTrap{Timestamp: uint(math.MaxUint32) + 100, GenericTrap: 0},
+		}, &net.UDPAddr{IP: net.ParseIP("192.0.2.30")})
+		if trap.UptimeTicks != math.MaxUint32 {
+			t.Errorf("UptimeTicks = %d, want %d", trap.UptimeTicks, uint64(math.MaxUint32))
+		}
+	})
 }
