@@ -82,13 +82,15 @@ var privateTargetDialer = &net.Dialer{
 // privateTargetIP reports whether host is an IP literal inside a denied
 // range, including an IPv4-mapped form and the IPv4 a 6to4 or Teredo address
 // embeds. Non-literals answer false: what a name resolves to is settled by
-// Control on the resolved address, not here.
+// Control on the resolved address, not here. A zone ("fe80::1%eth0") only
+// selects the interface, so it is stripped before classifying:
+// netip.Prefix.Contains never matches a zoned address.
 func privateTargetIP(host string) bool {
 	addr, err := netip.ParseAddr(strings.Trim(host, "[]"))
 	if err != nil {
 		return false
 	}
-	addr = addr.Unmap()
+	addr = addr.WithZone("").Unmap()
 	if inPrivateTargetRanges(addr) {
 		return true
 	}
