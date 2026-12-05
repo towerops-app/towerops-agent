@@ -1987,9 +1987,9 @@ func TestDoICMPPingSequenceSpaceExhausted(t *testing.T) {
 		sock.waiters[pingKey{id: sock.replyID, seq: seq}] = pending
 	}
 	sock.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if _, err := doICMPPing(ctx, net.ParseIP("127.0.0.1"), "ip4:icmp", true, 1000); !errors.Is(err, errPingSequenceInUse) {
+	// No deadline: the sequence search is bounded at 65536 attempts, and
+	// under -race on a slow runner it can take longer than any short budget.
+	if _, err := doICMPPing(context.Background(), net.ParseIP("127.0.0.1"), "ip4:icmp", true, 1000); !errors.Is(err, errPingSequenceInUse) {
 		t.Fatalf("ping error = %v, want exhausted sequence space", err)
 	}
 	conn.mu.Lock()
