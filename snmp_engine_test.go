@@ -127,9 +127,9 @@ func TestSNMPPingHintSkipsSilentProbeOnly(t *testing.T) {
 	origDial := snmpDial
 	t.Cleanup(func() {
 		snmpDial = origDial
-		publishReachability(deviceID, net.ParseIP(ip), true, 0, 0)
+		publishReachability(deviceID, net.ParseIP(ip), true)
 	})
-	publishReachability(deviceID, net.ParseIP(ip), false, 0, 0)
+	publishReachability(deviceID, net.ParseIP(ip), false)
 
 	state := defaultSNMPEngine.state(&pb.AgentJob{DeviceId: deviceID})
 	t.Cleanup(func() { resetSNMPDeviceState(&pb.AgentJob{DeviceId: deviceID}) })
@@ -157,7 +157,7 @@ func TestSNMPPingHintSkipsSilentProbeOnly(t *testing.T) {
 		t.Fatalf("skipped result = %+v, want an empty partial result", result)
 	}
 
-	publishReachability(deviceID, net.ParseIP(ip), true, 0, 0)
+	publishReachability(deviceID, net.ParseIP(ip), true)
 	state.markSilent(false)
 	out = newResultQueue(1)
 	executeSnmpJob(context.Background(), &pb.AgentJob{

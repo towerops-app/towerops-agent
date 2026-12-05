@@ -185,9 +185,6 @@ func TestPingEngineReachabilityPublished(t *testing.T) {
 	if !entry.reachable {
 		t.Error("reachable: got false, want true for a device that answered")
 	}
-	if entry.rttMs <= 0 {
-		t.Errorf("rtt: got %v, want > 0", entry.rttMs)
-	}
 
 	// A device that never answers publishes reachable=false.
 	_, outDown := peTSubmitJob(t, "pe-reach-down", 200)
@@ -198,9 +195,6 @@ func TestPingEngineReachabilityPublished(t *testing.T) {
 	}
 	if entryDown.reachable {
 		t.Error("reachable: got true, want false for a dead device")
-	}
-	if entryDown.lossPct != 100 {
-		t.Errorf("loss: got %v, want 100", entryDown.lossPct)
 	}
 }
 
@@ -319,7 +313,7 @@ func TestPingEngineLocalSendFailureReportsAgentError(t *testing.T) {
 	e.start()
 	t.Cleanup(e.shutdown)
 
-	publishReachability("pe-local", nil, true, 7, 0)
+	publishReachability("pe-local", nil, true)
 	defer func() {
 		reachabilityMu.Lock()
 		delete(reachByDevice, "pe-local")
@@ -350,7 +344,7 @@ func TestPingEngineLocalSendFailureReportsAgentError(t *testing.T) {
 	}
 
 	entry, ok := lastDeviceReachability("pe-local")
-	if !ok || !entry.reachable || entry.rttMs != 7 {
+	if !ok || !entry.reachable {
 		t.Fatalf("local send failure overwrote reachability: %+v %v", entry, ok)
 	}
 	if processMetrics.pingLocalErrors.Load() == 0 {
@@ -432,5 +426,52 @@ func TestPingJobFirstLocalErrorNone(t *testing.T) {
 	pj.probes[1].err = sent
 	if err := pj.firstLocalError(); err != sent {
 		t.Fatalf("firstLocalError = %v, want the flagged probe's error", err)
+	}
+}
+
+// TestExpireReachabilityDropsStaleEntries evicts hint entries older than
+// snmpPingHintMaxAge from both maps: reachabilityBlocksProbe already
+// ignores entries that old, so the sweep cannot change a decision, but it
+// keeps a long-lived agent's churning inventory from growing the maps
+// without bound.
+func TestExpireReachabilityDropsStaleEntries(t *testing.T) {
+	reachabilityMu.Lock()
+	savedByDevice := reachByDevice
+	savedByIP := reachByIP
+	reachByDevice = make(map[string]deviceReachability)
+	reachByIP = make(map[string]deviceReachability)
+	reachabilityMu.Unlock()
+	t.Cleanup(func() {
+		reachabilityMu.Lock()
+		reachByDevice = savedByDevice
+		reachByIP = savedByIP
+		reachabilityMu.Unlock()
+	})
+
+	publishReachability("dev-stale", net.ParseIP("192.0.2.1"), false)
+	publishReachability("dev-fresh", net.ParseIP("192.0.2.2"), true)
+
+	reachabilityMu.Lock()
+	stale := reachByDevice["dev-stale"]
+	stale.at = time.Now().Add(-2 * snmpPingHintMaxAge)
+	reachByDevice["dev-stale"] = stale
+	staleIP := reachByIP["192.0.2.1"]
+	staleIP.at = stale.at
+	reachByIP["192.0.2.1"] = staleIP
+	reachabilityMu.Unlock()
+
+	expireReachability(time.Now())
+
+	if _, ok := lastDeviceReachability("dev-stale"); ok {
+		t.Error("stale device entry must be evicted")
+	}
+	if _, ok := lastIPReachability("192.0.2.1"); ok {
+		t.Error("stale IP entry must be evicted")
+	}
+	if _, ok := lastDeviceReachability("dev-fresh"); !ok {
+		t.Error("fresh device entry must be kept")
+	}
+	if _, ok := lastIPReachability("192.0.2.2"); !ok {
+		t.Error("fresh IP entry must be kept")
 	}
 }

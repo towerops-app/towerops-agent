@@ -116,6 +116,7 @@ func (p *processPoller) startSNMPMaintenance() {
 				return
 			case <-ticker.C:
 				expireSNMPSessions(time.Now())
+				expireReachability(time.Now())
 			}
 		}
 	}()

@@ -471,7 +471,7 @@ func TestFinishJobLockedGuards(t *testing.T) {
 // publishing "unreachable".
 func TestCancelledPingRoundKeepsReachability(t *testing.T) {
 	e, pj, _ := newTestPingJob(t, false)
-	publishReachability("dev-1", nil, true, 7, 0)
+	publishReachability("dev-1", nil, true)
 	defer func() {
 		reachabilityMu.Lock()
 		delete(reachByDevice, "dev-1")
@@ -483,7 +483,7 @@ func TestCancelledPingRoundKeepsReachability(t *testing.T) {
 	e.finishJobLocked(pj)
 
 	entry, ok := lastDeviceReachability("dev-1")
-	if !ok || !entry.reachable || entry.rttMs != 7 {
+	if !ok || !entry.reachable {
 		t.Fatalf("cancelled round overwrote reachability: %+v %v", entry, ok)
 	}
 }
@@ -595,9 +595,9 @@ func TestSubmitPingJobPaths(t *testing.T) {
 }
 
 func TestPublishAndLookupReachability(t *testing.T) {
-	publishReachability("dev-x", net.ParseIP("10.9.9.9"), true, 1.25, 0)
+	publishReachability("dev-x", net.ParseIP("10.9.9.9"), true)
 	entry, ok := lastDeviceReachability("dev-x")
-	if !ok || !entry.reachable || entry.rttMs != 1.25 {
+	if !ok || !entry.reachable {
 		t.Errorf("device reachability: %+v %v", entry, ok)
 	}
 	entry, ok = lastIPReachability("10.9.9.9")
@@ -611,7 +611,7 @@ func TestPublishAndLookupReachability(t *testing.T) {
 		t.Error("missing ip must miss")
 	}
 	// nil ip registers only by device.
-	publishReachability("dev-nil", nil, false, 0, 100)
+	publishReachability("dev-nil", nil, false)
 	if _, ok := lastDeviceReachability("dev-nil"); !ok {
 		t.Error("nil ip device must register")
 	}

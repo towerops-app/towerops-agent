@@ -1751,8 +1751,8 @@ func TestPropDevPingRoundModel(t *testing.T) {
 			}
 		}
 		entry, found := lastDeviceReachability(deviceID)
-		if !found || entry.reachable != (replies > 0) || entry.lossPct != wantLoss {
-			t.Fatalf("reachability %+v (found %v), want reachable=%v loss=%v", entry, found, replies > 0, wantLoss)
+		if !found || entry.reachable != (replies > 0) {
+			t.Fatalf("reachability %+v (found %v), want reachable=%v", entry, found, replies > 0)
 		}
 		select {
 		case extra := <-out.items:
@@ -1796,13 +1796,12 @@ func TestPropDevReachabilityLastWriteWins(t *testing.T) {
 		}()
 		type write struct {
 			reachable bool
-			rtt, loss float64
 		}
 		writes := rapid.SliceOfN(rapid.Custom(func(t *rapid.T) write {
-			return write{rapid.Bool().Draw(t, "r"), rapid.Float64Range(0, 1000).Draw(t, "rtt"), rapid.Float64Range(0, 100).Draw(t, "loss")}
+			return write{rapid.Bool().Draw(t, "r")}
 		}), 1, 5).Draw(t, "writes")
 		for _, w := range writes {
-			publishReachability(deviceID, ip, w.reachable, w.rtt, w.loss)
+			publishReachability(deviceID, ip, w.reachable)
 		}
 		last := writes[len(writes)-1]
 		for _, lookup := range []func() (deviceReachability, bool){
@@ -1810,7 +1809,7 @@ func TestPropDevReachabilityLastWriteWins(t *testing.T) {
 			func() (deviceReachability, bool) { return lastIPReachability(ip.String()) },
 		} {
 			got, ok := lookup()
-			if !ok || got.reachable != last.reachable || got.rttMs != last.rtt || got.lossPct != last.loss {
+			if !ok || got.reachable != last.reachable {
 				t.Fatalf("reachability %+v (ok %v), want last write %+v", got, ok, last)
 			}
 		}
