@@ -39,7 +39,8 @@ const estimatedInventoryDeviceBytes = 9048
 // maxInventoryAssemblyBytes bounds the decoded payloads held while chunks of
 // a full sync accumulate. The target inventory (27 MB) fits with room for
 // growth; a larger sync is refused whole instead of silently pinning memory.
-const maxInventoryAssemblyBytes = 64 << 20
+// A var so tests can tune the bound.
+var maxInventoryAssemblyBytes = 64 << 20
 
 // expandSnmpQueryOIDs expands the compact interface form: every column root
 // crossed with every index (`column.index`). The plain `oids` list is always
@@ -111,6 +112,11 @@ type inventoryAssembler struct {
 	mu           sync.Mutex
 	revision     uint64
 	chunkCount   uint32
+	// refusedRevision is the revision of a full sync already refused for
+	// exceeding the assembly bound. Its remaining chunks are ignored
+	// silently: one refused sync is one refusal, not one per chunk (issue
+	// 217).
+	refusedRevision uint64
 	seen         map[uint32]struct{}
 	bytes        int
 	upserts      map[uint32][]*pb.AgentJob
@@ -128,23 +134,48 @@ func newInventoryAssembler() *inventoryAssembler {
 	}
 }
 
+// assemblyStart is the three-way outcome of offering one chunk to the
+// assembler: accepted into the assembly, refused because the memory bound
+// overflowed, or ignored because this revision was already refused.
+type assemblyStart int
+
+const (
+	assemblyAccepted assemblyStart = iota
+	assemblyRefused
+	assemblyIgnored
+)
+
+// releaseLocked discards every assembled chunk. The caller holds a.mu.
+// Shared by the overflow refusal and merged, so the two cannot drift.
+func (a *inventoryAssembler) releaseLocked() {
+	a.revision = 0
+	a.chunkCount = 0
+	a.seen = nil
+	a.bytes = 0
+	clear(a.upserts)
+	clear(a.upsertChecks)
+	clear(a.removeJobs)
+	clear(a.removeChecks)
+}
+
 // reset discards any assembly for an older revision and starts one for this
-// revision. Returns false when the chunk budget is exhausted.
-func (a *inventoryAssembler) start(update *pb.AgentInventoryUpdate) bool {
+// revision. Reports whether the chunk was accepted, the assembly overflowed
+// its memory bound, or the chunk belongs to an already refused revision.
+func (a *inventoryAssembler) start(update *pb.AgentInventoryUpdate) assemblyStart {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if update.Revision != 0 && update.Revision == a.refusedRevision {
+		return assemblyIgnored
+	}
 	if a.revision != update.Revision || a.chunkCount != update.ChunkCount {
+		a.releaseLocked()
 		a.revision = update.Revision
 		a.chunkCount = update.ChunkCount
 		a.seen = make(map[uint32]struct{})
-		a.bytes = 0
-		clear(a.upserts)
-		clear(a.upsertChecks)
-		clear(a.removeJobs)
-		clear(a.removeChecks)
+		a.refusedRevision = 0
 	}
 	if _, duplicate := a.seen[update.ChunkIndex]; duplicate {
-		return true
+		return assemblyAccepted
 	}
 	size := proto.Size(update)
 	total := a.bytes + size
@@ -153,7 +184,9 @@ func (a *inventoryAssembler) start(update *pb.AgentInventoryUpdate) bool {
 			"revision", update.Revision,
 			"bytes", total,
 			"max", maxInventoryAssemblyBytes)
-		return false
+		a.refusedRevision = update.Revision
+		a.releaseLocked()
+		return assemblyRefused
 	}
 	a.bytes = total
 	a.seen[update.ChunkIndex] = struct{}{}
@@ -161,7 +194,7 @@ func (a *inventoryAssembler) start(update *pb.AgentInventoryUpdate) bool {
 	a.upsertChecks[update.ChunkIndex] = update.UpsertChecks
 	a.removeJobs[update.ChunkIndex] = update.RemoveJobIds
 	a.removeChecks[update.ChunkIndex] = update.RemoveCheckIds
-	return true
+	return assemblyAccepted
 }
 
 // complete reports whether every chunk of the assembly has arrived.
@@ -199,14 +232,7 @@ func (a *inventoryAssembler) merged() (
 			RemoveCheckIds: a.removeChecks[index],
 		})
 	}
-	a.revision = 0
-	a.chunkCount = 0
-	a.seen = nil
-	a.bytes = 0
-	clear(a.upserts)
-	clear(a.upsertChecks)
-	clear(a.removeJobs)
-	clear(a.removeChecks)
+	a.releaseLocked()
 	return jobs, checks, removeJobs, removeChecks, encodedBytes
 }
 
@@ -244,10 +270,14 @@ func applyFullSyncChunk(
 	if update.ChunkIndex == 0 {
 		update.ChunkIndex = 1
 	}
-	if !assembler.start(update) {
+	switch assembler.start(update) {
+	case assemblyRefused:
 		pools.rejectInventory("inventory_update")
 		reportInventoryRejection(out.agentCtx, out, "inventory_update",
 			"Rejected inventory full sync: assembly memory bound exceeded")
+		return
+	case assemblyIgnored:
+		slog.Debug("ignoring chunk of refused inventory full sync", "revision", update.Revision)
 		return
 	}
 	if !assembler.complete() {

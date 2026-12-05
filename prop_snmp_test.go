@@ -1927,7 +1927,7 @@ func TestPropSnmpInventoryAssemblerModel(t *testing.T) {
 
 		for range rapid.IntRange(0, 3).Draw(t, "stale") {
 			index := uint32(rapid.IntRange(1, int(count)).Draw(t, "staleIndex"))
-			if !a.start(propSnmpChunk(t, revision-1, count, index, "stale")) {
+			if a.start(propSnmpChunk(t, revision-1, count, index, "stale")) != assemblyAccepted {
 				t.Fatalf("stale chunk refused")
 			}
 		}
@@ -1943,7 +1943,7 @@ func TestPropSnmpInventoryAssemblerModel(t *testing.T) {
 		for _, index := range order {
 			chunk := propSnmpChunk(t, revision, count, index, "live")
 			first[index] = chunk
-			if !a.start(chunk) {
+			if a.start(chunk) != assemblyAccepted {
 				t.Fatalf("chunk %d refused", index)
 			}
 			// Replay an already delivered chunk with different content.
@@ -1954,7 +1954,7 @@ func TestPropSnmpInventoryAssemblerModel(t *testing.T) {
 				}
 				slices.Sort(seen)
 				dup := rapid.SampledFrom(seen).Draw(t, "dupIndex")
-				if !a.start(propSnmpChunk(t, revision, count, dup, "dup")) {
+				if a.start(propSnmpChunk(t, revision, count, dup, "dup")) != assemblyAccepted {
 					t.Fatalf("duplicate chunk %d refused", dup)
 				}
 			}
