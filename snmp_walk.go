@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,6 +35,11 @@ type snmpWalkRootState struct {
 	duration   time.Duration
 	err        error
 	noResponse bool
+	// handoffs lists the names escapeOwner handed this root from other
+	// roots' slots in the current reply. The root's own slot in that same
+	// reply carries the same names again, and those repeats are duplicates
+	// rather than a device answering backwards.
+	handoffs []string
 }
 
 func newSnmpWalkRootState(rootOid string) *snmpWalkRootState {
@@ -173,6 +179,9 @@ func snmpWalkRoots(ctx context.Context, conn snmpQuerier, roots []string, v1 boo
 			// still equal the actual exchange time.
 			counts := make([]int, len(active))
 			var exact []*snmpWalkRootState
+			for _, st := range active {
+				st.handoffs = st.handoffs[:0]
+			}
 			for i, pdu := range packet.Variables {
 				rootIndex := i % len(active)
 				counts[rootIndex]++
@@ -182,6 +191,11 @@ func snmpWalkRoots(ctx context.Context, conn snmpQuerier, roots []string, v1 boo
 				if st.done {
 					continue
 				}
+				if st.handedThisReply(pdu.Name) {
+					// An earlier slot already fed this row to its owner, so
+					// the owner's own slot is the same answer, not a loop.
+					continue
+				}
 				done, leaf, pduErr := st.absorb(pdu)
 				if done || pduErr != nil {
 					// A binding that lands inside another active root is a
@@ -189,7 +203,15 @@ func snmpWalkRoots(ctx context.Context, conn snmpQuerier, roots []string, v1 boo
 					// does not interleave its bulk rows must not end or fail
 					// the root its slot named (issue 5157).
 					if owner := escapeOwner(pdu, active, st); owner != nil {
-						_, _, _ = owner.absorb(pdu)
+						if _, _, err := owner.absorb(pdu); err == nil {
+							owner.handoffs = append(owner.handoffs, pdu.Name)
+						}
+						if leaf {
+							// The row was another root's, so it proves nothing
+							// about this root yet: its next answer decides
+							// whether it names a leaf.
+							st.started = false
+						}
 						continue
 					}
 				}
@@ -331,6 +353,14 @@ func escapeOwner(pdu gosnmp.SnmpPDU, active []*snmpWalkRootState, except *snmpWa
 		}
 	}
 	return nil
+}
+
+// handedThisReply reports whether escapeOwner already gave this root the
+// named binding from another root's slot in the current reply. The list
+// resets every reply, so a device repeating the cursor in a later reply
+// still fails absorb as non-increasing.
+func (st *snmpWalkRootState) handedThisReply(name string) bool {
+	return !snmpOIDLess(st.last, name) && slices.Contains(st.handoffs, name)
 }
 
 // absorb records one GETBULK binding for this root. It returns done when the

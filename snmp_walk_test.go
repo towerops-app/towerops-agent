@@ -498,3 +498,131 @@ func TestSnmpWalkRootsMisdirectedBindingFeedsOwner(t *testing.T) {
 		t.Fatalf("GETBULK requests = %v, want the shared round plus one retry", script.requests)
 	}
 }
+
+// An empty root ahead of a populated one answers with the populated root's
+// first row. That row feeds its owner, and the owner's own slot in the same
+// reply repeats it: the repeat is a duplicate, not a non-increasing device
+// (issue 154).
+func TestSnmpWalkRootsEmptyRootBeforePopulatedRoot(t *testing.T) {
+	const a = ".1.3.6.1.1"
+	const b = ".1.3.6.1.3"
+	script := &multiBulkScript{packets: []*gosnmp.SnmpPacket{
+		{Variables: []gosnmp.SnmpPDU{intVar(b+".1", 1), intVar(b+".1", 1)}},
+		{Variables: []gosnmp.SnmpPDU{endVar(b + ".1"), endVar(b + ".1")}},
+	}}
+	mock := &mockSnmpQuerier{getBulkFunc: script.bulk}
+
+	buckets, errs := snmpWalkRoots(context.Background(), mock, []string{a, b}, false, nil)
+	for _, rootErr := range errs {
+		if rootErr.err != nil {
+			t.Fatalf("root %s failed: %v", rootErr.root, rootErr.err)
+		}
+	}
+	if !buckets[0].completed || !buckets[1].completed {
+		t.Fatal("both roots must complete")
+	}
+	if len(buckets[0].values) != 0 {
+		t.Fatalf("empty root values = %v, want none", buckets[0].values)
+	}
+	wantB := map[string]string{b[1:] + ".1": "1"}
+	if !maps.Equal(buckets[1].values, wantB) {
+		t.Fatalf("root B values = %v, want %v", buckets[1].values, wantB)
+	}
+}
+
+// Several empty roots ahead of populated ones, with more than one repetition,
+// hand the same rows to their owners from several slots. Every repeat in
+// that reply is a duplicate and the populated roots walk to completion.
+func TestSnmpWalkRootsSeveralEmptyRootsBeforePopulatedRoots(t *testing.T) {
+	const e1 = ".1.3.6.1.1"
+	const e2 = ".1.3.6.1.2"
+	const p1 = ".1.3.6.1.3"
+	const p2 = ".1.3.6.1.4"
+	// The MIB is {p1.1, p1.2, p2.1}. Each root's next two names, in
+	// interleaved slot order [e1 e2 p1 p2]:
+	//   e1: p1.1 p1.2   e2: p1.1 p1.2   p1: p1.1 p1.2   p2: p2.1 end
+	script := &multiBulkScript{packets: []*gosnmp.SnmpPacket{
+		{Variables: []gosnmp.SnmpPDU{
+			intVar(p1+".1", 1), intVar(p1+".1", 1), intVar(p1+".1", 1), intVar(p2+".1", 3),
+			intVar(p1+".2", 2), intVar(p1+".2", 2), intVar(p1+".2", 2), endVar(p2+".1"),
+		}},
+		// e1 and e2 escaped without ending, so they ride again with p1.
+		{Variables: []gosnmp.SnmpPDU{
+			intVar(p2+".1", 3), intVar(p2+".1", 3), intVar(p2+".1", 3),
+			endVar(p2 + ".1"), endVar(p2 + ".1"), endVar(p2 + ".1"),
+		}},
+	}}
+	mock := &mockSnmpQuerier{getBulkFunc: script.bulk}
+
+	buckets, errs := snmpWalkRoots(context.Background(), mock, []string{e1, e2, p1, p2}, false, nil)
+	for _, rootErr := range errs {
+		if rootErr.err != nil {
+			t.Fatalf("root %s failed: %v", rootErr.root, rootErr.err)
+		}
+	}
+	want := []map[string]string{
+		{},
+		{},
+		{p1[1:] + ".1": "1", p1[1:] + ".2": "2"},
+		{p2[1:] + ".1": "3"},
+	}
+	for i, bucket := range buckets {
+		if !bucket.completed {
+			t.Fatalf("bucket %d must complete", i)
+		}
+		if !maps.Equal(bucket.values, want[i]) {
+			t.Fatalf("bucket %d values = %v, want %v", i, bucket.values, want[i])
+		}
+	}
+}
+
+// A leaf root ahead of a populated one first answers with the populated
+// root's row. Handing that row to its owner must not cost the leaf root its
+// exact GET: the next answer still decides that the root names a leaf.
+func TestSnmpWalkRootsLeafRootBeforePopulatedRoot(t *testing.T) {
+	const leaf = ".1.3.6.1.2.4"
+	const b = ".1.3.6.1.3"
+	script := &multiBulkScript{packets: []*gosnmp.SnmpPacket{
+		{Variables: []gosnmp.SnmpPDU{intVar(b+".1", 1), intVar(b+".1", 1)}},
+		{Variables: []gosnmp.SnmpPDU{intVar(b+".1", 1), endVar(b + ".1")}},
+	}}
+	mock := &mockSnmpQuerier{
+		getBulkFunc: script.bulk,
+		getFunc: func(oids []string) (*gosnmp.SnmpPacket, error) {
+			if len(oids) != 1 || oids[0] != leaf {
+				return nil, fmt.Errorf("unexpected GET %v", oids)
+			}
+			return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{intVar(leaf, 100)}}, nil
+		},
+	}
+
+	buckets, errs := snmpWalkRoots(context.Background(), mock, []string{leaf, b}, false, nil)
+	for _, rootErr := range errs {
+		if rootErr.err != nil {
+			t.Fatalf("root %s failed: %v", rootErr.root, rootErr.err)
+		}
+	}
+	if want := map[string]string{leaf[1:]: "100"}; !maps.Equal(buckets[0].values, want) {
+		t.Fatalf("leaf root values = %v, want %v", buckets[0].values, want)
+	}
+	if want := map[string]string{b[1:] + ".1": "1"}; !maps.Equal(buckets[1].values, want) {
+		t.Fatalf("root B values = %v, want %v", buckets[1].values, want)
+	}
+}
+
+// The duplicate allowance covers only rows handed over in the same reply: a
+// root's own slot repeating its cursor in a later reply still fails the walk.
+func TestSnmpWalkRootsRepeatAfterHandoffInLaterReplyFails(t *testing.T) {
+	const a = ".1.3.6.1.1"
+	const b = ".1.3.6.1.3"
+	script := &multiBulkScript{packets: []*gosnmp.SnmpPacket{
+		{Variables: []gosnmp.SnmpPDU{intVar(b+".1", 1), intVar(b+".1", 1)}},
+		{Variables: []gosnmp.SnmpPDU{endVar(b + ".1"), intVar(b+".1", 1)}},
+	}}
+	mock := &mockSnmpQuerier{getBulkFunc: script.bulk}
+
+	_, errs := snmpWalkRoots(context.Background(), mock, []string{a, b}, false, nil)
+	if errs[1].err == nil || !strings.Contains(errs[1].err.Error(), "non-increasing") {
+		t.Fatalf("root B error = %v, want a non-increasing OID failure", errs[1].err)
+	}
+}
