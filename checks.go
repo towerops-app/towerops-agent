@@ -95,6 +95,11 @@ const (
 	maxHTTPRegexCacheEntries     = 64
 	maxHTTPTransportCacheEntries = 64
 	maxTCPOutputBytes            = 256
+	// maxCheckOutputBytes caps the output of every check. The server
+	// refuses a CheckResult whose output exceeds 10,000 bytes and drops
+	// the whole result_batch frame with it, so the agent caps well below
+	// that bound instead of losing every result sharing the frame.
+	maxCheckOutputBytes = 4096
 )
 
 func newCheckHTTPTransport(insecure bool) *http.Transport {
@@ -221,7 +226,7 @@ func ExecuteCheck(ctx context.Context, check *pb.Check) *pb.CheckResult {
 	return &pb.CheckResult{
 		CheckId:        check.Id,
 		Status:         status,
-		Output:         strings.ToValidUTF8(output, "\uFFFD"),
+		Output:         truncateBytes(strings.ToValidUTF8(output, "\uFFFD"), maxCheckOutputBytes),
 		ResponseTimeMs: responseTimeMs,
 		Timestamp:      time.Now().Unix(),
 	}
