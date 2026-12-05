@@ -668,15 +668,22 @@ func decodeTLV(data []byte) (tlv, []byte, error) {
 	length := int(data[1])
 	header := 2
 	if length&0x80 != 0 {
+		// Cap the length-of-length at four octets and accumulate in a
+		// uint64 so a hostile header cannot overflow the int and slip a
+		// negative length past the bounds check below.
 		size := length & 0x7f
-		if size == 0 || size > len(data)-2 {
+		if size == 0 || size > 4 || size > len(data)-2 {
 			return tlv{}, nil, errors.New("unsupported long-form length")
 		}
-		length = 0
+		var long uint64
 		for _, b := range data[2 : 2+size] {
-			length = length<<8 | int(b)
+			long = long<<8 | uint64(b)
 		}
 		header = 2 + size
+		if long > uint64(len(data)-header) {
+			return tlv{}, nil, errors.New("length exceeds packet")
+		}
+		length = int(long)
 	}
 	if length > len(data)-header {
 		return tlv{}, nil, errors.New("length exceeds packet")
