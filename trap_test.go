@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1829,4 +1831,53 @@ func TestTrapUptimeTicksClamped(t *testing.T) {
 			t.Errorf("UptimeTicks = %d, want %d", trap.UptimeTicks, uint64(math.MaxUint32))
 		}
 	})
+}
+
+// A failed rebind must not leak its watcher goroutine: ready only closes
+// after a successful bind, so a watcher that selects on ready and closed
+// alone blocks until process exit when the bind keeps failing, leaking one
+// goroutine per retry (issue 228).
+func TestTrapRebindFailureDoesNotLeakGoroutines(t *testing.T) {
+	oldListen := listenCall
+	t.Cleanup(func() { listenCall = oldListen })
+	var calls atomic.Int64
+	listenCall = func(*gosnmp.TrapListener, string) error {
+		calls.Add(1)
+		return errors.New("bind denied")
+	}
+	oldDelay := trapRebindDelay
+	trapRebindDelay = time.Millisecond
+	t.Cleanup(func() { trapRebindDelay = oldDelay })
+
+	tl := &trapListener{
+		traps:       make(chan *pb.SnmpTrap, 1),
+		bindAddr:    "127.0.0.1",
+		closed:      make(chan struct{}),
+		port:        1,
+		rateSources: make(map[string]*trapTokenBucket),
+	}
+	baseline := runtime.NumGoroutine()
+	serveDone := make(chan struct{})
+	go func() {
+		tl.serve(tl.newListener(), make(chan struct{}), nil)
+		close(serveDone)
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for calls.Load() < 200 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if calls.Load() < 200 {
+		t.Fatalf("listenCall invoked %d times, want at least 200", calls.Load())
+	}
+	time.Sleep(50 * time.Millisecond)
+	if got := runtime.NumGoroutine(); got > baseline+10 {
+		t.Errorf("goroutines: baseline %d, now %d; each failed rebind leaked its watcher", baseline, got)
+	}
+	tl.Close()
+	select {
+	case <-serveDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("serve did not return after Close")
+	}
 }

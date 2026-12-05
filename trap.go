@@ -262,6 +262,10 @@ var listenCall = func(l *gosnmp.TrapListener, addr string) error {
 	return l.Listen(addr)
 }
 
+// trapRebindDelay is how long the serve loop waits before retrying a
+// failed bind. A var so tests can compress the retry loop.
+var trapRebindDelay = time.Second
+
 // listenTrap runs the listener, converting a decoder panic into an error the
 // serve loop can log and rebind from (issue 5165).
 func listenTrap(l *gosnmp.TrapListener, addr string) (err error) {
@@ -297,7 +301,7 @@ func (t *trapListener) serve(listener *gosnmp.TrapListener, done chan struct{}, 
 		beginTrapRebind()
 		slog.Error("snmp trap listener stopped unexpectedly; rebinding", "error", err, "port", t.port)
 
-		timer := time.NewTimer(time.Second)
+		timer := time.NewTimer(trapRebindDelay)
 		select {
 		case <-t.closed:
 			timer.Stop()
@@ -322,9 +326,20 @@ func (t *trapListener) serve(listener *gosnmp.TrapListener, done chan struct{}, 
 		go func(currentReady <-chan struct{}, current *gosnmp.TrapListener, currentDone <-chan struct{}) {
 			select {
 			case <-currentReady:
+				// Select picks randomly among ready cases, so an iteration
+				// that bound and died at once can land here: it is over
+				// either way, and must not report itself listening.
+				select {
+				case <-currentDone:
+					return
+				default:
+				}
 				trapListenerState.Store(trapStateListening)
 				slog.Info("snmp trap listener rebound", "port", t.port)
 				t.probe(current, currentDone)
+			case <-currentDone:
+				// The iteration ended without ever binding: nothing else
+				// wakes this watcher, and waiting longer leaks it.
 			case <-t.closed:
 			}
 		}(ready, listener, done)
