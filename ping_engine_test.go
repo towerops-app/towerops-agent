@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/towerops-app/towerops-agent/pb"
+	"google.golang.org/protobuf/proto"
 )
 
 // peTInstallFakeICMP installs a scripted fake ICMP connection for one test
@@ -470,5 +471,121 @@ func TestExpireReachabilityDropsStaleEntries(t *testing.T) {
 	}
 	if _, ok := lastIPReachability("192.0.2.2"); !ok {
 		t.Error("fresh IP entry must be kept")
+	}
+}
+
+// TestPingEngineExpiryUsesBufferedReply covers the lost race where a reply
+// reached the waiter's own channel inside the probe's window but its notify
+// event was dropped from a full queue or still queued behind the timer:
+// expiry must consult the buffered copy before counting the probe as lost.
+func TestPingEngineExpiryUsesBufferedReply(t *testing.T) {
+	installSentProbe := func(t *testing.T, e *pingEngine, pj *pingJob) {
+		t.Helper()
+		sock := &icmpSocket{waiters: make(map[pingKey]*pingWaiter)}
+		key := pingKey{id: 7, seq: 3}
+		w := &pingWaiter{dst: net.IPv4(127, 0, 0, 1), ch: make(chan icmpReply, 1)}
+		sock.waiters[key] = w
+		pj.probes[0] = pingProbe{
+			echo:   sentEcho{sock: sock, key: key, w: w},
+			start:  time.Now(),
+			waiter: w,
+			sent:   true,
+		}
+		e.waiterIndex[w] = pingProbeRef{job: pj, prob: 0}
+		e.live[pj] = struct{}{}
+	}
+
+	t.Run("reply inside the window counts as answered", func(t *testing.T) {
+		e, pj, _ := newTestPingJob(t, false)
+		installSentProbe(t, e, pj)
+		p := &pj.probes[0]
+		p.waiter.ch <- icmpReply{received: p.start.Add(5 * time.Millisecond)}
+
+		e.mu.Lock()
+		e.expireProbeLocked(pj, 0)
+		e.mu.Unlock()
+
+		if pj.replies != 1 {
+			t.Fatalf("replies: got %d, want 1 (buffered reply inside the window)", pj.replies)
+		}
+		if diff := p.rttMs - 5.0; diff < -0.5 || diff > 0.5 {
+			t.Errorf("rtt: got %v, want ~5ms", p.rttMs)
+		}
+		if !p.checked {
+			t.Error("probe must be checked after accounting the buffered reply")
+		}
+		if p.waiter != nil {
+			t.Error("waiter must be released after accounting the buffered reply")
+		}
+		if _, ok := e.waiterIndex[p.echo.w]; ok {
+			t.Error("waiter index must drop the accounted waiter")
+		}
+		if len(p.echo.sock.waiters) != 0 {
+			t.Error("socket must unregister the accounted waiter")
+		}
+	})
+
+	t.Run("reply after the window stays lost", func(t *testing.T) {
+		e, pj, _ := newTestPingJob(t, false)
+		installSentProbe(t, e, pj)
+		p := &pj.probes[0]
+		late := p.start.Add(time.Duration(pj.timeoutMs)*time.Millisecond + time.Second)
+		p.waiter.ch <- icmpReply{received: late}
+
+		e.mu.Lock()
+		e.expireProbeLocked(pj, 0)
+		e.mu.Unlock()
+
+		if pj.replies != 0 {
+			t.Fatalf("replies: got %d, want 0 (reply arrived after the window)", pj.replies)
+		}
+		if !p.checked {
+			t.Error("expired probe must be checked")
+		}
+		if pj.resolved != 1 {
+			t.Errorf("resolved: got %d, want 1", pj.resolved)
+		}
+	})
+}
+
+// TestPingEngineFinishSweepUsesBufferedReply covers a round that ends
+// (context cancel or deadline) while a probe's reply sits in the waiter's
+// own channel: the sweep must count it as answered, not lost (issue 242).
+func TestPingEngineFinishSweepUsesBufferedReply(t *testing.T) {
+	e, pj, out := newTestPingJob(t, false)
+	sock := &icmpSocket{waiters: make(map[pingKey]*pingWaiter)}
+	key := pingKey{id: 7, seq: 4}
+	w := &pingWaiter{dst: net.IPv4(127, 0, 0, 1), ch: make(chan icmpReply, 1)}
+	sock.waiters[key] = w
+	start := time.Now()
+	pj.probes[0] = pingProbe{
+		echo:   sentEcho{sock: sock, key: key, w: w},
+		start:  start,
+		waiter: w,
+		sent:   true,
+	}
+	e.waiterIndex[w] = pingProbeRef{job: pj, prob: 0}
+	e.live[pj] = struct{}{}
+	w.ch <- icmpReply{received: start.Add(5 * time.Millisecond)}
+
+	e.mu.Lock()
+	e.finishJobLocked(pj)
+	e.mu.Unlock()
+
+	select {
+	case res := <-out.items:
+		var check pb.MonitoringCheck
+		if err := proto.Unmarshal(res.protoPayload, &check); err != nil {
+			t.Fatalf("result decode: %v", err)
+		}
+		wantLoss := float64(pingProbeCount-1) * 100.0 / float64(pingProbeCount)
+		if check.Status != "success" || check.PacketLossPercent != wantLoss {
+			t.Errorf("status=%q loss=%f, want success loss=%f", check.Status, check.PacketLossPercent, wantLoss)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no result enqueued")
+	}
+	if len(sock.waiters) != 0 {
+		t.Error("socket must unregister the accounted waiter")
 	}
 }

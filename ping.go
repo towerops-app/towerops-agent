@@ -468,6 +468,10 @@ func (s *icmpSocket) deliver(w *pingWaiter, reply icmpReply) {
 		select {
 		case w.notify <- pingSocketEvent{w: w, reply: reply}:
 		default:
+			// The engine still finds the reply in the waiter's own
+			// channel at expiry, but a drop this visible belongs on the
+			// metrics page (issue 242).
+			processMetrics.pingEventsDropped.Add(1)
 		}
 	}
 }

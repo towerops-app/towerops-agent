@@ -27,10 +27,14 @@ type agentMetrics struct {
 	// exec path because no ICMP socket could be opened.
 	pingExecFallback atomic.Uint64
 	pingLocalErrors  atomic.Uint64
-	scheduleLagMu    sync.Mutex
-	scheduleLag      []uint64
-	scheduleLagPos   int
-	scheduleLagFull  bool
+	// pingEventsDropped counts reply notifications the engine's event queue
+	// had no room for; the engine recovers the reply from the waiter's own
+	// channel, so this is a load signal, not a loss counter.
+	pingEventsDropped atomic.Uint64
+	scheduleLagMu     sync.Mutex
+	scheduleLag       []uint64
+	scheduleLagPos    int
+	scheduleLagFull   bool
 }
 
 var processMetrics = &agentMetrics{}
@@ -85,6 +89,7 @@ type metricsSnapshot struct {
 	TrapsRateLimited   uint64
 	TrapsEncodeDropped uint64
 	PingLocalErrors    uint64
+	PingEventsDropped  uint64
 	SpoolDepth         uint64
 	SpoolBytes         uint64
 	SpoolLimit         uint64
@@ -124,6 +129,7 @@ func (m *agentMetrics) snapshot() metricsSnapshot {
 		TrapsEncodeDropped: trapEncodeDroppedTotal.Load(),
 		PingExecFallback:   m.pingExecFallback.Load(),
 		PingLocalErrors:    m.pingLocalErrors.Load(),
+		PingEventsDropped:  m.pingEventsDropped.Load(),
 	}
 }
 
@@ -139,6 +145,7 @@ func formatMetrics(snapshot metricsSnapshot, poolLoads []poolLoadSnapshot) strin
 	fmt.Fprintf(&b, "traps_encode_dropped %d\n", snapshot.TrapsEncodeDropped)
 	fmt.Fprintf(&b, "ping_exec_fallback %d\n", snapshot.PingExecFallback)
 	fmt.Fprintf(&b, "ping_local_errors %d\n", snapshot.PingLocalErrors)
+	fmt.Fprintf(&b, "ping_events_dropped %d\n", snapshot.PingEventsDropped)
 	fmt.Fprintf(&b, "spool_depth %d\n", snapshot.SpoolDepth)
 	fmt.Fprintf(&b, "spool_bytes %d\n", snapshot.SpoolBytes)
 	if snapshot.InventoryCapacity > 0 {

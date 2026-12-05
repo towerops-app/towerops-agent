@@ -450,6 +450,12 @@ func (e *pingEngine) expireProbeLocked(pj *pingJob, idx int) {
 	if p.checked {
 		return
 	}
+	// The socket feeds the waiter's own channel even when the engine's
+	// notify queue drops the event or the timer wins the mutex race, so a
+	// reply that arrived inside the window is no loss (issue 242).
+	if p.waiter != nil && e.takeBufferedReplyLocked(pj, idx) {
+		return
+	}
 	if p.waiter != nil {
 		p.echo.sock.unregister(p.echo.key, p.waiter)
 		delete(e.waiterIndex, p.waiter)
@@ -457,6 +463,55 @@ func (e *pingEngine) expireProbeLocked(pj *pingJob, idx int) {
 	}
 	p.checked = true
 	pj.resolved++
+	if pj.resolved == pingProbeCount {
+		e.finishJobLocked(pj)
+		e.resetTimerLocked()
+	}
+}
+
+// takeBufferedReplyLocked consults the probe waiter's own channel, the
+// lossless copy of every reply the socket delivers. A reply found there
+// within the probe's window is accounted exactly as a routed one. Returns
+// true when the probe was resolved by a buffered reply. The probe must
+// hold a waiter. Called with e.mu held.
+func (e *pingEngine) takeBufferedReplyLocked(pj *pingJob, idx int) bool {
+	p := &pj.probes[idx]
+	var reply icmpReply
+	select {
+	case reply = <-p.waiter.ch:
+	default:
+		return false
+	}
+	window := p.start.Add(time.Duration(pj.timeoutMs) * time.Millisecond)
+	if reply.received.After(window) {
+		return false
+	}
+	e.accountProbeReplyLocked(pj, idx, reply)
+	return true
+}
+
+// accountProbeReplyLocked records one terminal reply for probe idx of pj:
+// the waiter is released, an error stays device loss and a clean reply
+// counts toward the round's RTT. Called with e.mu held.
+func (e *pingEngine) accountProbeReplyLocked(pj *pingJob, idx int, reply icmpReply) {
+	p := &pj.probes[idx]
+	if p.waiter != nil {
+		p.echo.sock.unregister(p.echo.key, p.waiter)
+		delete(e.waiterIndex, p.waiter)
+		p.waiter = nil
+	}
+	p.checked = true
+	pj.resolved++
+	if reply.err != nil {
+		p.err = reply.err
+	} else {
+		rtt := float64(reply.received.Sub(p.start).Microseconds()) / 1000.0
+		p.rttMs = rtt
+		pj.replies++
+		if pj.replies == 1 {
+			pj.firstRTT = rtt
+		}
+	}
 	if pj.resolved == pingProbeCount {
 		e.finishJobLocked(pj)
 		e.resetTimerLocked()
@@ -476,25 +531,7 @@ func (e *pingEngine) handleReply(ev pingSocketEvent) {
 	if pj.finishing {
 		return
 	}
-	p := &pj.probes[idx]
-	p.echo.sock.unregister(p.echo.key, p.echo.w)
-	p.waiter = nil
-	p.checked = true
-	pj.resolved++
-	if ev.reply.err != nil {
-		p.err = ev.reply.err
-	} else {
-		rtt := float64(ev.reply.received.Sub(p.start).Microseconds()) / 1000.0
-		p.rttMs = rtt
-		pj.replies++
-		if pj.replies == 1 {
-			pj.firstRTT = rtt
-		}
-	}
-	if pj.resolved == pingProbeCount {
-		e.finishJobLocked(pj)
-		e.resetTimerLocked()
-	}
+	e.accountProbeReplyLocked(pj, idx, ev.reply)
 }
 
 // finishJobLocked collects outstanding probes as losses and sends the result.
@@ -512,6 +549,11 @@ func (e *pingEngine) finishJobLocked(pj *pingJob) {
 	for idx := range pj.probes {
 		p := &pj.probes[idx]
 		if p.waiter != nil {
+			// A reply sitting in the waiter's own channel inside its
+			// window is no loss, however the round ended (issue 242).
+			if e.takeBufferedReplyLocked(pj, idx) {
+				continue
+			}
 			p.echo.sock.unregister(p.echo.key, p.echo.w)
 			delete(e.waiterIndex, p.waiter)
 			p.waiter = nil
