@@ -38,6 +38,10 @@ const (
 	// enterprise; a longer trap is rejected there and never stored.
 	maxTrapOIDBytes = 255
 
+	// maxTrapUptimeTicks mirrors the server's bound on uptime_ticks:
+	// TimeTicks is a 32 bit SNMP type and the server rejects larger values.
+	maxTrapUptimeTicks = math.MaxUint32
+
 	// trapQueueSize is how many traps we hold while no session is connected.
 	// Traps are unsolicited and bursty (a switch reboot fans out dozens), so the
 	// queue absorbs a burst rather than the reconnect window.
@@ -606,7 +610,7 @@ func trapToProto(packet *gosnmp.SnmpPacket, addr *net.UDPAddr) *pb.SnmpTrap {
 		trap.Enterprise = trimOID(packet.Enterprise)
 		trap.GenericTrap = uint32(packet.GenericTrap)   //nolint:gosec // handle drops values outside 0-6
 		trap.SpecificTrap = uint32(packet.SpecificTrap) //nolint:gosec // handle drops values outside 0 to MaxInt32
-		trap.UptimeTicks = uint64(packet.Timestamp)
+		trap.UptimeTicks = min(uint64(packet.Timestamp), maxTrapUptimeTicks)
 		trap.TrapOid = v1TrapOID(trap.Enterprise, packet.GenericTrap, packet.SpecificTrap)
 		trap.AgentAddress = v1AgentAddress(packet.AgentAddress)
 	}
@@ -697,9 +701,9 @@ func uptimeTicks(pdu gosnmp.SnmpPDU) uint64 {
 	case uint32:
 		return uint64(v)
 	case uint:
-		return uint64(v)
+		return min(uint64(v), maxTrapUptimeTicks)
 	case uint64:
-		return v
+		return min(v, maxTrapUptimeTicks)
 	case int:
 		return uint64(max(v, 0))
 	default:
@@ -707,7 +711,7 @@ func uptimeTicks(pdu gosnmp.SnmpPDU) uint64 {
 		if err != nil {
 			return 0
 		}
-		return ticks
+		return min(ticks, maxTrapUptimeTicks)
 	}
 }
 
