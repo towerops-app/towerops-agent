@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"os/exec"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -587,5 +588,28 @@ func TestPingEngineFinishSweepUsesBufferedReply(t *testing.T) {
 	}
 	if len(sock.waiters) != 0 {
 		t.Error("socket must unregister the accounted waiter")
+	}
+}
+
+// The server recognises agent overload only by the literal pool rejection
+// prefix: a job the exec fallback queue cannot take must carry it, or the
+// drop is recorded as a device polling failure instead of agent saturation
+// (issue 221).
+func TestPingExecFallbackOverflowReportsOverload(t *testing.T) {
+	e, pj, out := newTestPingJob(t, true)
+	e.fallback = make(chan *pingJob, 1)
+	e.fallback <- pj // occupy the single slot; any job overflows
+	done := make(chan struct{}, 1)
+	pj.done = func() { done <- struct{}{} }
+	e.enqueueJob(pj)
+
+	agentErr := wantResult[*pb.AgentError](t, out, "error", 5*time.Second)
+	if !strings.HasPrefix(agentErr.Message, "worker pool overloaded; retry ") {
+		t.Fatalf("overflow message = %q, want the pool overload prefix the server counts as saturation", agentErr.Message)
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("dropped job never fired done")
 	}
 }

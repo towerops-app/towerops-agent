@@ -336,12 +336,14 @@ func (e *pingEngine) enqueueJob(pj *pingJob) {
 			delete(e.live, pj)
 			pj.finishing = true
 			recordJobDropped()
-			// The overflow used to drop the job silently; the server
-			// needs the same busy signal a pool refusal would send.
+			// The server counts agent saturation only by the pool
+			// rejection prefix; anything else lands on the device as a
+			// polling failure (issue 221).
+			slog.Warn("job rejected, exec fallback queue full", "job_id", pj.job.JobId, "device", pj.job.DeviceId)
 			sendResult(pj.ctx, pj.out, "error", &pb.AgentError{
 				DeviceId:  pj.job.DeviceId,
 				JobId:     pj.job.JobId,
-				Message:   "ping check could not run on the agent: exec fallback queue full",
+				Message:   poolRejectionMessage(pj.job.JobType.String()),
 				Timestamp: time.Now().Unix(),
 			}, pj.job.JobId)
 			pj.cancel()
