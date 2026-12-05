@@ -74,8 +74,10 @@ func configureMemoryLimit() {
 	}
 }
 
+// containerMemoryLimit returns floor(limit*9/10) without forming limit*9,
+// which overflows int64 for parser-accepted limits above MaxInt64/9.
 func containerMemoryLimit(limit int64) int64 {
-	return limit * 9 / 10
+	return limit/10*9 + limit%10*9/10
 }
 
 // readCgroupFile reads a container memory-limit pseudo-file. Tests stub it

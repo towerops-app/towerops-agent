@@ -4,6 +4,8 @@
 package main
 
 import (
+	"math/big"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -29,6 +31,51 @@ func TestParseContainerMemoryLimit(t *testing.T) {
 				t.Fatalf("parseContainerMemoryLimit(%q) = (%d, %t), want (%d, %t)", tt.value, got, ok, tt.want, tt.ok)
 			}
 		})
+	}
+}
+
+func TestContainerMemoryLimitNoOverflow(t *testing.T) {
+	const maxAccepted = int64(1<<60 - 1)
+	if _, ok := parseContainerMemoryLimit(strconv.FormatInt(maxAccepted, 10)); !ok {
+		t.Fatalf("parser refused %d", maxAccepted)
+	}
+	if _, ok := parseContainerMemoryLimit(strconv.FormatInt(maxAccepted+1, 10)); ok {
+		t.Fatalf("parser accepted %d", maxAccepted+1)
+	}
+	tests := []struct {
+		limit int64
+		want  int64
+	}{
+		{limit: 1, want: 0},
+		{limit: 9, want: 8},
+		{limit: 10, want: 9},
+		{limit: 11, want: 9},
+		{limit: 1000, want: 900},
+		{limit: 536870912, want: 483183820},
+		{limit: 1024819115206086201, want: 922337203685477580},
+		{limit: 1152921504606846975, want: 1037629354146162277},
+		{limit: maxAccepted, want: 1037629354146162277},
+	}
+	for _, tt := range tests {
+		got := containerMemoryLimit(tt.limit)
+		if got != tt.want {
+			t.Fatalf("containerMemoryLimit(%d) = %d, want %d", tt.limit, got, tt.want)
+		}
+		if got < 0 || got > tt.limit || tt.limit >= 10 && got == 0 {
+			t.Fatalf("containerMemoryLimit(%d) = %d outside (0, limit]", tt.limit, got)
+		}
+		exact := new(big.Int).Mul(big.NewInt(tt.limit), big.NewInt(9))
+		exact.Quo(exact, big.NewInt(10))
+		if exact.Int64() != got {
+			t.Fatalf("containerMemoryLimit(%d) = %d, want exact %s", tt.limit, got, exact)
+		}
+	}
+	// Below MaxInt64/9 the old limit*9/10 formula did not overflow; results
+	// must be unchanged there.
+	for limit := int64(1); limit <= 1000; limit++ {
+		if got, old := containerMemoryLimit(limit), limit*9/10; got != old {
+			t.Fatalf("containerMemoryLimit(%d) = %d, old formula %d", limit, got, old)
+		}
 	}
 }
 
