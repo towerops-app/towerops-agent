@@ -6109,8 +6109,14 @@ func TestDrainResults(t *testing.T) {
 		if !s.pools.snmp.submit(context.Background(), func() {
 			<-release
 			// Simulate a sent-but-unacked result: the ring holds it until
-			// the server's storage ack.
-			results.hold(outbound{event: "result", sequence: 1})
+			// the server's storage ack. Ring entries always carry their
+			// spool charge, so admit before holding.
+			held := outbound{event: "result", payload: json.RawMessage("{}")}
+			if !results.admit(&held) {
+				panic("admit failed")
+			}
+			held.sequence = 1
+			results.hold(held)
 		}) {
 			t.Fatal("submit failed")
 		}
