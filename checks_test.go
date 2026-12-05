@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/towerops-app/towerops-agent/pb"
 	"pgregory.net/rapid"
@@ -3237,4 +3238,56 @@ func TestHTTPCheck_ExpectedRedirectStatusStopsFollowing(t *testing.T) {
 	if finalHits.Load() != 0 {
 		t.Fatalf("expected redirect target to never be requested, got %d hits", finalHits.Load())
 	}
+}
+
+// TestExecuteCheckOutputLengthBound caps the wire output: the server refuses
+// a CheckResult whose output exceeds 10,000 bytes and drops the whole
+// result_batch frame with it, so no check type may produce an unbounded
+// string.
+func TestExecuteCheckOutputLengthBound(t *testing.T) {
+	t.Run("long non-matching content pattern", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte("short body"))
+		}))
+		defer srv.Close()
+
+		result := ExecuteCheck(context.Background(), &pb.Check{
+			Id:        "chk-long-pattern",
+			CheckType: "http",
+			TimeoutMs: 5000,
+			Config: &pb.Check_Http{
+				Http: &pb.HttpCheckConfig{
+					Url:   srv.URL,
+					Regex: strings.Repeat("a", 20000),
+				},
+			},
+		})
+		if result.Status != checkCritical {
+			t.Fatalf("expected status critical for a non-matching pattern, got %d", result.Status)
+		}
+		if len(result.Output) > maxCheckOutputBytes {
+			t.Fatalf("output length: got %d, want <= %d", len(result.Output), maxCheckOutputBytes)
+		}
+		if !utf8.ValidString(result.Output) {
+			t.Fatal("output must be valid UTF-8")
+		}
+	})
+
+	t.Run("cap applies after UTF-8 replacement", func(t *testing.T) {
+		// 3000 ASCII bytes plus 500 invalid bytes measure 3500 before
+		// replacement but 4500 after: a cap applied before ToValidUTF8
+		// would let the result out over the bound.
+		checkType := strings.Repeat("x", 3000) + string(bytes.Repeat([]byte{0xff, 0xfe}, 250))
+		result := ExecuteCheck(context.Background(), &pb.Check{
+			Id:        "chk-invalid-utf8",
+			CheckType: checkType,
+			TimeoutMs: 5000,
+		})
+		if len(result.Output) > maxCheckOutputBytes {
+			t.Fatalf("output length: got %d, want <= %d", len(result.Output), maxCheckOutputBytes)
+		}
+		if !utf8.ValidString(result.Output) {
+			t.Fatal("output must be valid UTF-8 after truncation")
+		}
+	})
 }
