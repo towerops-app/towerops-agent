@@ -552,13 +552,10 @@ func TestAnswerEdgeCases(t *testing.T) {
 	}
 }
 
-// TestDecodePacketIntegerVarbindValue documents a decoder bug: decodePacket
-// passes the INTEGER value's content octets to decodeInt, which expects a
-// whole TLV. Any request varbind carrying an INTEGER value (instead of the
-// usual NULL) is therefore reported as malformed and never answered, and a
-// value whose content happens to look like a TLV decodes to the wrong number.
+// TestDecodePacketIntegerVarbindValue guards #157: decodePacket must decode
+// an INTEGER request varbind from its content octets, not hand them to a
+// whole-TLV decoder that rejects or misreads them.
 func TestDecodePacketIntegerVarbindValue(t *testing.T) {
-	t.Skip("known bug in decodePacket: decodeInt is applied to INTEGER content octets instead of the TLV")
 	packet := buildRequest(1, "c", pduGet, 1, 0, 0,
 		[]snmpVarbind{{oid: "1.3.6.1.2.1.1.1.0", tag: berInteger, value: int32(-5)}})
 	req, err := decodePacket(packet)
@@ -570,14 +567,11 @@ func TestDecodePacketIntegerVarbindValue(t *testing.T) {
 	}
 }
 
-// TestEnterpriseLeafValueMisclassified documents a simulator bug: value()
-// tells sysDescr and sysName apart by oid[7] alone, but enterprise leaves
-// 1.3.6.1.4.1.50000.<root>.2 also carry the root number at index 7. Root 1's
-// string leaf therefore renders the sysDescr text and root 5's renders the
-// sysName text instead of "leaf-<oid>". Harmless for load numbers, but the
-// served values are not the documented ones.
+// TestEnterpriseLeafValueMisclassified guards #158: enterprise leaves
+// 1.3.6.1.4.1.50000.<root>.2 carry the root number at index 7, so roots 1
+// and 5 must still render "leaf-<oid>" rather than the sysDescr or sysName
+// text.
 func TestEnterpriseLeafValueMisclassified(t *testing.T) {
-	t.Skip("known bug in simMIB.value: enterprise roots 1 and 5 collide with the sysDescr/sysName oid[7] check")
 	m := buildMIB(1, 5)
 	for _, oid := range []string{"1.3.6.1.4.1.50000.1.2", "1.3.6.1.4.1.50000.5.2"} {
 		vb := m.value(m.byOID[oid], 0)

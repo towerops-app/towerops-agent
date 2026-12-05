@@ -207,10 +207,10 @@ func TestPropOIDContentRoundTrip(t *testing.T) {
 	})
 }
 
+// TestPropDecodePacketNeverPanics checks decodePacket rejects arbitrary and
+// mutated packets with an error, never a panic (#156: overlong long-form
+// lengths once overflowed decodeTLV).
 func TestPropDecodePacketNeverPanics(t *testing.T) {
-	t.Skip("BUG: decodeTLV accumulates a long-form length of up to 127 bytes into an int " +
-		"without a size cap, so it overflows negative, passes the bounds check and panics " +
-		"slicing. Counterexample: decodeTLV([]byte{0x30, 0x88, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff})")
 	valid := buildRequest(1, "public", pduGetBulk, 42, 1, 10, nullVBs("1.3.6.1.2.1.1", "1.3.6.1.4.1.50000"))
 	rapid.Check(t, func(t *rapid.T) {
 		var data []byte
@@ -447,14 +447,10 @@ func TestPropScenarioSchedulePhase(t *testing.T) {
 	})
 }
 
-// TestPropScenarioSchedulePhasePreEpoch documents a contract violation for
-// instants before the Unix epoch: Go's % keeps the dividend's sign, so the
-// negative remainder plus the hash phase can land more than one interval
-// ahead and a single "planned -= interval" still leaves the result in the
-// future. The benchmark only uses time.Now(), so this cannot bite in
-// practice.
+// TestPropScenarioSchedulePhasePreEpoch guards #159: for instants before the
+// Unix epoch the phase must still land in (now - interval, now], which needs
+// a floored modulo because Go's % keeps the dividend's sign.
 func TestPropScenarioSchedulePhasePreEpoch(t *testing.T) {
-	t.Skip("known edge case: ScenarioSchedulePhase can return a future instant for pre-1970 times")
 	rapid.Check(t, func(t *rapid.T) {
 		id := rapid.String().Draw(t, "id")
 		interval := time.Duration(rapid.Int64Range(1, int64(time.Hour)).Draw(t, "interval"))

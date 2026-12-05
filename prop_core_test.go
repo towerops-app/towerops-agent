@@ -328,11 +328,6 @@ func TestPropCoreSpoolModel(t *testing.T) {
 // a batch is either fully queued or leaves no trace, so a refused batch must
 // leave the ingress, the byte charge and the depth exactly as before.
 func TestPropCoreSpoolEnqueueBatchAllOrNothing(t *testing.T) {
-	t.Skip(`BUG: enqueueBatch rollback releases the charge of results it already ` +
-		`queued but leaves them in q.items, so they are delivered uncharged and ` +
-		`their later ack drives byteUsage negative. Minimal counterexample: ` +
-		`limit=30, batch of two 20-byte "result" payloads: enqueueBatch returns ` +
-		`false with byteUsage=0, depth=0 but len(q.items)=1.`)
 
 	rapid.Check(t, func(t *rapid.T) {
 		limit := rapid.Int64Range(16, 400).Draw(t, "limit")
@@ -1439,11 +1434,6 @@ func TestPropCorePrivateTargetIPv6Ranges(t *testing.T) {
 // the zone through to the Control hook.
 func TestPropCorePrivateTargetZonedIPv6(t *testing.T) {
 	t.Parallel()
-	t.Skip(`BUG: privateTargetIP ignores zoned IPv6 literals because ` +
-		`netip.Prefix.Contains returns false for any address with a zone, so ` +
-		`--deny-private-targets lets a dial reach link-local or loopback IPv6. ` +
-		`Minimal counterexample: privateTargetIP of fe80::1 with zone eth0 is ` +
-		`false while privateTargetIP("fe80::1") is true (also ::1 zone lo, fc00::1 zone x).`)
 
 	rapid.Check(t, func(t *rapid.T) {
 		var raw [16]byte
@@ -1575,10 +1565,6 @@ func TestPropCoreParseContainerMemoryLimit(t *testing.T) {
 // limit the parser accepts is positive and at most the container budget.
 func TestPropCoreContainerMemoryLimit(t *testing.T) {
 	t.Parallel()
-	t.Skip(`BUG: containerMemoryLimit computes limit*9/10 in int64 and ` +
-		`overflows for parser-accepted limits above MaxInt64/9 (about 0.89 EiB, ` +
-		`below the 1 EiB parser cutoff), yielding a negative memory limit. ` +
-		`Minimal counterexample: limit=1024819115206086201 gives -819255607431570022.`)
 
 	rapid.Check(t, func(t *rapid.T) {
 		n := rapid.Int64Range(1, 1<<60-1).Draw(t, "limit")

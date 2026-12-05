@@ -1191,18 +1191,13 @@ func propSnmpCheckBulkWalk(t *rapid.T, maxRoots int) {
 // repetition halving and group splits. Every root must complete with exactly
 // its subtree.
 func TestPropSnmpWalkRootsMatchesMIBModel(t *testing.T) {
-	t.Skip("BUG: a root whose subtree is empty hands its escaped binding to the next active root " +
-		"(escapeOwner), which then rejects its own identical binding as non-increasing and fails. " +
-		"Counterexample: MIB {.1.3.6.1.3.1}, roots [1.3.6.1.1, 1.3.6.1.3]; GETBULK answers " +
-		"[.1.3.6.1.3.1, .1.3.6.1.3.1] and root 1.3.6.1.3 fails with " +
-		"\"device answered a non-increasing OID 1.3.6.1.3.1 after 1.3.6.1.3.1\"")
 	t.Parallel()
 
 	rapid.Check(t, func(t *rapid.T) { propSnmpCheckBulkWalk(t, 6) })
 }
 
 // TestPropSnmpWalkSingleRootMatchesMIBModel is the single-root slice of the
-// GETBULK model test, which the multi-root bug above cannot reach: tooBig
+// GETBULK model test, without cross-root escape handoffs (#154): tooBig
 // halving, end of MIB, escaping and leaf roots must still yield exactly the
 // reference subtree.
 func TestPropSnmpWalkSingleRootMatchesMIBModel(t *testing.T) {
