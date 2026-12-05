@@ -316,6 +316,12 @@ func (s *Simulator) answer(req *snmpRequest, device int) []snmpVarbind {
 // buildMIB builds the shared OID table: the system group, a 10-column x
 // row interface table, and WalkRoots two-leaf enterprise subtrees. The
 // resulting object list is sorted for GetNext/GetBulk traversal.
+// The system objects whose values the simulator renders specially.
+const (
+	sysDescrOID = "1.3.6.1.2.1.1.1.0"
+	sysNameOID  = "1.3.6.1.2.1.1.5.0"
+)
+
 func buildMIB(rows, walkRoots int) *simMIB {
 	mib := &simMIB{}
 	add := func(oid []uint32, tag byte, column, row int) {
@@ -326,10 +332,10 @@ func buildMIB(rows, walkRoots int) *simMIB {
 		oid string
 		tag byte
 	}{
-		{"1.3.6.1.2.1.1.1.0", berOctetString}, // sysDescr
-		{"1.3.6.1.2.1.1.2.0", berOID},         // sysObjectID
-		{"1.3.6.1.2.1.1.3.0", berTimeTicks},   // sysUpTime
-		{"1.3.6.1.2.1.1.5.0", berOctetString}, // sysName
+		{sysDescrOID, berOctetString},       // sysDescr
+		{"1.3.6.1.2.1.1.2.0", berOID},       // sysObjectID
+		{"1.3.6.1.2.1.1.3.0", berTimeTicks}, // sysUpTime
+		{sysNameOID, berOctetString},        // sysName
 	}
 	for _, obj := range system {
 		add(parseOID(obj.oid), obj.tag, -1, -1)
@@ -391,9 +397,11 @@ func (m *simMIB) value(index, device int) snmpVarbind {
 		switch {
 		case obj.column == 1: // ifDescr
 			vb.value = []byte("eth" + strconv.Itoa(obj.row))
-		case len(obj.oid) > 7 && obj.oid[7] == 1: // sysDescr
+		// Match the full system OIDs: enterprise leaves carry their root
+		// number at the same index as the system group's object number.
+		case vb.oid == sysDescrOID:
 			vb.value = []byte("towerops-load-sim")
-		case len(obj.oid) > 7 && obj.oid[7] == 5: // sysName
+		case vb.oid == sysNameOID:
 			vb.value = []byte("sim-" + strconv.Itoa(device))
 		default: // enterprise leaf
 			vb.value = []byte("leaf-" + joinOID(obj.oid))
