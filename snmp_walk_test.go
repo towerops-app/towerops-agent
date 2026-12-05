@@ -544,7 +544,7 @@ func TestSnmpWalkRootsSeveralEmptyRootsBeforePopulatedRoots(t *testing.T) {
 	script := &multiBulkScript{packets: []*gosnmp.SnmpPacket{
 		{Variables: []gosnmp.SnmpPDU{
 			intVar(p1+".1", 1), intVar(p1+".1", 1), intVar(p1+".1", 1), intVar(p2+".1", 3),
-			intVar(p1+".2", 2), intVar(p1+".2", 2), intVar(p1+".2", 2), endVar(p2+".1"),
+			intVar(p1+".2", 2), intVar(p1+".2", 2), intVar(p1+".2", 2), endVar(p2 + ".1"),
 		}},
 		// e1 and e2 escaped without ending, so they ride again with p1.
 		{Variables: []gosnmp.SnmpPDU{

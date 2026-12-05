@@ -222,7 +222,6 @@ func TestMarshalPhoenixEnvelopeErrors(t *testing.T) {
 	}
 }
 
-
 func badProtoMessage() proto.Message {
 	// 0xFF is invalid UTF-8: proto.Marshal rejects it deterministically.
 	return &pb.SnmpResult{JobId: "\xff"}
