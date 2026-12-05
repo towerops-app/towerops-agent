@@ -539,3 +539,59 @@ func testValidateJoinReply(data []byte, topic string) error {
 	_, err = parseJoinReplyMsg(reply, topic)
 	return err
 }
+
+// A result staged in the session loop's lanes is charged but sits in
+// neither the items channel, the retry lane nor the sent ring. The drain
+// must still see it, or shutdown exits with finished results in memory
+// (issue 219).
+func TestSpoolEmptyCoversStagedLanes(t *testing.T) {
+	results := newResultQueueForAgentBytes(context.Background(), 0)
+	if !results.enqueue(outbound{event: "result", payload: json.RawMessage("{}")}) {
+		t.Fatal("enqueue failed")
+	}
+	s := &session{results: results}
+	var lanes [5][]outbound
+	s.stageResults(&lanes)
+	if len(lanes[resultPriority("result", false)]) != 1 {
+		t.Fatal("result was not staged in its lane")
+	}
+	if results.empty() {
+		t.Fatal("spool reported empty with a result staged in lanes")
+	}
+	results.ack(lanes[resultPriority("result", false)][0])
+	if !results.empty() {
+		t.Fatal("spool not empty after the staged result was acked")
+	}
+}
+
+// A delayed retry parks outside the spool while its timer runs, carrying no
+// charge. empty must account for it or the drain exits before it lands
+// (issue 219).
+func TestSpoolEmptyCoversDelayedRetry(t *testing.T) {
+	results := newResultQueueForAgentBytes(context.Background(), 0)
+	results.enqueueAfter(outbound{event: "result", payload: json.RawMessage("{}")}, 30*time.Millisecond)
+	if results.empty() {
+		t.Fatal("spool reported empty while a delayed retry was parked")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for results.empty() {
+		if time.Now().After(deadline) {
+			t.Fatal("delayed retry never landed in the spool")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// Once the timer has fired and the result is queued and acked, empty
+	// must report true again.
+	result, ok := results.takeRetry()
+	if !ok {
+		select {
+		case result = <-results.items:
+		case <-time.After(time.Second):
+			t.Fatal("no result available after the delayed retry landed")
+		}
+	}
+	results.ack(result)
+	if !results.empty() {
+		t.Fatal("spool not empty after the delayed retry was acked")
+	}
+}

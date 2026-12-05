@@ -85,6 +85,9 @@ type resultQueue struct {
 	byteLimit   int64
 	byteUsage   atomic.Int64
 	depth       atomic.Uint64
+	// delayed counts results parked in an enqueueAfter timer: they carry
+	// no charge while they wait, so depth cannot see them (issue 219).
+	delayed     atomic.Int64
 	dropped     atomic.Uint64
 	nextSeq     atomic.Uint64
 	lastDropLog atomic.Int64
@@ -236,8 +239,10 @@ func (q *resultQueue) enqueueBatch(results []outbound) bool {
 // goroutine. The spool is process-wide, so the retry still lands when the
 // session that scheduled it has ended.
 func (q *resultQueue) enqueueAfter(result outbound, delay time.Duration) {
+	q.delayed.Add(1)
 	time.AfterFunc(delay, func() {
 		q.enqueue(result)
+		q.delayed.Add(-1)
 	})
 }
 
@@ -468,16 +473,13 @@ func (q *resultQueue) requeueLanes(lanes *[5][]outbound) {
 	}
 }
 
-// empty reports whether nothing is queued, in flight or awaiting an ack.
-// Shared by the self-update drain and the shutdown drain.
+// empty reports whether nothing is queued, staged in the loop's lanes, in
+// flight, awaiting an ack, in the retry lane or parked on a delayed retry.
+// depth covers every charged result wherever it sits; delayed covers the
+// only uncharged hiding place (issue 219). Shared by the self-update drain
+// and the shutdown drain.
 func (q *resultQueue) empty() bool {
-	q.sentMu.Lock()
-	pendingAcks := q.sentCount
-	q.sentMu.Unlock()
-	q.retryMu.Lock()
-	retryLen := len(q.retries)
-	q.retryMu.Unlock()
-	return pendingAcks == 0 && len(q.items) == 0 && retryLen == 0
+	return q.depth.Load() == 0 && q.delayed.Load() == 0 && q.pendingAckCount() == 0
 }
 
 // base64BinaryPayload wraps exact protobuf bytes in the legacy channel object.

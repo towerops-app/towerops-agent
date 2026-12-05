@@ -305,6 +305,11 @@ type session struct {
 
 	refCounter atomic.Uint64
 
+	// draining is set while a shutdown or self-update drain waits for the
+	// spool: the loop flushes lanes immediately instead of holding small
+	// results for the 250 ms batch window (issue 219).
+	draining atomic.Bool
+
 	// joinRef is the ref used for the successful phx_join; Phoenix V2 push
 	// frames repeat it as join_ref.
 	joinRef string
@@ -1083,6 +1088,7 @@ func (s *session) drainResults(ctx context.Context) bool {
 // drainResults, which also records the session for abortDrainedSession; the
 // shutdown drain calls it directly because the process is leaving anyway.
 func (s *session) drainSpool(ctx context.Context) bool {
+	s.draining.Store(true)
 	if s.pools != nil {
 		s.pools.stopAccepting.Store(true)
 		s.pools.pause()
@@ -1144,7 +1150,7 @@ func (s *session) drainForShutdown(done chan<- struct{}) {
 		return
 	}
 
-	lost := len(s.results.items) + s.results.pendingAckCount()
+	lost := int(s.results.depth.Load()) + int(s.results.delayed.Load())
 	if lost > 0 {
 		slog.Warn("shutdown drain timed out, results lost",
 			"lost", lost,
@@ -1463,7 +1469,7 @@ func (s *session) loop(ctx context.Context) error {
 	for {
 		if inFlight == nil {
 			s.stageResults(&lanes)
-			frame, event := s.nextResultFrame(&lanes, flushDue)
+			frame, event := s.nextResultFrame(&lanes, flushDue || s.draining.Load())
 			flushDue = false
 			if len(frame) > 0 {
 				w, err := s.queueResultFrame(frame, event, true)
