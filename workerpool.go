@@ -88,13 +88,26 @@ type workerPool struct {
 	wg     sync.WaitGroup
 	once   sync.Once
 	mu     sync.RWMutex
-	closed bool
+	// closed is set under mu in stop before stopped closes; admissions
+	// check it under the read lock so no admission can slip between the
+	// wait group's zero and the channel close.
+	closed atomic.Bool
+	// stopped is closed by stop after closed is set. Parked admissions
+	// select on it so stop never waits behind a saturated queue.
+	stopped chan struct{}
+	// admitting counts admissions past the closed check. stop waits for it
+	// before closing the task channel, so no send races the close even
+	// though admissions no longer hold the mutex while blocked.
+	admitting sync.WaitGroup
 	// workers is the live worker set; entries are removed when the worker
 	// exits, so during a scale-down Workers can trail the retiring set only
 	// for tasks already running (they always finish).
 	workers map[*poolWorker]struct{}
-	// limit is the configured worker count; mutated under mu.
-	limit int
+	// workerCount mirrors len(workers) for lock-free stats; updated under
+	// mu wherever the map gains or loses a member.
+	workerCount atomic.Int64
+	// limit is the configured worker count; written under mu, read lock-free.
+	limit atomic.Int64
 	// recurring holds one token per queued recurring task. Capacity
 	// cap(tasks)-oneShotReserve keeps the reserved queue slots unreachable
 	// from the recurring lane. The token frees when a worker dequeues the
@@ -149,10 +162,11 @@ func newWorkerPool(n int) *workerPool {
 	p := &workerPool{
 		tasks:          make(chan func(), n*4),
 		dispatch:       make(chan struct{}, n*5),
+		stopped:        make(chan struct{}),
 		workers:        make(map[*poolWorker]struct{}, n),
-		limit:          n,
 		oneShotReserve: oneShotReserveFor(n),
 	}
+	p.limit.Store(int64(n))
 	p.recurring = make(chan struct{}, cap(p.tasks)-p.oneShotReserve)
 	for range n {
 		p.startWorkerLocked()
@@ -165,8 +179,18 @@ func newWorkerPool(n int) *workerPool {
 func (p *workerPool) startWorkerLocked() {
 	w := &poolWorker{retire: make(chan struct{})}
 	p.workers[w] = struct{}{}
+	p.workerCount.Add(1)
 	p.wg.Add(1)
 	go p.work(w)
+}
+
+// removeWorkerLocked drops w from the live set once, keeping workerCount in
+// step with the map. Called with p.mu held for writing.
+func (p *workerPool) removeWorkerLocked(w *poolWorker) {
+	if _, ok := p.workers[w]; ok {
+		delete(p.workers, w)
+		p.workerCount.Add(-1)
+	}
 }
 
 // work pulls tasks until retired or the pool stops. Tasks wrap fn with the
@@ -176,7 +200,7 @@ func (p *workerPool) work(w *poolWorker) {
 	defer p.wg.Done()
 	defer func() {
 		p.mu.Lock()
-		delete(p.workers, w)
+		p.removeWorkerLocked(w)
 		p.mu.Unlock()
 	}()
 	for {
@@ -226,15 +250,22 @@ func (p *workerPool) submitMode(ctx context.Context, fn func(), wait bool) bool 
 
 // admitLane is submitMode with an explicit lane, and with the pause check
 // optional: dispatchGated skips it for coordinators the pool already counts
-// as busy. It holds p.mu for reading across the whole admission so stop
-// cannot close the channel under a blocked queue send — stop blocks on the
-// same lock until waiting admissions return.
+// as busy. The read lock covers only the closed check and the admission
+// count: holding it across the queue wait made the lock's hold time equal
+// to the wait, so one resize behind a saturated queue froze every reader
+// and the session loop with them (issue 225). stop instead closes stopped
+// to release the parked selects and waits on the admission count before
+// closing the task channel, so no send races the close.
 func (p *workerPool) admitLane(ctx context.Context, fn func(), wait, honorPause bool, lane admissionLane) bool {
 	p.mu.RLock()
-	defer p.mu.RUnlock()
-	if p.closed {
+	if p.closed.Load() {
+		p.mu.RUnlock()
 		return false
 	}
+	p.admitting.Add(1)
+	p.mu.RUnlock()
+	defer p.admitting.Done()
+
 	if ctx.Err() != nil {
 		return false
 	}
@@ -248,6 +279,8 @@ func (p *workerPool) admitLane(ctx context.Context, fn func(), wait, honorPause 
 		case p.recurring <- struct{}{}:
 			p.recurringInFlight.Add(1)
 		case <-ctx.Done():
+			return false
+		case <-p.stopped:
 			return false
 		}
 	}
@@ -287,6 +320,10 @@ func (p *workerPool) admitLane(ctx context.Context, fn func(), wait, honorPause 
 			p.busy.Add(-1)
 			releaseLane()
 			return false
+		case <-p.stopped:
+			p.busy.Add(-1)
+			releaseLane()
+			return false
 		}
 	}
 	select {
@@ -305,19 +342,24 @@ func (p *workerPool) admitLane(ctx context.Context, fn func(), wait, honorPause 
 // ignores the call.
 func (p *workerPool) setWorkerLimit(limit int) {
 	limit = max(1, limit)
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed {
+	// Inventories arrive repeatedly with the same size; the unchanged case
+	// must never queue behind the write lock (issue 225).
+	if p.limit.Load() == int64(limit) {
 		return
 	}
-	p.limit = limit
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed.Load() {
+		return
+	}
+	p.limit.Store(int64(limit))
 	for len(p.workers) < limit {
 		p.startWorkerLocked()
 	}
 	for len(p.workers) > limit {
 		for w := range p.workers {
 			close(w.retire)
-			delete(p.workers, w)
+			p.removeWorkerLocked(w)
 			break
 		}
 	}
@@ -325,20 +367,14 @@ func (p *workerPool) setWorkerLimit(limit int) {
 
 // workerLimit reports the configured worker count.
 func (p *workerPool) workerLimit() int {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return p.limit
+	return int(p.limit.Load())
 }
 
 // stats returns the heartbeat load snapshot; see workerPoolStats.
 func (p *workerPool) stats() workerPoolStats {
-	p.mu.RLock()
-	limit := p.limit
-	workers := len(p.workers)
-	p.mu.RUnlock()
 	return workerPoolStats{
-		Limit:             limit,
-		Workers:           workers,
+		Limit:             int(p.limit.Load()),
+		Workers:           int(p.workerCount.Load()),
 		Busy:              p.busy.Load(),
 		Running:           p.running.Load(),
 		Queued:            len(p.tasks),
@@ -351,9 +387,7 @@ func (p *workerPool) stats() workerPoolStats {
 // refusing reports whether admission would be refused immediately: the pool
 // is stopped or paused for a self-update drain.
 func (p *workerPool) refusing() bool {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return p.closed || p.paused.Load()
+	return p.closed.Load() || p.paused.Load()
 }
 
 // idle reports whether every admitted coordinator and task has finished.
@@ -547,9 +581,15 @@ func (g *targetGates) tryAcquire(key string) (func(), int) {
 func (p *workerPool) stop() {
 	p.once.Do(func() {
 		p.mu.Lock()
-		p.closed = true
-		close(p.tasks)
+		p.closed.Store(true)
+		close(p.stopped)
 		p.mu.Unlock()
+		// Every admission past the closed check counted itself here, and
+		// the stopped channel has released the parked ones: once the count
+		// drains no send can be in flight, so closing the task channel
+		// cannot panic a sender.
+		p.admitting.Wait()
+		close(p.tasks)
 		p.wg.Wait()
 	})
 }
