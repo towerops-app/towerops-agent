@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"math"
 	"math/rand/v2"
 	"net"
 	"os"
@@ -625,9 +626,11 @@ func decodePacket(data []byte) (*snmpRequest, error) {
 		}
 		vb := snmpVarbind{oid: oid, tag: valueTLV.tag}
 		if valueTLV.tag == berInteger {
-			v, _, err := decodeInt(valueTLV.value)
-			if err != nil {
-				return nil, fmt.Errorf("varbind integer: %w", err)
+			// valueTLV already holds the INTEGER's content octets, so decode
+			// them directly rather than as another TLV.
+			v, err := decodeIntContent(valueTLV.value)
+			if err != nil || v < math.MinInt32 || v > math.MaxInt32 {
+				return nil, errors.New("varbind integer: not an Integer32")
 			}
 			vb.value = int32(v)
 		}
@@ -686,18 +689,27 @@ func decodeTLV(data []byte) (tlv, []byte, error) {
 
 func decodeInt(data []byte) (int, []byte, error) {
 	v, rest, err := decodeTLV(data)
-	if err != nil || v.tag != berInteger || len(v.value) == 0 || len(v.value) > 8 {
+	if err != nil || v.tag != berInteger {
 		return 0, rest, errors.New("not an integer")
 	}
-	var out int64
-	for i, b := range v.value {
-		if i == 0 {
-			out = int64(int8(b))
-		} else {
-			out = out<<8 | int64(b)
-		}
+	out, err := decodeIntContent(v.value)
+	if err != nil {
+		return 0, rest, err
 	}
 	return int(out), rest, nil
+}
+
+// decodeIntContent decodes INTEGER content octets as a big-endian two's
+// complement value of one to eight octets.
+func decodeIntContent(content []byte) (int64, error) {
+	if len(content) == 0 || len(content) > 8 {
+		return 0, errors.New("not an integer")
+	}
+	out := int64(int8(content[0]))
+	for _, b := range content[1:] {
+		out = out<<8 | int64(b)
+	}
+	return out, nil
 }
 
 // decodeOIDValue decodes the object-identifier content octets, including
