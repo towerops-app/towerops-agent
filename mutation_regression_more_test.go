@@ -245,12 +245,17 @@ func TestMutationSnmpRootListReserveEmptyAndNonEmpty(t *testing.T) {
 
 func TestMutationSNMPGetErrorEmptyAndSeparatorFormatting(t *testing.T) {
 	err := snmpGetError(nil, time.Second, errors.New("boom"))
-	if err == nil || !strings.Contains(err.Error(), "batch_count=0") || !strings.Contains(err.Error(), "batch=[]") {
+	if err == nil || !strings.Contains(err.Error(), "batch_count=0") {
 		t.Fatalf("empty snmpGetError = %v", err)
 	}
 	err = snmpGetError([]string{".1.2", ".1.10"}, time.Second, errors.New("boom"))
-	if err == nil || !strings.Contains(err.Error(), "batch=[1.2, 1.10]") {
-		t.Fatalf("snmpGetError separator formatting = %v", err)
+	// The full batch list is local-log detail only: on the wire it alone can
+	// exceed the server's AgentError message bound (issue 192).
+	if err == nil || strings.Contains(err.Error(), "batch=[") {
+		t.Fatalf("snmpGetError carries the batch list on the wire = %v", err)
+	}
+	if !strings.Contains(err.Error(), "first=1.2, last=1.10") {
+		t.Fatalf("snmpGetError lacks first/last = %v", err)
 	}
 }
 

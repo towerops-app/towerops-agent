@@ -444,12 +444,7 @@ func reportJobRejection(
 		slog.Debug("job rejected, session ended", "job_id", jobID, "type", jobType)
 		return
 	}
-	notice, ok := encodeOutbound("error", &pb.AgentError{
-		DeviceId:  deviceID,
-		JobId:     jobID,
-		Message:   message,
-		Timestamp: time.Now().Unix(),
-	}, jobID)
+	notice, ok := encodeOutbound("error", newAgentError(deviceID, jobID, message), jobID)
 	if !ok {
 		return
 	}

@@ -1944,11 +1944,9 @@ func reportPayloadRejection(ctx context.Context, out *resultQueue, event string)
 // payload failed to decode. The frame name rides both the error notice
 // and the heartbeat so the server can re-push the schedule.
 func reportInventoryRejection(ctx context.Context, out *resultQueue, event, message string) {
-	sendResult(ctx, out, "error", &pb.AgentError{
-		Message:            message,
-		Timestamp:          time.Now().Unix(),
-		InventoryRejection: event,
-	}, "")
+	frame := newAgentError("", "", message)
+	frame.InventoryRejection = event
+	sendResult(ctx, out, "error", frame, "")
 }
 func splitRecurringJobs(jobs []*pb.AgentJob) (recurring, oneShot []*pb.AgentJob) {
 	recurring = make([]*pb.AgentJob, 0, len(jobs))

@@ -340,12 +340,8 @@ func (e *pingEngine) enqueueJob(pj *pingJob) {
 			// rejection prefix; anything else lands on the device as a
 			// polling failure (issue 221).
 			slog.Warn("job rejected, exec fallback queue full", "job_id", pj.job.JobId, "device", pj.job.DeviceId)
-			sendResult(pj.ctx, pj.out, "error", &pb.AgentError{
-				DeviceId:  pj.job.DeviceId,
-				JobId:     pj.job.JobId,
-				Message:   poolRejectionMessage(pj.job.JobType.String()),
-				Timestamp: time.Now().Unix(),
-			}, pj.job.JobId)
+			sendResult(pj.ctx, pj.out, "error", newAgentError(pj.job.DeviceId, pj.job.JobId,
+				poolRejectionMessage(pj.job.JobType.String())), pj.job.JobId)
 			pj.cancel()
 			pj.done()
 			e.mu.Unlock()
@@ -638,12 +634,8 @@ func (pj *pingJob) reportLocalPingFailure() {
 	err := pj.firstLocalError()
 	slog.Error("ping round could not send any probe",
 		"device", pj.job.DeviceId, "ip", pj.ip, "error", err)
-	sendResult(pj.ctx, pj.out, "error", &pb.AgentError{
-		DeviceId:  pj.job.DeviceId,
-		JobId:     pj.job.JobId,
-		Message:   fmt.Sprintf("ping check could not run on the agent: %v", err),
-		Timestamp: time.Now().Unix(),
-	}, pj.job.JobId)
+	sendResult(pj.ctx, pj.out, "error", newAgentError(pj.job.DeviceId, pj.job.JobId,
+		fmt.Sprintf("ping check could not run on the agent: %v", err)), pj.job.JobId)
 }
 
 // drainLive cancels every outstanding job at shutdown without sending results.
