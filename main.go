@@ -137,7 +137,9 @@ func runMain(ctx context.Context, args []string) int {
 	// driver can never block a poll worker holding a result (A6).
 	logSink := newAsyncLineWriter(os.Stderr)
 	defer logSink.Close()
-	flush := logSink.Close
+	// The hook flushes instead of closing: a failed exec returns and the
+	// process keeps logging, which Close would silence for good (issue 209).
+	flush := func() { logSink.Flush(2 * time.Second) }
 	logFlushHook.Store(&flush)
 	slog.SetDefault(slog.New(newLogHandler(logSink, level, format)))
 	if !validLogLevel {

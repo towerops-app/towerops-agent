@@ -88,10 +88,17 @@ func writerSupportsColor(w io.Writer) bool {
 type asyncLineWriter struct {
 	mu      sync.RWMutex
 	closed  bool
-	ch      chan []byte
+	ch      chan asyncLogLine
 	done    chan struct{}
 	w       io.Writer
 	dropped atomic.Uint64
+}
+
+// asyncLogLine carries one queued line, or a flush sentinel: the pump
+// closes flushed once every line ahead of it is written.
+type asyncLogLine struct {
+	line    []byte
+	flushed chan struct{}
 }
 
 // logFlushHook drains the async stderr writer before a process image swap;
@@ -102,7 +109,7 @@ const asyncLogQueueLines = 4096
 
 func newAsyncLineWriter(w io.Writer) *asyncLineWriter {
 	a := &asyncLineWriter{
-		ch:   make(chan []byte, asyncLogQueueLines),
+		ch:   make(chan asyncLogLine, asyncLogQueueLines),
 		done: make(chan struct{}),
 		w:    w,
 	}
@@ -112,11 +119,15 @@ func newAsyncLineWriter(w io.Writer) *asyncLineWriter {
 
 func (a *asyncLineWriter) pump() {
 	defer close(a.done)
-	for buf := range a.ch {
+	for item := range a.ch {
+		if item.flushed != nil {
+			close(item.flushed)
+			continue
+		}
 		// Write errors on the destination are surfaced by the driver itself
 		// (journald) or visible as missing output; there is no logger left
 		// to report them to.
-		_, _ = a.w.Write(buf)
+		_, _ = a.w.Write(item.line)
 	}
 }
 
@@ -134,11 +145,37 @@ func (a *asyncLineWriter) Write(p []byte) (n int, err error) {
 		return len(p), nil
 	}
 	select {
-	case a.ch <- buf:
+	case a.ch <- asyncLogLine{line: buf}:
 	default:
 		a.dropped.Add(1)
 	}
 	return len(p), nil
+}
+
+// Flush waits until every line queued before the call has been written,
+// without closing the writer: a process image swap must drain the log but a
+// failed exec returns and keeps logging (issue 209). It gives up after
+// timeout so a blocked log driver cannot stall an update, and returns
+// immediately on a closed writer.
+func (a *asyncLineWriter) Flush(timeout time.Duration) {
+	sentinel := asyncLogLine{flushed: make(chan struct{})}
+	a.mu.RLock()
+	if a.closed {
+		a.mu.RUnlock()
+		return
+	}
+	select {
+	case a.ch <- sentinel:
+	default:
+		// A full queue means the driver is already behind; the timeout
+		// below is the honest answer in that case.
+	}
+	a.mu.RUnlock()
+	select {
+	case <-sentinel.flushed:
+	case <-a.done:
+	case <-time.After(timeout):
+	}
 }
 
 // Close drains the queue and reports how many lines an overloaded log

@@ -253,11 +253,18 @@ func updateJoined() {
 // supervisor (issue 5153). The async log sink is flushed first: no deferred
 // close runs across an exec. A failed restore or exec ends in the same exit
 // the rollback path used before.
-func rollbackAndRestart(reason string) {
-	restored := rollbackUpdate(reason)
+// flushLogs drains the async stderr writer through the flush hook: no
+// deferred close runs across an exec, and the lines just before the swap
+// are exactly the ones that explain the update (issue 209).
+func flushLogs() {
 	if flush := logFlushHook.Load(); flush != nil {
 		(*flush)()
 	}
+}
+
+func rollbackAndRestart(reason string) {
+	restored := rollbackUpdate(reason)
+	flushLogs()
 	if restored {
 		exe, err := osExecutable()
 		if err == nil {
@@ -269,6 +276,9 @@ func rollbackAndRestart(reason string) {
 			return
 		}
 		slog.Error("cannot re-execute restored binary after update rollback", "error", err)
+		// The process exits next, so this line needs its own drain: it is
+		// the only explanation a failed rollback exec leaves behind.
+		flushLogs()
 	}
 	osExit(1)
 }
@@ -751,6 +761,7 @@ func selfUpdateContext(ctx context.Context, downloadURL, expectedChecksum, versi
 
 	// Re-exec with same arguments
 	slog.Info("re-executing", "args", sanitizeArgs(os.Args))
+	flushLogs()
 	execErr := syscallExec(currentExe, os.Args, os.Environ())
 	if execErr == nil {
 		// A real syscall.Exec never returns; a nil return means the caller
