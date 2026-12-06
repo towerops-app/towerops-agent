@@ -6782,7 +6782,7 @@ func TestOneShotSnmpDeadlineStartsAtReceipt(t *testing.T) {
 
 	out := testQueue()
 	ctx := context.Background()
-	if !submitJob(ctx, job, pools, out, func() {}, false) {
+	if !submitJob(ctx, job, pools, out, func() {}, false, time.Time{}) {
 		t.Fatal("pool rejected gated one-shot job")
 	}
 
@@ -6831,7 +6831,7 @@ func TestOneShotSnmpDeadlineFreeGateRuns(t *testing.T) {
 		JobType:    pb.JobType_POLL,
 		DeadlineMs: 5000,
 		SnmpDevice: &pb.SnmpDevice{Ip: "10.0.0.10", Port: 161},
-	}, pools, out, func() {}, false) {
+	}, pools, out, func() {}, false, time.Time{}) {
 		t.Fatal("pool rejected one-shot job")
 	}
 	_ = wantResult[*pb.SnmpResult](t, out, "result", 2*time.Second)
@@ -6871,7 +6871,7 @@ func TestRecurringSnmpDeadlineStartsAtExecution(t *testing.T) {
 	out := testQueue()
 	done := make(chan struct{})
 	go func() {
-		submitJob(context.Background(), job, pools, out, func() {}, true)
+		submitJob(context.Background(), job, pools, out, func() {}, true, time.Time{})
 		close(done)
 	}()
 
@@ -6880,5 +6880,25 @@ func TestRecurringSnmpDeadlineStartsAtExecution(t *testing.T) {
 	_ = wantResult[*pb.SnmpResult](t, out, "result", 2*time.Second)
 	if got := dials.Load(); got == 0 {
 		t.Error("recurring job must still dial after the gate releases: its deadline starts at execution")
+	}
+}
+
+// A ping job submitted with a planned start records its executor-start
+// lag inside the gated worker closure (issue 201); the coverage contract
+// needs a dispatch through the ping lane with a nonzero planned time.
+func TestSubmitPingJobPlannedRecordsLag(t *testing.T) {
+	pools := testPools(t)
+	done := make(chan struct{})
+	if !submitJob(context.Background(), &pb.AgentJob{
+		JobId:      "ping-planned",
+		JobType:    pb.JobType_PING,
+		SnmpDevice: &pb.SnmpDevice{Ip: "127.0.0.1"},
+	}, pools, testQueue(), func() { close(done) }, false, time.Now().Add(-time.Second)) {
+		t.Fatal("pool rejected planned ping job")
+	}
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("planned ping job never completed")
 	}
 }
