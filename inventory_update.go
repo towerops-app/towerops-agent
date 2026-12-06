@@ -291,7 +291,7 @@ func applyFullSyncChunk(
 	scheduler.replaceJobs(jobs, pools, out)
 	scheduler.replaceChecks(checks, pools, out)
 	applySNMPConcurrencySizing(pools, len(jobs))
-	noteInventoryFootprint(len(jobs)+len(checks), encodedBytes)
+	noteInventoryFootprint(distinctJobDevices(jobs), encodedBytes, maxInventoryAssemblyBytes)
 	pools.applyInventoryRevision("inventory_update", update.Revision)
 	slog.Info("applied inventory full sync",
 		"revision", update.Revision,
@@ -332,9 +332,11 @@ func applyIncrementalUpdate(
 
 	scheduler.applyJobDelta(update.Upserts, removeJobs, pools, out)
 	scheduler.applyCheckDelta(update.UpsertChecks, removeChecks, pools, out)
-	jobs, checks := scheduler.counts()
+	jobs, _ := scheduler.counts()
 	applySNMPConcurrencySizing(pools, jobs)
-	noteInventoryFootprint(jobs+checks, proto.Size(update))
+	// No footprint update here: a delta's size divided by the schedule size
+	// says nothing about what one device costs, and the server sends a full
+	// sync on every connection (issue 196).
 	pools.applyInventoryRevision("inventory_update", update.Revision)
 	slog.Info("applied inventory update",
 		"revision", update.Revision,
