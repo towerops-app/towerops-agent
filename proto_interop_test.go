@@ -50,7 +50,18 @@ func interopBytes(t *testing.T, fixtures map[string]string, name string) []byte 
 // checks their meaning with its actual decoder, following the trap golden test.
 func agentInteropMessages() map[string]proto.Message {
 	return map[string]proto.Message{
-		"heartbeat":        interopHeartbeatWithRetiredFields(),
+		"heartbeat": interopHeartbeatWithRetiredFields(),
+		"heartbeat_full": &pb.AgentHeartbeat{
+			Version: "1.6.0", Hostname: "interop-full", UptimeSeconds: 7200,
+			UpdateTargetVersion: "1.6.1", UpdateError: "signature unavailable", UpdateAttemptedAt: 1700000100,
+			TrapsEnabled: true, TrapListenerState: "listening", TrapsDropped: 7,
+			AppliedRevision: 42, InventoryRejected: "inventory_update",
+			SupportsThroughputTest: true, Capabilities: inventoryCapabilities(),
+			ResultsDropped: 3, SpoolDepth: 4, SpoolBytes: 4096, ScheduleLagMsP95: 17,
+			SnmpTimeouts: 2, RateLimitWaitMs: 11, SkippedTicks: 1,
+			Pools:                    []*pb.PoolLoad{{Name: "snmp", Busy: 2, Queued: 3}, {Name: "ping", Busy: 1, Queued: 0}},
+			InventoryCapacityDevices: 128, SpoolLimitBytes: 8388608,
+		},
 		"heartbeat_legacy": &pb.AgentHeartbeat{Version: "1.4.0", Hostname: "legacy"},
 		"snmp_first": &pb.SnmpResult{
 			DeviceId: interopDeviceID, JobId: interopJobID, JobType: pb.JobType_DISCOVER,
@@ -76,6 +87,19 @@ func agentInteropMessages() map[string]proto.Message {
 			DeviceId: interopDeviceID, Status: "success", ResponseTimeMs: 12.5,
 			PacketLossPercent: proto.Float64(0), Timestamp: 1700000000,
 		},
+		"monitoring_loss": &pb.MonitoringCheck{
+			DeviceId: interopDeviceID, Status: "success", ResponseTimeMs: 12.5,
+			PacketLossPercent: proto.Float64(25), Timestamp: 1700000000,
+		},
+		"snmp_metrics": &pb.SnmpResult{
+			DeviceId: interopDeviceID, JobId: interopJobID, JobType: pb.JobType_POLL,
+			OidValues: map[string]string{"1.3.6.1.2.1.1.3.0": "123"}, Timestamp: 1700000000,
+			DurationMs: 12, ResultBytes: 345,
+		},
+		"error_inventory_rejection": &pb.AgentError{
+			DeviceId: interopDeviceID, JobId: interopJobID, Message: "inventory refused",
+			Timestamp: 1700000000, InventoryRejection: "inventory_update",
+		},
 		"throughput_result": &pb.ThroughputTestResult{
 			DeviceId: interopDeviceID, JobId: interopJobID, Ok: true,
 			Protocol:       pb.ThroughputProtocol_THROUGHPUT_PROTOCOL_TCP,
@@ -83,14 +107,27 @@ func agentInteropMessages() map[string]proto.Message {
 			ThroughputMbps: 943.25, Retransmits: 3, DurationMs: 10000, Timestamp: 1700000000,
 		},
 		"result_batch": &pb.AgentResultBatch{Results: []*pb.AgentResultEnvelope{
-			{Event: "result", Payload: []byte{0x0a, 0x01, 0x31}, Sequence: 41},
-			{Event: "check_result", Payload: []byte{0x0a, 0x01, 0x32}, Sequence: 42},
+			{Event: "result", Payload: mustInteropPayload(&pb.SnmpResult{
+				DeviceId: interopDeviceID, JobId: interopJobID, JobType: pb.JobType_POLL,
+				OidValues: map[string]string{"1.3.6.1.2.1.1.3.0": "123"}, Timestamp: 1700000000,
+			}), Sequence: 41},
+			{Event: "check_result", Payload: mustInteropPayload(&pb.CheckResult{
+				CheckId: interopDeviceID, Output: "HTTP 200", ResponseTimeMs: 12.5, Timestamp: 1700000000,
+			}), Sequence: 42},
 		}},
 		"credential_zero":     &pb.CredentialProbeResult{ProbeId: interopJobID, SysName: "first", Timestamp: 1700000000},
 		"credential_negative": &pb.CredentialProbeResult{ProbeId: interopJobID, MatchedIndex: -1, ErrorMessage: "timeout", Timestamp: 1700000000, DurationMs: 500},
 		"credential_min":      &pb.CredentialProbeResult{ProbeId: interopJobID, MatchedIndex: -2147483648},
 		"credential_max":      &pb.CredentialProbeResult{ProbeId: interopJobID, MatchedIndex: 2147483647},
 	}
+}
+
+func mustInteropPayload(message proto.Message) []byte {
+	data, err := (proto.MarshalOptions{Deterministic: true}).Marshal(message)
+	if err != nil {
+		panic(err)
+	}
+	return data
 }
 
 // interopHeartbeatWithRetiredFields builds the "heartbeat" fixture as the
@@ -240,6 +277,19 @@ func serverInteropMessages() map[string]proto.Message {
 				Config: &pb.Check_Tcp{Tcp: &pb.TcpCheckConfig{Host: "192.0.2.4", Port: 443}}}},
 			RemoveCheckIds: []string{"check-retired"},
 			ChunkIndex:     0, ChunkCount: 1,
+		},
+		"inventory_full_sync": &pb.AgentInventoryUpdate{
+			Revision: 41, FullSync: true, ChunkIndex: 0, ChunkCount: 2,
+			Upserts: []*pb.AgentJob{{JobId: "discover:fixture", DeviceId: interopDeviceID, SnmpDevice: snmp,
+				Queries: []*pb.SnmpQuery{{
+					QueryType:  pb.QueryType_WALK,
+					OidColumns: []string{"1.3.6.1.2.1.2.2.1.2", "1.3.6.1.2.1.31.1.1.1.1"},
+					OidIndexes: []uint32{1, 2},
+				}},
+				SnmpTimeoutMs: 1500, SnmpRetries: 0, SnmpRetriesSet: true,
+				DeadlineMs: 30000, MaxResultBytes: 8192,
+				DiscoveryPhase: pb.DiscoveryPhase_DISCOVERY_PHASE_WALK,
+			}},
 		},
 		"result_ack": &pb.AgentResultAck{CumulativeSequence: 42},
 		"checks": &pb.CheckList{Checks: []*pb.Check{
