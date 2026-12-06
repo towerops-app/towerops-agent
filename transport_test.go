@@ -706,3 +706,31 @@ func TestNextResultFrameBatchesLaneZero(t *testing.T) {
 		t.Errorf("draining 750 results took %d frames, want at most %d", frames, wantMax)
 	}
 }
+
+// A result marked solo after a batch refusal leaves as its own frame even
+// when batching would otherwise merge it with the results behind it
+// (issue 185).
+func TestNextResultFrameSoloResultsSinglesOut(t *testing.T) {
+	s := &session{resultBatches: true}
+	mk := func(solo bool) outbound {
+		return outbound{event: "result", payload: make(json.RawMessage, 10), lane: 2, solo: solo}
+	}
+	lanes := &[5][]outbound{2: {mk(true), mk(true), mk(false)}}
+
+	soloFrames := 0
+	for range 2 {
+		frame, _ := s.nextResultFrame(lanes, true)
+		if len(frame) != 1 {
+			t.Fatalf("solo frame holds %d results, want 1", len(frame))
+		}
+		soloFrames++
+	}
+	if soloFrames != 2 {
+		t.Fatalf("solo frames = %d, want 2", soloFrames)
+	}
+	// The unflagged remainder may batch normally again; nothing here forces
+	// it out solo.
+	if len(lanes[2]) != 1 {
+		t.Fatalf("%d results left in the lane, want the 1 unflagged result", len(lanes[2]))
+	}
+}

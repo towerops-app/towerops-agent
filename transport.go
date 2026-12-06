@@ -274,9 +274,10 @@ const resultBatchFlushBytes = 256 << 10
 // resultBatchMaxEnvelopes mirrors the server's per-batch envelope cap
 // (`@max_envelopes_per_batch` in agent_channel/result_batch.ex). A batch
 // of tiny results can sit far under the byte target yet still exceed the
-// count cap, and the server rejects the whole frame `batch_too_large`,
-// which the agent cannot split after the fact. Flush on whichever limit
-// arrives first.
+// count cap. The server rejects the oversized frame `batch_too_large` and
+// the agent splits it into single-result frames on the refusal, but the
+// round trip costs a window of frame budget, so flush on whichever limit
+// arrives first (issue 185).
 const resultBatchMaxEnvelopes = 500
 
 // batchableEvent reports whether a result is small enough to hold for the
@@ -439,7 +440,7 @@ func (s *session) nextResultFrame(lanes *[5][]outbound, flushDue bool) ([]outbou
 	for lane := range lanes {
 		for len(lanes[lane]) > 0 {
 			candidate := lanes[lane][0]
-			if !batchableEvent(candidate.event, candidate.wireSize()) {
+			if candidate.solo || !batchableEvent(candidate.event, candidate.wireSize()) {
 				if len(batch) == 0 {
 					lanes[lane] = lanes[lane][1:]
 					return []outbound{candidate}, candidate.event

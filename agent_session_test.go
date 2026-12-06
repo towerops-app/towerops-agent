@@ -743,10 +743,6 @@ func TestRunAgentAbandonsSessionWhenGraceWinsDuringConnect(t *testing.T) {
 // behind the overload delay without consuming the single content retry, so
 // repeated rate limiting never drops the result (issue 198).
 func TestHandleResultReplyRateLimitedKeepsContentRetry(t *testing.T) {
-	orig := overloadRetryDelay
-	t.Cleanup(func() { overloadRetryDelay = orig })
-	overloadRetryDelay = 100 * time.Millisecond
-
 	results := newResultQueue(4)
 	s := &session{results: results}
 	s.trackPendingFrame("9", []outbound{{event: "result", payload: json.RawMessage(`{"binary":"e30="}`)}})
@@ -756,9 +752,9 @@ func TestHandleResultReplyRateLimitedKeepsContentRetry(t *testing.T) {
 		Payload: json.RawMessage(`{"status":"error","response":{"reason":"rate_limited"}}`),
 	})
 
-	if len(results.items) != 0 {
-		t.Fatal("rate limited result was requeued immediately")
-	}
+	// The requeue itself is immediate: what throttles the retry is the
+	// session-wide send pause, so the window is not billed again (issue
+	// 185).
 	select {
 	case queued := <-results.items:
 		if queued.attempts != 0 {
@@ -767,7 +763,337 @@ func TestHandleResultReplyRateLimitedKeepsContentRetry(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("rate limited result was never requeued")
 	}
+	if !time.Now().Before(s.resultsPausedUntil) {
+		t.Fatal("rate limited refusal did not pause result sending")
+	}
 	if got := results.dropped.Load(); got != 0 {
 		t.Fatalf("rate limited refusal dropped %d results", got)
+	}
+}
+
+// rate_limited is a frame-rate refusal, not a content refusal: the result
+// keeps its zero attempt count no matter how often the window refuses it,
+// and every refusal extends the session-wide send pause (issue 185).
+func TestHandleResultReplyRateLimitedNeverDrops(t *testing.T) {
+	results := newResultQueue(4)
+	s := &session{results: results}
+	payload := json.RawMessage(`{"binary":"e30="}`)
+	s.trackPendingFrame("7", []outbound{{event: "result", payload: payload}})
+	ref := "7"
+	s.handleResultReply(channelMsg{
+		Ref:     &ref,
+		Payload: json.RawMessage(`{"status":"error","response":{"reason":"rate_limited"}}`),
+	})
+
+	var queued outbound
+	select {
+	case queued = <-results.items:
+	case <-time.After(time.Second):
+		t.Fatal("rate_limited result was not requeued")
+	}
+	if queued.attempts != 0 {
+		t.Fatalf("rate_limited consumed the content retry: attempts = %d, want 0", queued.attempts)
+	}
+	if !time.Now().Before(s.resultsPausedUntil) {
+		t.Fatal("rate_limited did not pause result sending")
+	}
+
+	// The second refusal of the same result must also survive: before the
+	// pause existed this is where the result was dropped.
+	s.trackPendingFrame("8", []outbound{queued})
+	ref = "8"
+	s.handleResultReply(channelMsg{
+		Ref:     &ref,
+		Payload: json.RawMessage(`{"status":"error","response":{"reason":"rate_limited"}}`),
+	})
+	select {
+	case again := <-results.items:
+		if again.attempts != 0 {
+			t.Fatalf("second rate_limited consumed the content retry: attempts = %d", again.attempts)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("rate_limited result was dropped on the second refusal")
+	}
+}
+
+// batch_too_large and unsupported_batch_event name the frame, not every
+// result in it: a multi-result frame splits into singles without consuming
+// the retry, and a singleton refusal drops only that result (issue 185).
+func TestHandleResultReplySplitsRefusedBatch(t *testing.T) {
+	for _, reason := range []string{"batch_too_large", "unsupported_batch_event"} {
+		results := newResultQueue(8)
+		s := &session{results: results}
+		frame := []outbound{
+			{event: "result", payload: json.RawMessage(`{"binary":"e30="}`)},
+			{event: "result", payload: json.RawMessage(`{"binary":"e30="}`)},
+			{event: "result", payload: json.RawMessage(`{"binary":"e30="}`)},
+		}
+		s.trackPendingFrame("9", frame)
+		ref := "9"
+		s.handleResultReply(channelMsg{
+			Ref:     &ref,
+			Payload: json.RawMessage(`{"status":"error","response":{"reason":"` + reason + `"}}`),
+		})
+
+		for i := range 3 {
+			select {
+			case queued := <-results.items:
+				if !queued.solo {
+					t.Errorf("%s split result %d lost its solo flag", reason, i)
+				}
+				if queued.attempts != 0 {
+					t.Errorf("%s split consumed the retry: attempts = %d", reason, queued.attempts)
+				}
+			case <-time.After(time.Second):
+				t.Fatalf("%s split requeued only %d of 3 results", reason, i)
+			}
+		}
+	}
+}
+
+// A singleton frame refused with a batch reason is itself the offender:
+// splitting cannot help, so it drops like any undeliverable frame.
+func TestHandleResultReplyDropsSingletonBatchRefusal(t *testing.T) {
+	results := newResultQueue(4)
+	s := &session{results: results}
+	s.trackPendingFrame("10", []outbound{{event: "result", payload: json.RawMessage(`{"binary":"e30="}`), solo: true}})
+	ref := "10"
+	s.handleResultReply(channelMsg{
+		Ref:     &ref,
+		Payload: json.RawMessage(`{"status":"error","response":{"reason":"unsupported_batch_event"}}`),
+	})
+	select {
+	case queued := <-results.items:
+		t.Fatalf("singleton batch refusal was requeued: %+v", queued)
+	default:
+	}
+}
+
+// result_batch_unsupported means the join negotiation lied: the session
+// fails so the reconnect renegotiates, and the refused results stay in the
+// sent ring for the replay instead of being dropped (issue 185).
+func TestHandleResultReplyBatchUnsupportedFailsSession(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	results := newResultQueue(4)
+	s := &session{
+		results: results,
+		abortCh: make(chan error, 1),
+		ctx:     ctx,
+		cancel:  cancel,
+	}
+	out := outbound{event: "result", payload: json.RawMessage(`{"binary":"e30="}`)}
+	results.hold(out)
+	s.trackPendingFrame("11", []outbound{out})
+	ref := "11"
+	s.handleResultReply(channelMsg{
+		Ref:     &ref,
+		Payload: json.RawMessage(`{"status":"error","response":{"reason":"result_batch_unsupported"}}`),
+	})
+	select {
+	case err := <-s.abortCh:
+		if !errors.Is(err, errResultBatchUnsupported) {
+			t.Fatalf("abort = %v, want errResultBatchUnsupported", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("result_batch_unsupported did not fail the session")
+	}
+	select {
+	case queued := <-results.items:
+		t.Fatalf("refused result left the replay path: %+v", queued)
+	default:
+	}
+}
+
+// The reason strings the agent handles are a wire contract with the server:
+// pin each one with its outcome so a rename on either side fails loudly
+// (issue 185).
+func TestHandleResultReplyReasonOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		reason   string
+		requeued bool
+		delayed  bool
+		pause    bool
+		fails    bool
+	}{
+		{"Message too large: frame", false, false, false, false},
+		{"Invalid message: decode", false, false, false, false},
+		{"overloaded", true, true, false, false},
+		{"rate_limited", true, false, true, false},
+		{"batch_rejected", true, false, false, false},
+		{"batch_too_large", false, false, false, false},
+		{"unsupported_batch_event", false, false, false, false},
+		{"result_batch_unsupported", false, false, false, true},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			results := newResultQueue(4)
+			s := &session{
+				results: results,
+				abortCh: make(chan error, 1),
+				ctx:     ctx,
+				cancel:  cancel,
+			}
+			// A singleton frame: the batch split has nowhere to go, so the
+			// batch reasons drop; multi-result splitting is covered above.
+			s.trackPendingFrame("r", []outbound{{event: "result", payload: json.RawMessage(`{"binary":"e30="}`), solo: true}})
+			ref := "r"
+			start := time.Now()
+			s.handleResultReply(channelMsg{
+				Ref:     &ref,
+				Payload: json.RawMessage(`{"status":"error","response":{"reason":"` + tc.reason + `"}}`),
+			})
+			if tc.fails {
+				select {
+				case err := <-s.abortCh:
+					_ = err
+				default:
+					t.Errorf("%s did not fail the session", tc.reason)
+				}
+				return
+			}
+			if tc.pause && !time.Now().Before(s.resultsPausedUntil) {
+				t.Errorf("%s did not pause result sending", tc.reason)
+			}
+			if !tc.pause && time.Now().Before(s.resultsPausedUntil) {
+				t.Errorf("%s unexpectedly paused result sending", tc.reason)
+			}
+			select {
+			case <-results.items:
+				if !tc.requeued || tc.delayed {
+					t.Errorf("%s requeued immediately, want requeued=%t delayed=%t", tc.reason, tc.requeued, tc.delayed)
+				}
+			case <-time.After(300 * time.Millisecond):
+				if tc.requeued && !tc.delayed {
+					t.Errorf("%s was not requeued", tc.reason)
+				}
+			}
+			if tc.delayed {
+				select {
+				case <-results.items:
+					if elapsed := time.Since(start); elapsed < overloadRetryDelay {
+						t.Errorf("%s retry arrived after %v, want at least %v", tc.reason, elapsed, overloadRetryDelay)
+					}
+				case <-time.After(overloadRetryDelay + 2*time.Second):
+					t.Errorf("%s delayed retry never arrived", tc.reason)
+				}
+			}
+		})
+	}
+}
+
+// After a rate_limited reply the loop sends no result frame before the
+// pause ends and sends the held result after it; the legacy lane is the
+// interesting case because only the pause timer wakes it (issue 185).
+func TestLoopPausesResultSendsAfterRateLimited(t *testing.T) {
+	orig := rateLimitRetryDelay
+	t.Cleanup(func() { rateLimitRetryDelay = orig })
+	rateLimitRetryDelay = 400 * time.Millisecond
+
+	sessionCtx, cancel := context.WithCancel(context.Background())
+	results := newResultQueue(8)
+	s := &session{
+		ctx:        sessionCtx,
+		cancel:     cancel,
+		topic:      "agent:test",
+		writeCh:    make(chan writeRequest, 8),
+		msgCh:      make(chan channelMsg, 8),
+		errCh:      make(chan error, 1),
+		writeErrCh: make(chan error, 1),
+		abortCh:    make(chan error, 1),
+		results:    results,
+	}
+	if !results.enqueue(outbound{event: "result", payload: json.RawMessage(`{"binary":"e30="}`)}) {
+		t.Fatal("seed enqueue failed")
+	}
+
+	loopDone := make(chan error, 1)
+	go func() { loopDone <- s.loop(context.Background()) }()
+	defer func() {
+		cancel()
+		select {
+		case err := <-loopDone:
+			_ = err
+		case <-time.After(2 * time.Second):
+			t.Error("loop did not end with the session")
+		}
+	}()
+
+	// The fake writer acks every frame and reports the first result frame's
+	// ref so the test can refuse it.
+	type frameRef struct {
+		data string
+		ref  string
+	}
+	refs := make(chan frameRef, 8)
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
+		for {
+			select {
+			case w := <-s.writeCh:
+				var envelope struct {
+					Ref string `json:"ref"`
+				}
+				_ = json.Unmarshal(w.data, &envelope)
+				refs <- frameRef{data: string(w.data), ref: envelope.Ref}
+				w.ack <- nil
+			case <-sessionCtx.Done():
+				return
+			}
+		}
+	}()
+
+	// The seeded result leaves at once on the legacy lane.
+	var first frameRef
+	select {
+	case first = <-refs:
+	case <-time.After(2 * time.Second):
+		t.Fatal("seeded result never went out")
+	}
+	if first.ref == "" {
+		t.Fatalf("result frame carries no ref: %s", first.data)
+	}
+
+	// The server refuses it rate_limited; the reply must reach the loop
+	// before the write resolution, so feed it before the ack lands by
+	// sending it now (the ack is already queued behind it in ordering
+	// because handleResultReply runs for the in-flight ref at resolve).
+	s.msgCh <- channelMsg{
+		Topic:   "agent:test",
+		Event:   "phx_reply",
+		Payload: json.RawMessage(`{"status":"error","response":{"reason":"rate_limited"}}`),
+		Ref:     &first.ref,
+	}
+
+	// No result frame may leave while the pause runs. Heartbeats are far
+	// apart, so any frame inside the window is a violation.
+	violation := make(chan string, 1)
+	go func() {
+		deadline := time.Now().Add(250 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			select {
+			case fr := <-refs:
+				violation <- fr.data
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+	}()
+	select {
+	case data := <-violation:
+		t.Fatalf("result frame went out during the pause: %.120s", data)
+	case <-time.After(400 * time.Millisecond):
+	}
+
+	// Past the pause the requeued result is sent again.
+	select {
+	case fr := <-refs:
+		if !strings.Contains(fr.data, "result") {
+			t.Fatalf("post-pause frame is not a result: %.120s", fr.data)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("held result was not sent after the pause ended")
 	}
 }

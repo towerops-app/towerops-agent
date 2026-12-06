@@ -36,6 +36,10 @@ type outbound struct {
 	// attempts counts server-rejected deliveries; handleResultReply retries
 	// the first rejection and drops the second.
 	attempts int
+	// solo forces the result out as its own frame: a batch refused with
+	// batch_too_large or unsupported_batch_event is split so only the
+	// offending result is refused again (issue 185).
+	solo bool
 	// Delivery sequence, assigned in send order. The server acks results by
 	// sequence; requeued results are cleared and renumbered in send order
 	// (issue 5148).

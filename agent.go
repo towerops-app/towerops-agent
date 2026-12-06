@@ -36,6 +36,12 @@ var interfaceAddrs = (*net.Interface).Addrs
 
 var errRestartRequested = errors.New("restart requested")
 var errChannelReloaded = errors.New("channel reloaded")
+
+// errResultBatchUnsupported ends the session when the server refuses a
+// result_batch frame as unsupported: the join negotiated the capability
+// but the server cannot honor it, so the reconnect renegotiates (issue
+// 185).
+var errResultBatchUnsupported = errors.New("server does not support result_batch")
 var errSessionCancelled = errors.New("session cancelled")
 
 // errSelfUpdateAborted ends a session whose self-update drain ran but whose
@@ -166,6 +172,12 @@ const maxPendingResults = 512
 // "overloaded". Its ingest queue is full, so an immediate re-send lands on
 // the same full queue and the second rejection drops the result.
 var overloadRetryDelay = 5 * time.Second
+
+// rateLimitRetryDelay is how long result sending pauses after a
+// rate_limited reply: the server bills every frame, the refused one
+// included, against a one-minute sliding window, so anything sent sooner
+// deepens the overage and is refused again (issue 185).
+var rateLimitRetryDelay = 15 * time.Second
 
 // runAgentWithScheduling connects to the server and runs the event loop with
 // reconnect. traps may be nil when the trap listener is disabled.
@@ -327,6 +339,14 @@ type session struct {
 	// spool: the loop flushes lanes immediately instead of holding small
 	// results for the 250 ms batch window (issue 219).
 	draining atomic.Bool
+
+	// resultsPausedUntil holds back new result frames after a rate_limited
+	// reply so the server's sliding window can free up; results keep
+	// accumulating in the byte-bounded spool meanwhile (issue 185). Written
+	// and read only on the session loop goroutine, as are pauseTimer (the
+	// wake-up for the legacy lane, which has no flush ticker).
+	resultsPausedUntil time.Time
+	pauseTimer         *time.Timer
 
 	// joinRef is the ref used for the successful phx_join; Phoenix V2 push
 	// frames repeat it as join_ref.
@@ -1264,13 +1284,49 @@ func (s *session) handleResultReply(msg channelMsg) {
 	}
 	if reason == "rate_limited" {
 		// A frame-rate refusal says nothing about the content, so it must
-		// not consume the single content retry: the frame goes back behind
-		// the same delay as an overload, with its attempt count intact
-		// (issue 198).
-		slog.Warn("server rate limited result frame, retrying after a delay",
-			"event", p.result.event, "delay", overloadRetryDelay,
-			"count", len(results))
-		s.requeueRejected(results, overloadRetryDelay)
+		// not consume the single content retry: the frame goes back with
+		// its attempt count intact (issue 198). The server bills refused
+		// frames against the window too, so the session pauses result
+		// sending instead of retrying into a spent budget; the pause
+		// gates the next frame, not this requeue (issue 185).
+		// One warn per pause: a refusal that arrives while the pause is
+		// still running extends it silently, the first one after expiry
+		// starts a new pause and logs.
+		if !time.Now().Before(s.resultsPausedUntil) {
+			slog.Warn("server rate limited result frame, pausing result sends",
+				"event", p.result.event, "delay", rateLimitRetryDelay,
+				"held", s.results.depth.Load())
+		}
+		s.resultsPausedUntil = time.Now().Add(rateLimitRetryDelay)
+		if s.pauseTimer != nil {
+			s.pauseTimer.Reset(rateLimitRetryDelay)
+		}
+		s.requeueRejected(results, 0)
+		return
+	}
+	if reason == "batch_too_large" || reason == "unsupported_batch_event" {
+		// The refusal is deterministic for the same bytes, but it names
+		// the frame, not every result in it: split a multi-result frame
+		// into singles so only the offending result is refused again. The
+		// retry is not consumed; a singleton is already the offender and
+		// drops at once like any undeliverable frame (issue 185).
+		if len(results) == 1 {
+			slog.Error("server rejected result as undeliverable, dropping",
+				"event", p.result.event, "reason", reason)
+			s.results.dropSent(results[0].sequence)
+			return
+		}
+		slog.Warn("server refused result batch, splitting into single frames",
+			"event", p.result.event, "reason", reason, "count", len(results))
+		for i := range results {
+			results[i].solo = true
+		}
+		s.requeueRejected(results, 0)
+		return
+	}
+	if reason == "result_batch_unsupported" {
+		slog.Error("server cannot take result_batch frames, reconnecting to renegotiate")
+		s.fail(s.abortCh, errResultBatchUnsupported)
 		return
 	}
 	if p.result.attempts == 0 {
@@ -1485,6 +1541,13 @@ func (s *session) loop(ctx context.Context) error {
 		batchFlush = batchTicker.C
 	}
 
+	// A rate-limit pause arms this timer so the legacy lane, which has no
+	// flush ticker, still wakes when sending may resume; batch mode wakes
+	// every 250 ms on its own (issue 185).
+	s.pauseTimer = time.NewTimer(rateLimitRetryDelay)
+	s.pauseTimer.Stop()
+	defer s.pauseTimer.Stop()
+
 	// inFlight is the one result frame the writer owns but has not yet
 	// acknowledged. Keeping the cap at one preserves wire order — retries
 	// always go out before newer spooled results — while the loop stays
@@ -1516,16 +1579,22 @@ func (s *session) loop(ctx context.Context) error {
 	for {
 		if inFlight == nil {
 			s.stageResults(&lanes)
-			frame, event := s.nextResultFrame(&lanes, flushDue || s.draining.Load())
-			flushDue = false
-			if len(frame) > 0 {
-				w, err := s.queueResultFrame(frame, event, true)
-				if err != nil {
-					s.retryResults(frame)
-					s.results.requeueLanes(&lanes)
-					return err
+			// A rate_limited reply pauses result frames so the server's
+			// sliding window can free up; results keep accumulating in the
+			// byte-bounded spool and lanes meanwhile, and heartbeats and
+			// notices are not paused (issue 185).
+			if !time.Now().Before(s.resultsPausedUntil) {
+				frame, event := s.nextResultFrame(&lanes, flushDue || s.draining.Load())
+				flushDue = false
+				if len(frame) > 0 {
+					w, err := s.queueResultFrame(frame, event, true)
+					if err != nil {
+						s.retryResults(frame)
+						s.results.requeueLanes(&lanes)
+						return err
+					}
+					inFlight = w
 				}
-				inFlight = w
 			}
 		}
 
@@ -1706,11 +1775,15 @@ func (s *session) loop(ctx context.Context) error {
 				putFrameBuffer(buf)
 			}
 
+		case <-s.pauseTimer.C:
+			// The rate-limit pause expired; the loop pass re-evaluates the
+			// gate, so no action is needed here (issue 185).
+
 		case <-batchFlush:
 			// The 250 ms window closed: the next loop pass flushes whatever
 			// the lanes hold.
 			flushDue = true
-			if inFlight == nil {
+			if inFlight == nil && !time.Now().Before(s.resultsPausedUntil) {
 				s.stageResults(&lanes)
 				frame, event := s.nextResultFrame(&lanes, true)
 				if len(frame) > 0 {
