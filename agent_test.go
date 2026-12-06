@@ -425,6 +425,60 @@ func TestHandleMessage(t *testing.T) {
 		}
 	})
 
+	t.Run("close_reason supersedes reconnects as refused", func(t *testing.T) {
+		out := testQueue()
+		shouldEnd, reason := handleMessage(context.Background(), channelMsg{
+			Topic: "agent:test", Event: "close_reason",
+			Payload: json.RawMessage(`{"reason":"superseded"}`),
+		}, "agent:test", testPools(t), out)
+		if !shouldEnd {
+			t.Fatal("close_reason superseded did not end the session")
+		}
+		if !isRefused(reason) {
+			t.Errorf("superseded reason %v is not a refusal, want the slow redial window", reason)
+		}
+	})
+
+	t.Run("close_reason token closed is refused", func(t *testing.T) {
+		for _, reason := range []string{"token_disabled", "token_expired"} {
+			out := testQueue()
+			shouldEnd, got := handleMessage(context.Background(), channelMsg{
+				Topic: "agent:test", Event: "close_reason",
+				Payload: json.RawMessage(`{"reason":"` + reason + `"}`),
+			}, "agent:test", testPools(t), out)
+			if !shouldEnd {
+				t.Fatalf("close_reason %s did not end the session", reason)
+			}
+			if !isRefused(got) {
+				t.Errorf("close_reason %s reason %v is not a refusal, want no hot redial loop", reason, got)
+			}
+		}
+	})
+
+	t.Run("close_reason heartbeat timeout reloads", func(t *testing.T) {
+		out := testQueue()
+		shouldEnd, reason := handleMessage(context.Background(), channelMsg{
+			Topic: "agent:test", Event: "close_reason",
+			Payload: json.RawMessage(`{"reason":"heartbeat_timeout"}`),
+		}, "agent:test", testPools(t), out)
+		if !shouldEnd || reason != errChannelReloaded {
+			t.Errorf("heartbeat_timeout = (%t, %v), want (true, errChannelReloaded)", shouldEnd, reason)
+		}
+	})
+
+	t.Run("close_reason unknown and malformed ignored", func(t *testing.T) {
+		out := testQueue()
+		for _, payload := range []string{`{"reason":"bogus"}`, `not json`} {
+			shouldEnd, reason := handleMessage(context.Background(), channelMsg{
+				Topic: "agent:test", Event: "close_reason",
+				Payload: json.RawMessage(payload),
+			}, "agent:test", testPools(t), out)
+			if shouldEnd || reason != nil {
+				t.Errorf("payload %s = (%t, %v), want (false, nil)", payload, shouldEnd, reason)
+			}
+		}
+	})
+
 	t.Run("update runs asynchronously without session cancellation", func(t *testing.T) {
 		origUpdate := doSelfUpdate
 		t.Cleanup(func() {

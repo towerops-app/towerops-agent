@@ -1749,6 +1749,33 @@ func handleMessage(
 			"topic", msg.Topic)
 		return true, errChannelReloaded
 
+	case "close_reason":
+		// The server says why it is about to close the channel. A live
+		// session that reads "superseded" always means a different process
+		// took the token: when this process reconnects on its own, the old
+		// session is already torn down and never sees the event.
+		var payload struct {
+			Reason string `json:"reason"`
+		}
+		if err := json.Unmarshal(msg.Payload, &payload); err != nil {
+			slog.Debug("close_reason payload undecodable, ignoring", "error", err)
+			return false, nil
+		}
+		switch payload.Reason {
+		case "superseded":
+			slog.Error("another agent process connected with this token; each agent needs its own token")
+			return true, refusedError{errors.New("superseded by another connection using the same token")}
+		case "token_disabled", "token_expired":
+			slog.Error("agent token closed by server", "reason", payload.Reason)
+			return true, refusedError{fmt.Errorf("token closed by server: %s", payload.Reason)}
+		case "token_authorization_changed", "heartbeat_timeout":
+			slog.Warn("phoenix channel closed by server, reconnecting", "reason", payload.Reason)
+			return true, errChannelReloaded
+		default:
+			slog.Debug("close_reason unknown, ignoring", "reason", payload.Reason)
+			return false, nil
+		}
+
 	case "jobs":
 		if pools.stopAccepting.Load() {
 			refuseInventory(ctx, pools, out, msg.Event)
