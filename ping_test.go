@@ -12,7 +12,6 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,78 +27,6 @@ import (
 	"pgregory.net/rapid"
 )
 
-func TestPingDeviceLocalhost(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping ping test on windows")
-	}
-	if testing.Short() {
-		t.Skip("skipping real ICMP ping in short mode")
-	}
-	ms, err := pingDevice(context.Background(), "127.0.0.1", 2000)
-	if err != nil {
-		t.Skipf("ping not available: %v", err)
-	}
-	if ms <= 0 {
-		t.Errorf("expected positive response time, got %v", ms)
-	}
-}
-
-func TestPingDeviceInvalidIP(t *testing.T) {
-	_, err := pingDevice(context.Background(), "not-an-ip", 5000)
-	if err == nil {
-		t.Error("expected error for invalid IP")
-	}
-}
-
-func TestPingDeviceIPv6(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping ping test on windows")
-	}
-	if testing.Short() {
-		t.Skip("skipping real ICMP ping in short mode")
-	}
-	ms, err := pingDevice(context.Background(), "::1", 2000)
-	if err != nil {
-		t.Skipf("IPv6 not available: %v", err)
-	}
-	if ms <= 0 {
-		t.Errorf("expected positive response time, got %v", ms)
-	}
-}
-
-func TestIcmpPingLocalhost(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping real ICMP ping in short mode")
-	}
-	ms, err := icmpPing(context.Background(), "127.0.0.1", 2000)
-	if err != nil {
-		t.Skipf("ICMP not available: %v", err)
-	}
-	if ms <= 0 {
-		t.Errorf("expected positive response time, got %v", ms)
-	}
-}
-
-func TestIcmpPingIPv6(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping real ICMP ping in short mode")
-	}
-	ms, err := icmpPing(context.Background(), "::1", 2000)
-	if err != nil {
-		t.Skipf("IPv6 ICMP not available: %v", err)
-	}
-	if ms <= 0 {
-		t.Errorf("expected positive response time, got %v", ms)
-	}
-}
-
-func TestIcmpPingInvalidIP(t *testing.T) {
-	_, err := icmpPing(context.Background(), "not-an-ip", 5000)
-	if err == nil {
-		t.Error("expected error for invalid IP")
-	}
-}
-
 func TestErrICMPUnavailableError(t *testing.T) {
 	cause := errors.New("permission denied")
 	err := &errICMPUnavailable{err: cause}
@@ -114,6 +41,33 @@ func TestErrICMPUnavailableError(t *testing.T) {
 	}
 	if !errors.Is(wrapped, cause) {
 		t.Errorf("errors.Is(%v, %v) = false, want true", wrapped, cause)
+	}
+}
+
+// runTestICMPPing sends one echo through the production shared-socket
+// start path and waits for its waiter. Legacy synchronous assertions use it
+// to exercise registration, sequence allocation, reply matching and error
+// routing without the removed production wrapper.
+func runTestICMPPing(ctx context.Context, ip net.IP, network string, isIPv4 bool, timeoutMs int) (float64, error) {
+	waiter, start, err := startICMPPing(ctx, ip, network, isIPv4, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer waiter.sock.unregister(waiter.key, waiter.w)
+
+	timer := time.NewTimer(time.Duration(timeoutMs) * time.Millisecond)
+	defer timer.Stop()
+
+	select {
+	case reply := <-waiter.w.ch:
+		if reply.err != nil {
+			return 0, reply.err
+		}
+		return float64(time.Since(start).Microseconds()) / 1000.0, nil
+	case <-timer.C:
+		return 0, fmt.Errorf("icmp reply timeout after %d ms", timeoutMs)
+	case <-ctx.Done():
+		return 0, fmt.Errorf("icmp ping: %w", ctx.Err())
 	}
 }
 
@@ -174,6 +128,31 @@ func TestParsePingTime(t *testing.T) {
 			output: "64 bytes from 10.0.0.1: seq=0 ttl=64 time<1",
 			want:   0,
 		},
+		{
+			name:   "line-start time field",
+			output: "time=2.5 ms",
+			want:   2.5,
+		},
+		{
+			name:   "sub-millisecond zero bound",
+			output: "time<0 ms",
+			want:   0,
+		},
+		{
+			name:   "sub-millisecond fractional bound",
+			output: "time<0.5 ms",
+			want:   0,
+		},
+		{
+			name:   "sub-millisecond high fractional bound",
+			output: "time<9.9 ms",
+			want:   0,
+		},
+		{
+			name:   "sub-millisecond bound with trailing delimiter",
+			output: "time<1x",
+			want:   0,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -192,29 +171,6 @@ func TestParsePingTime(t *testing.T) {
 				t.Errorf("got %v, want %v", got, tt.want)
 			}
 		})
-	}
-}
-
-func TestExecPingLocalhost(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping on windows")
-	}
-	if testing.Short() {
-		t.Skip("skipping real exec ping in short mode")
-	}
-	ms, err := execPing(context.Background(), "127.0.0.1", 2000)
-	if err != nil {
-		t.Skipf("ping command not available: %v", err)
-	}
-	if ms <= 0 {
-		t.Errorf("expected positive response time, got %v", ms)
-	}
-}
-
-func TestExecPingInvalidIP(t *testing.T) {
-	_, err := execPing(context.Background(), "not-an-ip", 5000)
-	if err == nil {
-		t.Error("expected error for invalid IP")
 	}
 }
 
@@ -246,53 +202,6 @@ func TestExecPingTimeoutArgument(t *testing.T) {
 	}
 }
 
-func TestExecPingWaitArgumentByPlatform(t *testing.T) {
-	origGOOS := pingGOOS
-	origLookPath := pingLookPath
-	origCommand := pingCommandOutput
-	t.Cleanup(func() {
-		pingGOOS = origGOOS
-		pingLookPath = origLookPath
-		pingCommandOutput = origCommand
-	})
-	pingLookPath = func(file string) (string, error) { return "/sbin/" + file, nil }
-
-	tests := []struct {
-		name     string
-		goos     string
-		ip       string
-		wantCmd  string
-		wantArgs []string
-	}{
-		{name: "darwin ipv4 keeps -W in milliseconds", goos: "darwin", ip: "127.0.0.1", wantCmd: "ping", wantArgs: []string{"-c", "1", "-W", "1500", "127.0.0.1"}},
-		{name: "darwin ipv6 omits -W so ping6 sees the host", goos: "darwin", ip: "2001:db8::1", wantCmd: "ping6", wantArgs: []string{"-c", "1", "2001:db8::1"}},
-		{name: "linux ipv4 unchanged", goos: "linux", ip: "127.0.0.1", wantCmd: "ping", wantArgs: []string{"-c", "1", "-W", "2", "127.0.0.1"}},
-		{name: "linux ipv6 unchanged", goos: "linux", ip: "2001:db8::1", wantCmd: "ping6", wantArgs: []string{"-c", "1", "-W", "2", "2001:db8::1"}},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			pingGOOS = tt.goos
-			var gotCmd string
-			var gotArgs []string
-			pingCommandOutput = func(_ context.Context, name string, args ...string) ([]byte, error) {
-				gotCmd = name
-				gotArgs = args
-				return []byte("64 bytes from target: time=1.5 ms"), nil
-			}
-			if _, err := execPing(context.Background(), tt.ip, 1500); err != nil {
-				t.Fatalf("execPing(%s): %v", tt.ip, err)
-			}
-			if gotCmd != tt.wantCmd {
-				t.Errorf("command = %q, want %q", gotCmd, tt.wantCmd)
-			}
-			if !slices.Equal(gotArgs, tt.wantArgs) {
-				t.Errorf("args = %q, want %q", gotArgs, tt.wantArgs)
-			}
-		})
-	}
-}
-
 func TestIPv6PingCommandFallsBackToPing(t *testing.T) {
 	origLookPath := pingLookPath
 	t.Cleanup(func() { pingLookPath = origLookPath })
@@ -308,101 +217,6 @@ func TestIPv6PingCommandFallsBackToPing(t *testing.T) {
 	}
 }
 
-func TestExecPingIPv6Localhost(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping on windows")
-	}
-	if testing.Short() {
-		t.Skip("skipping real exec ping in short mode")
-	}
-	ms, err := execPing(context.Background(), "::1", 2000)
-	if err != nil {
-		t.Skipf("ping6 not available: %v", err)
-	}
-	if ms <= 0 {
-		t.Errorf("expected positive response time, got %v", ms)
-	}
-}
-
-func TestExecPingCommandResult(t *testing.T) {
-	origCommand := pingCommandOutput
-	t.Cleanup(func() { pingCommandOutput = origCommand })
-
-	t.Run("failure", func(t *testing.T) {
-		pingCommandOutput = func(context.Context, string, ...string) ([]byte, error) {
-			return []byte("100% packet loss"), errors.New("exit status 1")
-		}
-		_, err := execPing(context.Background(), "192.0.2.1", 1000)
-		if err == nil || !strings.Contains(err.Error(), "ping failed: 100% packet loss") {
-			t.Fatalf("execPing error = %v, want packet-loss failure", err)
-		}
-	})
-
-	t.Run("success", func(t *testing.T) {
-		pingCommandOutput = func(context.Context, string, ...string) ([]byte, error) {
-			return []byte("64 bytes from 192.0.2.1: time=12.345 ms"), nil
-		}
-		got, err := execPing(context.Background(), "192.0.2.1", 1000)
-		if err != nil {
-			t.Fatalf("execPing returned error: %v", err)
-		}
-		if got != 12.345 {
-			t.Fatalf("execPing response time = %v, want 12.345", got)
-		}
-	})
-
-	t.Run("ipv6 uses the ipv6 ping command", func(t *testing.T) {
-		origLookPath := pingLookPath
-		t.Cleanup(func() { pingLookPath = origLookPath })
-		pingLookPath = func(file string) (string, error) { return "/sbin/" + file, nil }
-
-		var gotCmd string
-		pingCommandOutput = func(_ context.Context, name string, _ ...string) ([]byte, error) {
-			gotCmd = name
-			return []byte("64 bytes from 2001:db8::1: time=1.5 ms"), nil
-		}
-		if _, err := execPing(context.Background(), "2001:db8::1", 1000); err != nil {
-			t.Fatalf("execPing returned error: %v", err)
-		}
-		if gotCmd != "ping6" {
-			t.Errorf("command = %q, want ping6 for an IPv6 target", gotCmd)
-		}
-	})
-}
-
-func TestExecPingPreservesFailureCauses(t *testing.T) {
-	original := pingCommandOutput
-	t.Cleanup(func() { pingCommandOutput = original })
-	commandErr := errors.New("ping executable failed")
-	for _, cause := range []error{nil, context.Canceled, context.DeadlineExceeded} {
-		t.Run(fmt.Sprint(cause), func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			if cause == context.DeadlineExceeded {
-				var deadlineCancel context.CancelFunc
-				ctx, deadlineCancel = context.WithDeadline(ctx, time.Now().Add(-time.Second))
-				defer deadlineCancel()
-			}
-			pingCommandOutput = func(context.Context, string, ...string) ([]byte, error) {
-				if cause == context.Canceled {
-					cancel()
-				}
-				return []byte("100% packet loss\n"), commandErr
-			}
-			_, err := execPing(ctx, "192.0.2.1", 1000)
-			if !errors.Is(err, commandErr) {
-				t.Errorf("error = %v, want command failure cause", err)
-			}
-			if cause != nil && !errors.Is(err, cause) {
-				t.Errorf("error = %v, want context failure %v", err, cause)
-			}
-			if err == nil || !strings.Contains(err.Error(), "ping failed: 100% packet loss") {
-				t.Errorf("error = %v, want packet-loss diagnostic", err)
-			}
-		})
-	}
-}
-
 func TestDoICMPPingCanceledBeforeSend(t *testing.T) {
 	for _, network := range []string{"ip4:icmp", "udp4", "ip6:ipv6-icmp", "udp6"} {
 		t.Run(network, func(t *testing.T) {
@@ -415,7 +229,7 @@ func TestDoICMPPingCanceledBeforeSend(t *testing.T) {
 			if !isIPv4 {
 				ip = net.ParseIP("::1")
 			}
-			_, err := doICMPPing(ctx, ip, network, isIPv4, 1000)
+			_, err := runTestICMPPing(ctx, ip, network, isIPv4, 1000)
 			if !errors.Is(err, context.Canceled) {
 				t.Errorf("error = %v, want cancellation", err)
 			}
@@ -432,67 +246,10 @@ func TestDoICMPPingCanceledBeforeSend(t *testing.T) {
 	}
 }
 
-func TestPingDeviceFallbackToExec(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping on windows")
-	}
-	if testing.Short() {
-		t.Skip("skipping real ping in short mode")
-	}
-	// Mock icmpListenPacket to always fail → forces fallback to execPing.
-	// closeSharedSockets drops any cached real socket so the stub sees the
-	// listen calls.
-	origListen := icmpListenPacket
-	defer func() { icmpListenPacket = origListen }()
-	closeSharedSockets()
-	defer closeSharedSockets()
-
-	icmpListenPacket = func(network, address string) (icmpConn, error) {
-		return nil, fmt.Errorf("permission denied")
-	}
-
-	ms, err := pingDevice(context.Background(), "127.0.0.1", 2000)
-	if err != nil {
-		t.Skipf("exec ping fallback not available: %v", err)
-	}
-	if ms <= 0 {
-		t.Errorf("expected positive response time via exec fallback, got %v", ms)
-	}
-}
-
-func TestPingDeviceNonICMPError(t *testing.T) {
-	// When icmpPing returns a non-errICMPUnavailable error, pingDevice should NOT
-	// fall back to exec - it should return the error directly.
-	origListen := icmpListenPacket
-	defer func() { icmpListenPacket = origListen }()
-	closeSharedSockets()
-	defer closeSharedSockets()
-
-	// First call (raw ICMP) returns errICMPUnavailable → triggers UDP fallback
-	// Second call (UDP ICMP) returns a real write error → not errICMPUnavailable
-	calls := 0
-	icmpListenPacket = func(network, address string) (icmpConn, error) {
-		calls++
-		if calls == 1 {
-			// Raw ICMP fails with errICMPUnavailable
-			return nil, fmt.Errorf("permission denied")
-		}
-		// UDP ICMP also fails with errICMPUnavailable
-		return nil, fmt.Errorf("also denied")
-	}
-
-	_, err := pingDevice(context.Background(), "127.0.0.1", 1000)
-	// Both ICMP attempts fail with errICMPUnavailable, so it falls back to exec
-	// which should succeed for localhost
-	if err != nil {
-		t.Skipf("ping fallback not available: %v", err)
-	}
-}
-
 func TestDoICMPPingIPv6Network(t *testing.T) {
 	// Test with the IPv6 raw network to cover the ipv6-icmp branches
 	ip := net.ParseIP("::1")
-	_, err := doICMPPing(context.Background(), ip, "ip6:ipv6-icmp", false, 1000)
+	_, err := runTestICMPPing(context.Background(), ip, "ip6:ipv6-icmp", false, 1000)
 	if err != nil {
 		t.Skipf("IPv6 ICMP not available: %v", err)
 	}
@@ -501,7 +258,7 @@ func TestDoICMPPingIPv6Network(t *testing.T) {
 func TestDoICMPPingUDPNetwork(t *testing.T) {
 	// Test with UDP network to cover the udp address branch
 	ip := net.ParseIP("127.0.0.1")
-	_, err := doICMPPing(context.Background(), ip, "udp4", true, 1000)
+	_, err := runTestICMPPing(context.Background(), ip, "udp4", true, 1000)
 	if err != nil {
 		t.Skipf("UDP ICMP not available: %v", err)
 	}
@@ -510,7 +267,7 @@ func TestDoICMPPingUDPNetwork(t *testing.T) {
 func TestDoICMPPingTimeout(t *testing.T) {
 	// Ping unreachable IP with short timeout → covers icmp read timeout error
 	ip := net.ParseIP("192.0.2.1") // TEST-NET-1 - unreachable
-	_, err := doICMPPing(context.Background(), ip, "udp4", true, 100)
+	_, err := runTestICMPPing(context.Background(), ip, "udp4", true, 100)
 	if err == nil {
 		t.Error("expected timeout error for unreachable host")
 	}
@@ -522,58 +279,10 @@ func TestDoICMPPingTimeout(t *testing.T) {
 func TestDoICMPPingIPv6Timeout(t *testing.T) {
 	// IPv6 unreachable - covers the ipv6 branch in doICMPPing
 	ip := net.ParseIP("100::1") // Unreachable IPv6
-	_, err := doICMPPing(context.Background(), ip, "udp6", false, 100)
+	_, err := runTestICMPPing(context.Background(), ip, "udp6", false, 100)
 	if err != nil {
 		// May fail with various errors depending on system IPv6 support
 		t.Logf("IPv6 ICMP error (expected): %v", err)
-	}
-}
-
-func TestIcmpPingNonICMPUnavailableError(t *testing.T) {
-	readFailure := errors.New("scripted read failure")
-	conn := tpTNewFakeICMPConn()
-	conn.readErr = readFailure
-	networks := tpTUseFakeICMPConn(t, conn)
-
-	_, err := icmpPing(context.Background(), "127.0.0.1", 1000)
-	if !errors.Is(err, readFailure) {
-		t.Fatalf("icmpPing error = %v, want wrapped %v", err, readFailure)
-	}
-	if len(*networks) != 1 || (*networks)[0] != "ip4:icmp" {
-		t.Errorf("listened on %v, want raw ICMP only", *networks)
-	}
-}
-
-func TestIcmpPingUDPFallback(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping real ICMP in short mode")
-	}
-	// Mock raw ICMP to fail, forcing UDP fallback path in icmpPing
-	origListen := icmpListenPacket
-	defer func() { icmpListenPacket = origListen }()
-	closeSharedSockets()
-	defer closeSharedSockets()
-
-	calls := 0
-	icmpListenPacket = func(network, address string) (icmpConn, error) {
-		calls++
-		if calls == 1 {
-			// Raw ICMP fails
-			return nil, fmt.Errorf("permission denied")
-		}
-		// UDP ICMP uses the real implementation
-		return icmp.ListenPacket(network, address)
-	}
-
-	ms, err := icmpPing(context.Background(), "127.0.0.1", 2000)
-	if err != nil {
-		t.Skipf("UDP ICMP not available: %v", err)
-	}
-	if ms <= 0 {
-		t.Errorf("expected positive response time, got %v", ms)
-	}
-	if calls < 2 {
-		t.Errorf("expected at least 2 ListenPacket calls (raw + udp), got %d", calls)
 	}
 }
 
@@ -917,7 +626,7 @@ func TestTpTDoICMPPingUDPMatchesSocketPort(t *testing.T) {
 	conn.localAddr = &net.UDPAddr{Port: socketPort}
 	tpTUseFakeICMPConn(t, conn)
 
-	_, err := doICMPPing(context.Background(), net.ParseIP("127.0.0.1"), "udp4", true, 1000)
+	_, err := runTestICMPPing(context.Background(), net.ParseIP("127.0.0.1"), "udp4", true, 1000)
 	if err != nil {
 		t.Fatalf("doICMPPing: %v", err)
 	}
@@ -931,7 +640,7 @@ func TestTpTDoICMPPingUDPMatchesSequenceWhenLocalAddressIsNotUDP(t *testing.T) {
 	conn.localAddr = &net.IPAddr{IP: net.IPv4(127, 0, 0, 1)}
 	tpTUseFakeICMPConn(t, conn)
 
-	_, err := doICMPPing(context.Background(), net.ParseIP("127.0.0.1"), "udp4", true, 1000)
+	_, err := runTestICMPPing(context.Background(), net.ParseIP("127.0.0.1"), "udp4", true, 1000)
 	if err != nil {
 		t.Fatalf("doICMPPing: %v", err)
 	}
@@ -950,7 +659,7 @@ func TestTpTDoICMPPingUDPMatchesSequenceWhenPortIsZero(t *testing.T) {
 		conn.localAddr = &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0}
 		tpTUseFakeICMPConn(t, conn)
 
-		_, err := doICMPPing(context.Background(), net.ParseIP("127.0.0.1"), "udp4", true, 1000)
+		_, err := runTestICMPPing(context.Background(), net.ParseIP("127.0.0.1"), "udp4", true, 1000)
 		if err != nil {
 			t.Fatalf("doICMPPing: %v", err)
 		}
@@ -965,7 +674,7 @@ func TestTpTDoICMPPingUDPMatchesSequenceWhenPortIsZero(t *testing.T) {
 		conn.peers = []net.Addr{&net.IPAddr{IP: net.ParseIP("::1")}}
 		tpTUseFakeICMPConn(t, conn)
 
-		_, err := doICMPPing(context.Background(), net.ParseIP("::1"), "udp6", false, 1000)
+		_, err := runTestICMPPing(context.Background(), net.ParseIP("::1"), "udp6", false, 1000)
 		if err != nil {
 			t.Fatalf("doICMPPing: %v", err)
 		}
@@ -993,7 +702,7 @@ func TestTpTDoICMPPingSkipsUnusableReplies(t *testing.T) {
 	)
 	tpTUseFakeICMPConn(t, conn)
 
-	ms, err := doICMPPing(context.Background(), net.ParseIP("127.0.0.1"), "ip4:icmp", true, 1000)
+	ms, err := runTestICMPPing(context.Background(), net.ParseIP("127.0.0.1"), "ip4:icmp", true, 1000)
 	if err != nil {
 		t.Fatalf("doICMPPing: %v", err)
 	}
@@ -1046,7 +755,7 @@ func TestTpTDoICMPPingRejectsReplyFromWrongPeer(t *testing.T) {
 			conn.readErr = readFailure
 			tpTUseFakeICMPConn(t, conn)
 
-			ms, err := doICMPPing(context.Background(), target, "ip4:icmp", true, 1000)
+			ms, err := runTestICMPPing(context.Background(), target, "ip4:icmp", true, 1000)
 			if tt.wantErr {
 				if err == nil {
 					t.Fatal("doICMPPing accepted a reply from the wrong host")
@@ -1098,7 +807,7 @@ func TestTpTDoICMPPingUsesDistinctSequences(t *testing.T) {
 	results := make(chan error, 2)
 	for range 2 {
 		go func() {
-			_, err := doICMPPing(context.Background(), target, "ip4:icmp", true, 3000)
+			_, err := runTestICMPPing(context.Background(), target, "ip4:icmp", true, 3000)
 			results <- err
 		}()
 	}
@@ -1139,7 +848,7 @@ func TestTpTDoICMPPingIPv6ScriptedReply(t *testing.T) {
 	conn.peers = []net.Addr{&net.IPAddr{IP: net.ParseIP("::1")}}
 	networks := tpTUseFakeICMPConn(t, conn)
 
-	ms, err := doICMPPing(context.Background(), net.ParseIP("::1"), "ip6:ipv6-icmp", false, 1000)
+	ms, err := runTestICMPPing(context.Background(), net.ParseIP("::1"), "ip6:ipv6-icmp", false, 1000)
 	if err != nil {
 		t.Fatalf("doICMPPing: %v", err)
 	}
@@ -1151,43 +860,6 @@ func TestTpTDoICMPPingIPv6ScriptedReply(t *testing.T) {
 	}
 }
 
-func TestTpTIcmpPingReturnsRawResult(t *testing.T) {
-	conn := tpTNewFakeICMPConn(tpTEchoReplyFor(t, true, 0, 0))
-	networks := tpTUseFakeICMPConn(t, conn)
-
-	ms, err := icmpPing(context.Background(), "127.0.0.1", 1000)
-	if err != nil {
-		t.Fatalf("icmpPing: %v", err)
-	}
-	if ms < 0 {
-		t.Errorf("round-trip = %v ms, want >= 0", ms)
-	}
-	// The raw attempt succeeded, so there must be no UDP fallback attempt.
-	if len(*networks) != 1 || (*networks)[0] != "ip4:icmp" {
-		t.Errorf("listened on %v, want exactly [ip4:icmp]", *networks)
-	}
-}
-
-func TestTpTPingDeviceReturnsICMPResultWithoutExecFallback(t *testing.T) {
-	// pingDevice must hand back the ICMP round-trip time as soon as the ICMP
-	// socket works, and must not shell out to the system ping. Driven through
-	// the scripted connection so this path does not depend on whether the
-	// machine running the tests permits ICMP sockets at all.
-	conn := tpTNewFakeICMPConn(tpTEchoReplyFor(t, true, 0, 0))
-	networks := tpTUseFakeICMPConn(t, conn)
-
-	ms, err := pingDevice(context.Background(), "127.0.0.1", 1000)
-	if err != nil {
-		t.Fatalf("pingDevice: %v", err)
-	}
-	if ms < 0 {
-		t.Errorf("round-trip = %v ms, want >= 0", ms)
-	}
-	if len(*networks) != 1 || (*networks)[0] != "ip4:icmp" {
-		t.Errorf("listened on %v, want exactly [ip4:icmp]", *networks)
-	}
-}
-
 func TestTpTDoICMPPingMarshalError(t *testing.T) {
 	conn := tpTNewFakeICMPConn()
 	tpTUseFakeICMPConn(t, conn)
@@ -1196,7 +868,7 @@ func TestTpTDoICMPPingMarshalError(t *testing.T) {
 	defer func() { icmpMarshal = origMarshal }()
 	icmpMarshal = func(*icmp.Message) ([]byte, error) { return nil, fmt.Errorf("bad body") }
 
-	_, err := doICMPPing(context.Background(), net.ParseIP("127.0.0.1"), "ip4:icmp", true, 1000)
+	_, err := runTestICMPPing(context.Background(), net.ParseIP("127.0.0.1"), "ip4:icmp", true, 1000)
 	if err == nil {
 		t.Fatal("expected an error when the echo request cannot be marshalled")
 	}
@@ -1213,7 +885,7 @@ func TestTpTDoICMPPingWriteError(t *testing.T) {
 	conn.writeErr = fmt.Errorf("network unreachable")
 	tpTUseFakeICMPConn(t, conn)
 
-	_, err := doICMPPing(context.Background(), net.ParseIP("127.0.0.1"), "udp4", true, 1000)
+	_, err := runTestICMPPing(context.Background(), net.ParseIP("127.0.0.1"), "udp4", true, 1000)
 	if err == nil {
 		t.Fatal("expected an error when the echo request cannot be sent")
 	}
@@ -1231,7 +903,7 @@ func TestTpTDoICMPPingReturnsOnContextCancel(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := doICMPPing(ctx, net.ParseIP("127.0.0.1"), "udp4", true, 30000)
+		_, err := runTestICMPPing(ctx, net.ParseIP("127.0.0.1"), "udp4", true, 30000)
 		done <- err
 	}()
 
@@ -1264,37 +936,12 @@ func TestTpTDoICMPPingTimesOutWithoutReply(t *testing.T) {
 	conn := tpTNewFakeICMPConn()
 	tpTUseFakeICMPConn(t, conn)
 
-	_, err := doICMPPing(context.Background(), net.ParseIP("192.0.2.1"), "udp4", true, 20)
+	_, err := runTestICMPPing(context.Background(), net.ParseIP("192.0.2.1"), "udp4", true, 20)
 	if err == nil {
 		t.Fatal("expected a timeout error when no reply arrives")
 	}
 	if !strings.Contains(err.Error(), "icmp reply timeout after 20 ms") {
 		t.Errorf("error = %q, want it to mention %q", err.Error(), "icmp reply timeout after 20 ms")
-	}
-}
-
-func TestTpTIcmpPingListenFailureFallsBack(t *testing.T) {
-	orig := icmpListenPacket
-	defer func() { icmpListenPacket = orig }()
-	closeSharedSockets()
-	defer closeSharedSockets()
-
-	var networks []string
-	icmpListenPacket = func(network, _ string) (icmpConn, error) {
-		networks = append(networks, network)
-		return nil, fmt.Errorf("operation not permitted")
-	}
-
-	_, err := icmpPing(context.Background(), "::1", 1000)
-	if err == nil {
-		t.Fatal("expected an error when no ICMP socket can be opened")
-	}
-	if _, ok := err.(*errICMPUnavailable); !ok {
-		t.Errorf("error type = %T, want *errICMPUnavailable", err)
-	}
-	want := []string{"ip6:ipv6-icmp", "udp6"}
-	if len(networks) != len(want) || networks[0] != want[0] || networks[1] != want[1] {
-		t.Errorf("listened on %v, want %v", networks, want)
 	}
 }
 
@@ -1383,7 +1030,7 @@ func TestTpTDoICMPPingUnreachableShortCircuits(t *testing.T) {
 	tpTUseFakeICMPConn(t, conn)
 
 	start := time.Now()
-	_, err := doICMPPing(context.Background(), target, "ip4:icmp", true, 30000)
+	_, err := runTestICMPPing(context.Background(), target, "ip4:icmp", true, 30000)
 	if err == nil {
 		t.Fatal("expected an unreachable error")
 	}
@@ -1403,7 +1050,7 @@ func TestTpTDoICMPPingTimeExceededShortCircuits(t *testing.T) {
 	conn := tpTNewFakeICMPConn(tpTICMPErrorFor(t, true, ipv4.ICMPTypeTimeExceeded, 0, target))
 	tpTUseFakeICMPConn(t, conn)
 
-	_, err := doICMPPing(context.Background(), target, "ip4:icmp", true, 30000)
+	_, err := runTestICMPPing(context.Background(), target, "ip4:icmp", true, 30000)
 	if err == nil {
 		t.Fatal("expected a time-exceeded error")
 	}
@@ -1422,7 +1069,7 @@ func TestTpTDoICMPPingIgnoresUnmatchedErrorThenAcceptsReply(t *testing.T) {
 	)
 	tpTUseFakeICMPConn(t, conn)
 
-	ms, err := doICMPPing(context.Background(), target, "ip4:icmp", true, 3000)
+	ms, err := runTestICMPPing(context.Background(), target, "ip4:icmp", true, 3000)
 	if err != nil {
 		t.Fatalf("doICMPPing: %v", err)
 	}
@@ -1440,7 +1087,7 @@ func TestTpTICMPErrorForIPv6(t *testing.T) {
 	conn.peers = []net.Addr{&net.IPAddr{IP: net.ParseIP("fe80::1")}}
 	tpTUseFakeICMPConn(t, conn)
 
-	_, err := doICMPPing(context.Background(), target, "ip6:ipv6-icmp", false, 30000)
+	_, err := runTestICMPPing(context.Background(), target, "ip6:ipv6-icmp", false, 30000)
 	if err == nil {
 		t.Fatal("expected an unreachable error")
 	}
@@ -1925,7 +1572,7 @@ func TestTpTDoICMPPingRetriesWriteOnClosedSocket(t *testing.T) {
 		return c, nil
 	}
 
-	if _, err := doICMPPing(context.Background(), net.ParseIP("127.0.0.1"), "ip4:icmp", true, 3000); err != nil {
+	if _, err := runTestICMPPing(context.Background(), net.ParseIP("127.0.0.1"), "ip4:icmp", true, 3000); err != nil {
 		t.Fatalf("doICMPPing: %v", err)
 	}
 	mu.Lock()
@@ -1956,7 +1603,7 @@ func TestDoICMPPingSequenceWrapPreservesPendingPing(t *testing.T) {
 			pending := sock.register(key, oldIP, nil)
 			defer sock.unregister(key, pending)
 			pingSeq.Store(65535) // The next request wraps to the occupied sequence 0.
-			if _, err := doICMPPing(context.Background(), net.ParseIP("127.0.0.1"), network, true, 1000); err != nil {
+			if _, err := runTestICMPPing(context.Background(), net.ParseIP("127.0.0.1"), network, true, 1000); err != nil {
 				t.Fatalf("new ping failed: %v", err)
 			}
 			sock.dispatch(&icmp.Message{
@@ -1990,7 +1637,7 @@ func TestDoICMPPingSequenceSpaceExhausted(t *testing.T) {
 	sock.mu.Unlock()
 	// No deadline: the sequence search is bounded at 65536 attempts, and
 	// under -race on a slow runner it can take longer than any short budget.
-	if _, err := doICMPPing(context.Background(), net.ParseIP("127.0.0.1"), "ip4:icmp", true, 1000); !errors.Is(err, errPingSequenceInUse) {
+	if _, err := runTestICMPPing(context.Background(), net.ParseIP("127.0.0.1"), "ip4:icmp", true, 1000); !errors.Is(err, errPingSequenceInUse) {
 		t.Fatalf("ping error = %v, want exhausted sequence space", err)
 	}
 	conn.mu.Lock()
@@ -2023,7 +1670,7 @@ func TestDoICMPPingMarshalFailureAfterSequenceCollision(t *testing.T) {
 		}
 		return originalMarshal(msg)
 	}
-	if _, err := doICMPPing(context.Background(), net.ParseIP("127.0.0.1"), "ip4:icmp", true, 1000); !errors.Is(err, want) {
+	if _, err := runTestICMPPing(context.Background(), net.ParseIP("127.0.0.1"), "ip4:icmp", true, 1000); !errors.Is(err, want) {
 		t.Fatalf("ping error = %v, want marshal failure", err)
 	}
 	sock.mu.Lock()
@@ -2038,7 +1685,7 @@ func TestTpTDoICMPPingClosedSocketRetriesOnlyOnce(t *testing.T) {
 	conn.writeErr = &net.OpError{Op: "write", Net: "ip4:icmp", Err: net.ErrClosed}
 	networks := tpTUseFakeICMPConn(t, conn)
 
-	_, err := doICMPPing(context.Background(), net.ParseIP("127.0.0.1"), "ip4:icmp", true, 1000)
+	_, err := runTestICMPPing(context.Background(), net.ParseIP("127.0.0.1"), "ip4:icmp", true, 1000)
 	if !errors.Is(err, net.ErrClosed) {
 		t.Fatalf("error = %v, want wrapped net.ErrClosed", err)
 	}
@@ -2255,5 +1902,34 @@ func TestParsePingSeriesRTTBoundaries(t *testing.T) {
 	replies, meanRTT, err = parsePingSeries("reply time=9", 3)
 	if err != nil || replies != 1 || meanRTT != 9 {
 		t.Fatalf("end of line: replies=%d rtt=%v err=%v", replies, meanRTT, err)
+	}
+}
+
+// packetConnWithoutFD hides the embedded connection's SyscallConn, like the
+// unprivileged *icmp.PacketConn.
+type packetConnWithoutFD struct{ net.PacketConn }
+
+func TestSetSocketReadBuffer(t *testing.T) {
+	open, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen udp4: %v", err)
+	}
+	t.Cleanup(func() { _ = open.Close() })
+	closed, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen udp4: %v", err)
+	}
+	if err := closed.Close(); err != nil {
+		t.Fatalf("close udp4: %v", err)
+	}
+
+	if err := setSocketReadBuffer(open, 1<<20); err != nil {
+		t.Errorf("open socket: %v", err)
+	}
+	if err := setSocketReadBuffer(packetConnWithoutFD{open}, 1<<20); !errors.Is(err, errSocketNotConfigurable) {
+		t.Errorf("fd-less socket error = %v, want errSocketNotConfigurable", err)
+	}
+	if err := setSocketReadBuffer(closed, 1<<20); err == nil || !strings.Contains(err.Error(), "raw socket") {
+		t.Errorf("closed socket error = %v, want a raw socket failure", err)
 	}
 }

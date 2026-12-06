@@ -1,13 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gosnmp/gosnmp"
@@ -84,10 +87,10 @@ func TestJoinWriteError(t *testing.T) {
 func TestJoinReplyCapabilities(t *testing.T) {
 	ref := "1"
 	s := &session{
-		ctx:             context.Background(),
-		topic:           "agent:cov",
-		msgCh:           make(chan channelMsg, 1),
-		errCh:           make(chan error, 1),
+		ctx:   context.Background(),
+		topic: "agent:cov",
+		msgCh: make(chan channelMsg, 1),
+		errCh: make(chan error, 1),
 	}
 	payload, _ := json.Marshal(map[string]any{
 		"status": "ok",
@@ -136,12 +139,8 @@ func TestQueueResultFrameSessionError(t *testing.T) {
 		writeCh: make(chan writeRequest), // unread: the write never completes
 		results: newResultQueueForAgentBytes(sessionCtx, 1<<20),
 	}
-	// The session must pass the top ctx check, then die inside enqueueWrite's
-	// timed wait: the Done arm beats the 500ms timer deterministically.
-	go func() {
-		time.Sleep(10 * time.Millisecond)
-		cancel()
-	}()
+	// A cancelled session fails before enqueueing the frame.
+	cancel()
 	if _, err := s.queueResultFrame(
 		[]outbound{{event: "result", protoPayload: []byte("x")}}, "result", true); err == nil {
 		t.Fatal("dead session must surface sessionErr")
@@ -155,30 +154,32 @@ func TestInFlightResultsNil(t *testing.T) {
 }
 
 func TestLoopChannelHeartbeatEnqueueFailure(t *testing.T) {
-	orig := writeQueueTimeout
-	origHB := channelHeartbeatInterval
-	writeQueueTimeout = 5 * time.Millisecond
-	channelHeartbeatInterval = 10 * time.Millisecond
-	t.Cleanup(func() {
-		writeQueueTimeout = orig
-		channelHeartbeatInterval = origHB
+	synctest.Test(t, func(t *testing.T) {
+		orig := writeQueueTimeout
+		origHB := channelHeartbeatInterval
+		writeQueueTimeout = 5 * time.Millisecond
+		channelHeartbeatInterval = 10 * time.Millisecond
+		t.Cleanup(func() {
+			writeQueueTimeout = orig
+			channelHeartbeatInterval = origHB
+		})
+
+		ctx := context.Background()
+		results := newResultQueueForAgentBytes(ctx, 1<<20)
+		s, end := loopSession(ctx, results)
+		defer end()
+		s.writeCh = make(chan writeRequest) // unbuffered and unread: enqueue fails
+
+		done := make(chan error, 1)
+		go func() { done <- s.loop(context.Background()) }()
+		// The heartbeat tick must fire and hit the putFrameBuffer else-arm;
+		// give it a beat before cancelling.
+		time.Sleep(50 * time.Millisecond)
+		end()
+		if err := <-done; err != nil && !errors.Is(err, errSessionCancelled) {
+			t.Fatalf("loop: %v", err)
+		}
 	})
-
-	ctx := context.Background()
-	results := newResultQueueForAgentBytes(ctx, 1<<20)
-	s, end := loopSession(ctx, results)
-	defer end()
-	s.writeCh = make(chan writeRequest) // unbuffered and unread: enqueue fails
-
-	done := make(chan error, 1)
-	go func() { done <- s.loop(context.Background()) }()
-	// The heartbeat tick must fire and hit the putFrameBuffer else-arm;
-	// give it a beat before cancelling.
-	time.Sleep(50 * time.Millisecond)
-	end()
-	if err := <-done; err != nil && !errors.Is(err, errSessionCancelled) {
-		t.Fatalf("loop: %v", err)
-	}
 }
 
 func TestLoopBatchFlushWriteFailure(t *testing.T) {
@@ -372,39 +373,6 @@ func TestSubmitJobClosedPool(t *testing.T) {
 	}
 }
 
-func TestSubmitJobGateAcquireCancelled(t *testing.T) {
-	// Covers the wait-path targets.acquire ctx-cancellation refusal.
-	ctx, cancel := context.WithCancel(context.Background())
-	pools := testPools(t)
-	out := newResultQueueForAgentBytes(ctx, 8<<20)
-	done := make(chan struct{}, 1)
-	job := &pb.AgentJob{
-		JobId:      "snmp-gate-cancelled",
-		JobType:    pb.JobType_POLL,
-		DeviceId:   "dev-g",
-		SnmpDevice: &pb.SnmpDevice{Ip: "10.0.0.2"},
-	}
-
-	// Hold the device gate so acquire blocks on the caller's context.
-	releaseHeld := pools.targets.acquire(context.Background(), jobTargetKey(job))
-	if releaseHeld == nil {
-		t.Fatal("first acquire must succeed")
-	}
-	t.Cleanup(releaseHeld)
-
-	// Cancel the job context mid-acquire with a delayed cancel so the gate
-	// wait is in progress when it fires.
-	go func() {
-		time.Sleep(10 * time.Millisecond)
-		cancel()
-	}()
-
-	if submitJob(ctx, job, pools, out, func() { done <- struct{}{} }, true, time.Time{}) {
-		t.Error("cancelled gate acquire must refuse")
-	}
-	<-done
-}
-
 func TestRuntimeSettingDefaults(t *testing.T) {
 	configureAgentRuntime(agentRuntimeConfig{
 		ResultSpoolBytes:    4096,
@@ -494,36 +462,6 @@ func TestPollerGraceTimerDoesNotRestart(t *testing.T) {
 	}
 }
 
-func TestApplyInventoryUpdateEarlyReturns(t *testing.T) {
-	ctx := context.Background()
-	out := newResultQueueForAgentBytes(ctx, 8<<20)
-	var nilPoller *processPoller
-	// nil receiver
-	nilPoller.applyInventoryUpdate(&pb.AgentInventoryUpdate{}, out)
-	// nil update
-	p := &processPoller{}
-	p.applyInventoryUpdate(nil, out)
-	// stopped poller
-	p2 := &processPoller{pools: testPools(t)}
-	p2.stopped.Store(true)
-	p2.applyInventoryUpdate(&pb.AgentInventoryUpdate{}, out)
-}
-
-func TestInventoryDecoderCtxDone(t *testing.T) {
-	deadCtx, cancel := context.WithCancel(context.Background())
-	cancel()
-	s := &session{ctx: deadCtx}
-	s.startInventoryDecoder()
-	// Saturate the result channel so the decoder's send is unavailable and
-	// the select must take the ctx.Done arm.
-	for i := 0; i < inventoryDecodeQueueDepth; i++ {
-		s.inventoryResult <- inventoryDecodeResult{event: "jobs"}
-	}
-	s.inventoryWork <- inventoryDecodeRequest{event: "jobs"}
-	// Give the goroutine a chance; no deadlock is the assertion.
-	time.Sleep(20 * time.Millisecond)
-}
-
 func TestInventoryResultAppliesViaPoller(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -549,6 +487,9 @@ func TestInventoryResultAppliesViaPoller(t *testing.T) {
 		decoded: true,
 		update:  &pb.AgentInventoryUpdate{Revision: 6},
 	}, pools, out)
+	if got := pools.appliedRevision.Load(); got != 6 {
+		t.Errorf("applied revision = %d, want 6", got)
+	}
 }
 
 func TestApplyJobListRemoteScheduling(t *testing.T) {
@@ -556,11 +497,17 @@ func TestApplyJobListRemoteScheduling(t *testing.T) {
 	pools := testPools(t)
 	out := newResultQueueForAgentBytes(ctx, 8<<20)
 	applyJobList(ctx, "jobs", &pb.AgentJobList{Jobs: []*pb.AgentJob{
-		{JobId: "j1", JobType: pb.JobType_PING, SnmpDevice: &pb.SnmpDevice{Ip: "127.0.0.1"}},
+		{JobId: "j1", JobType: pb.JobType_PING, IntervalSeconds: 60, SnmpDevice: &pb.SnmpDevice{Ip: "127.0.0.1"}},
 	}}, pools, out)
 	applyCheckList(ctx, "check_jobs", &pb.CheckList{Checks: []*pb.Check{
 		{Id: "c1", CheckType: "tcp", IntervalSeconds: 60},
 	}}, pools, out)
+	if len(pools.scheduler.jobs) != 1 || pools.scheduler.jobs["j1"] == nil {
+		t.Errorf("scheduled jobs = %v, want j1", pools.scheduler.jobs)
+	}
+	if len(pools.scheduler.checks) != 1 || pools.scheduler.checks["c1"] == nil {
+		t.Errorf("scheduled checks = %v, want c1", pools.scheduler.checks)
+	}
 }
 
 func TestApplyJobListStopAccepting(t *testing.T) {
@@ -570,6 +517,9 @@ func TestApplyJobListStopAccepting(t *testing.T) {
 	out := newResultQueueForAgentBytes(ctx, 8<<20)
 	applyJobList(ctx, "jobs", &pb.AgentJobList{}, pools, out)
 	applyCheckList(ctx, "check_jobs", &pb.CheckList{}, pools, out)
+	if got := pools.rejectedInventory.Load(); got == "" {
+		t.Error("refused inventory must record the rejected frame")
+	}
 }
 
 func TestExpandInventoryQueryDedup(t *testing.T) {
@@ -695,19 +645,11 @@ func TestSchedulerPhaseFallbackInterval(t *testing.T) {
 	sched.wg.Add(1)
 	cancel() // run() computes the fallback phase then exits on ctx
 	sched.run(ctx, entry)
-	<-entry.stopped
-}
-
-func TestJobSummaryZeroTick(t *testing.T) {
-	orig := jobSummaryInterval
-	jobSummaryInterval = 10 * time.Millisecond
-	t.Cleanup(func() { jobSummaryInterval = orig })
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	stop := startJobSummaryLogger(ctx)
-	defer stop()
-	// No record* calls: ticks with zero counters hit the continue arm.
-	time.Sleep(40 * time.Millisecond)
+	select {
+	case <-entry.stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("scheduler entry did not stop")
+	}
 }
 
 func TestNoteInventoryFootprintPerDeviceFloor(t *testing.T) {
@@ -984,28 +926,6 @@ func TestWalkExactLeavesShareOneGet(t *testing.T) {
 	}
 }
 
-func TestWalkDoneRootSkipsPDU(t *testing.T) {
-	ctx := context.Background()
-	// Two roots: root A ends on the first binding, root B's later binding for
-	// the done root is skipped via st.done continue.
-	calls := 0
-	bulk := &mockSnmpQuerier{getBulkFunc: func(oids []string, nr uint8, mr uint32) (*gosnmp.SnmpPacket, error) {
-		calls++
-		vars := []gosnmp.SnmpPDU{
-			{Name: ".1.3.6.1.4.1.9", Type: gosnmp.EndOfMibView}, // root A done
-			{Name: ".1.3.6.1.4.1.10.1", Type: gosnmp.Integer, Value: 1},
-		}
-		if calls > 1 {
-			return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{
-				{Name: ".1.3.6.1.4.1.10.9", Type: gosnmp.EndOfMibView},
-			}}, nil
-		}
-		return &gosnmp.SnmpPacket{Variables: vars}, nil
-	}}
-	_, _ = snmpWalkRoots(ctx, bulk,
-		[]string{".1.3.6.1.4.1.9", ".1.3.6.1.4.1.10"}, false, nil)
-}
-
 func TestExecuteSnmpJobPlainConn(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1145,4 +1065,116 @@ func TestExecuteSnmpJobLimitedGetTimeout(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("no result")
 	}
+}
+
+// A session cancelled while its result frame waits for the writer reports
+// the session error and leaves the frame unsent. The encoder seam cancels
+// the session after the entry check, so enqueueWrite sees the cancellation.
+func TestQueueResultFrameCancelledDuringEnqueue(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	orig := resultBatchEncoder
+	resultBatchEncoder = func(results []outbound) *pb.AgentResultBatch {
+		cancel()
+		return orig(results)
+	}
+	t.Cleanup(func() { resultBatchEncoder = orig })
+
+	writeCh := make(chan writeRequest) // unbuffered and unread
+	s := &session{
+		ctx: ctx, resultBatches: true, topic: "agent:test",
+		results: newResultQueueForAgentBytes(ctx, 1<<20),
+		writeCh: writeCh,
+	}
+
+	w, err := s.queueResultFrame([]outbound{{event: "result", protoPayload: []byte("x")}}, "result", true)
+	if w != nil || !errors.Is(err, errSessionCancelled) {
+		t.Fatalf("queueResultFrame = %v, %v; want nil, errSessionCancelled", w, err)
+	}
+	if len(writeCh) != 0 {
+		t.Fatal("cancelled frame reached the writer")
+	}
+}
+
+func TestRetryResultsEmptyLeavesRetryLaneEmpty(t *testing.T) {
+	s := &session{results: newResultQueue(4)}
+	s.retryResults(nil)
+	if _, ok := s.results.takeRetry(); ok {
+		t.Fatal("empty retry put a result on the retry lane")
+	}
+}
+
+// The decoder stops when the session ends while its result queue is full,
+// instead of blocking forever on a loop that no longer reads results.
+func TestInventoryDecoderStopsWhenResultsBackUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		s := &session{ctx: ctx}
+		s.startInventoryDecoder()
+		for range inventoryDecodeQueueDepth + 1 {
+			s.inventoryWork <- inventoryDecodeRequest{event: "jobs"}
+		}
+		synctest.Wait()
+		if got := len(s.inventoryResult); got != inventoryDecodeQueueDepth {
+			t.Fatalf("buffered results = %d, want %d", got, inventoryDecodeQueueDepth)
+		}
+		if got := len(s.inventoryWork); got != 0 {
+			t.Fatalf("queued work = %d, want 0 while the decoder holds the last request", got)
+		}
+		// synctest.Test fails if the decoder goroutine outlives the bubble.
+		cancel()
+	})
+}
+
+// A summary window with no job activity logs nothing.
+func TestJobSummaryLoggerSkipsIdleWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var buf bytes.Buffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+		t.Cleanup(func() { slog.SetDefault(prev) })
+		jobSummary.run.Store(0)
+		jobSummary.failed.Store(0)
+		jobSummary.partial.Store(0)
+		jobSummary.dropped.Store(0)
+
+		stop := startJobSummaryLogger(context.Background())
+		time.Sleep(jobSummaryInterval)
+		synctest.Wait()
+		stop()
+
+		if strings.Contains(buf.String(), "job summary") {
+			t.Fatalf("idle window logged a summary: %s", buf.String())
+		}
+	})
+}
+
+// Each maintenance tick drops reachability hints older than their max age.
+func TestSNMPMaintenanceTickExpiresReachability(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const device = "dev-maintenance-tick"
+		reachabilityMu.Lock()
+		reachByDevice[device] = deviceReachability{reachable: true, at: time.Now()}
+		reachabilityMu.Unlock()
+		t.Cleanup(func() {
+			reachabilityMu.Lock()
+			delete(reachByDevice, device)
+			reachabilityMu.Unlock()
+		})
+
+		ctx, cancel := context.WithCancel(context.Background())
+		p := &processPoller{workCtx: ctx, maintainDone: make(chan struct{})}
+		p.startSNMPMaintenance()
+		time.Sleep(snmpPingHintMaxAge + snmpSessionMaintenanceInterval)
+		synctest.Wait()
+
+		reachabilityMu.RLock()
+		_, kept := reachByDevice[device]
+		reachabilityMu.RUnlock()
+		if kept {
+			t.Error("stale reachability hint survived a maintenance tick")
+		}
+		cancel()
+		<-p.maintainDone
+	})
 }

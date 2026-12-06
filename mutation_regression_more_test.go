@@ -16,54 +16,6 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func TestMutationSnmpOIDOrderingAndArcParsing(t *testing.T) {
-	if !snmpOIDLess(".1.3.6.1.2", ".1.3.6.1.10") {
-		t.Fatal("numeric OID arcs must sort numerically, not lexically")
-	}
-	if snmpOIDLess(".1.3.6.1.10", ".1.3.6.1.2") {
-		t.Fatal("larger numeric arc sorted before smaller arc")
-	}
-	if !snmpOIDLess(".1.3.6.1.2", ".1.3.6.1.2.1") {
-		t.Fatal("OID prefix must sort before its child")
-	}
-	if snmpOIDLess(".1.3.6.1.2.1", ".1.3.6.1.2") {
-		t.Fatal("OID child sorted before its prefix")
-	}
-	if snmpOIDLess(".1.3.6.1.2", ".1.3.6.1.2") {
-		t.Fatal("equal OIDs are not strictly ordered")
-	}
-	if !snmpOIDLess(".1.3.6.1.x", ".1.3.6.1.y") {
-		t.Fatal("malformed arcs must retain deterministic lexical ordering")
-	}
-	if snmpOIDLess(".x.10", ".x.2") {
-		t.Fatal("equal malformed arcs must not be treated as strictly ordered")
-	}
-
-	for _, arc := range []string{"0", "9", "18446744073709551615"} {
-		if _, ok := parseOIDArc(arc); !ok {
-			t.Fatalf("parseOIDArc(%q) rejected a valid arc", arc)
-		}
-	}
-	for _, arc := range []string{"", "x", "18446744073709551616", "100000000000000000000"} {
-		if _, ok := parseOIDArc(arc); ok {
-			t.Fatalf("parseOIDArc(%q) accepted an invalid or overflowing arc", arc)
-		}
-	}
-
-	arc, next := nextOIDArc(".1.30.400", 3)
-	if arc != "30" || next != 6 {
-		t.Fatalf("nextOIDArc middle = %q,%d, want 30,6", arc, next)
-	}
-	arc, next = nextOIDArc("1.30", 4)
-	if arc != "" || next != 4 {
-		t.Fatalf("nextOIDArc at end = %q,%d, want empty,4", arc, next)
-	}
-	arc, next = nextOIDArc("1.30", 5)
-	if arc != "" || next != 5 {
-		t.Fatalf("nextOIDArc beyond end = %q,%d, want empty,5", arc, next)
-	}
-}
-
 func TestMutationSnmpStringTruncationAndHexFormat(t *testing.T) {
 	if got := truncateBytes("abcdef", 6); got != "abcdef" {
 		t.Fatalf("exact-size truncateBytes = %q", got)

@@ -40,6 +40,27 @@ func TestSnmpOIDLessNumericArcsAllocFree(t *testing.T) {
 	}
 }
 
+func TestIsSNMPTimeout(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"canceled", context.Canceled, false},
+		{"deadline", context.DeadlineExceeded, true},
+		{"net timeout", &net.DNSError{IsTimeout: true}, true},
+		{"timeout text", errors.New("snmp: request timeout"), true},
+		{"timed out text", errors.New("request timed out"), true},
+		{"refused", errors.New("connection refused"), false},
+	}
+	for _, tc := range cases {
+		if got := isSNMPTimeout(tc.err); got != tc.want {
+			t.Errorf("isSNMPTimeout(%s) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // A3: one zero-response GET aborts the poll and puts the device into silent
 // health; the next tick asks only sysUpTime.0 until it answers.
 func TestExecuteSnmpJobSilentHealthLifecycle(t *testing.T) {

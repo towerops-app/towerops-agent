@@ -31,6 +31,9 @@ type jobPools struct {
 	// is shut down inside stop(), so a rebuilt poller never shares an engine
 	// with the one still draining.
 	pingEngine *pingEngine
+	// inventoryAssembly buffers this poller's chunked full sync. It has the
+	// same lifetime as the pools, so a rebuild cannot inherit a partial sync.
+	inventoryAssembly *inventoryAssembler
 
 	// stopAccepting is set during a self-update drain so the session refuses
 	// new job and check submissions while the spool flushes. In-flight work

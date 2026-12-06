@@ -204,16 +204,3 @@ func TestPollerLifecycle(t *testing.T) {
 	var nilPoller *processPoller
 	nilPoller.applyInventoryUpdate(&pb.AgentInventoryUpdate{}, results)
 }
-
-func TestPollerMaintenanceTick(t *testing.T) {
-	orig := snmpSessionMaintenanceInterval
-	snmpSessionMaintenanceInterval = 20 * time.Millisecond
-	t.Cleanup(func() { snmpSessionMaintenanceInterval = orig })
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	poller := newProcessPoller(ctx, newResultQueue(8))
-	time.Sleep(60 * time.Millisecond) // let the ticker fire at least twice
-	poller.stop()
-	<-poller.stopDone
-}

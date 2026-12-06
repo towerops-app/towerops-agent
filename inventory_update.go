@@ -278,7 +278,10 @@ func applyFullSyncChunk(
 	update *pb.AgentInventoryUpdate,
 	out *resultQueue,
 ) {
-	assembler := poolsInventoryAssembler(pools)
+	if pools.inventoryAssembly == nil {
+		pools.inventoryAssembly = newInventoryAssembler()
+	}
+	assembler := pools.inventoryAssembly
 	chunkCount := update.ChunkCount
 	if chunkCount == 0 {
 		chunkCount = 1
@@ -301,8 +304,9 @@ func applyFullSyncChunk(
 		return
 	}
 	jobs, checks, _, _, encodedBytes := assembler.merged()
-	expandInventoryJobs(jobs)
 
+	// OID columns arrive already expanded: the decode worker normalizes
+	// them while the payload is off the session loop (issue 215).
 	// An authoritative full sync with no entries is still authoritative,
 	// but only when the scheduler accepted it: a paused or closed
 	// scheduler reports the rejection instead of stamping the revision
@@ -387,33 +391,3 @@ func applySNMPConcurrencySizing(pools *jobPools, deviceCount int) {
 	}
 	pools.snmp.setWorkerLimit(snmpConcurrencyLimit(int(agentRuntimeSettings().SNMPConcurrency), deviceCount))
 }
-
-// poolsInventoryAssembler stores the full-sync assembly for the poller's
-// pool set. The assembler lives exactly as long as the poller: session stop
-// cancels the scheduler and the poller's stop drains the pools and releases
-// the assembly, so no partial sync survives a rebuild.
-func poolsInventoryAssembler(pools *jobPools) *inventoryAssembler {
-	// jobPools has no generic attachment point; keep exactly one assembler
-	// per poller in a package map keyed by the pools pointer.
-	inventoryAssemblersMu.Lock()
-	defer inventoryAssemblersMu.Unlock()
-	assembler, ok := inventoryAssemblers[pools]
-	if !ok {
-		assembler = newInventoryAssembler()
-		inventoryAssemblers[pools] = assembler
-	}
-	return assembler
-}
-
-// releaseInventoryAssembler drops the poller's assembly state at stop.
-func releaseInventoryAssembler(pools *jobPools) {
-	inventoryAssemblersMu.Lock()
-	defer inventoryAssemblersMu.Unlock()
-	delete(inventoryAssemblers, pools)
-}
-
-var (
-	inventoryAssemblersMu sync.Mutex
-	inventoryAssemblers   = make(map[*jobPools]*inventoryAssembler)
-)
-

@@ -1541,8 +1541,8 @@ func TestPropDevPingEventHeapOrder(t *testing.T) {
 		base := time.Unix(1_700_000_000, 0)
 		offsets := rapid.SliceOfN(rapid.Int64Range(-1000, 1000), 0, 40).Draw(t, "offsets")
 		h := &pingEventHeap{}
-		for i, off := range offsets {
-			heap.Push(h, pingEvent{at: base.Add(time.Duration(off) * time.Millisecond), seq: uint64(i)})
+		for _, off := range offsets {
+			heap.Push(h, pingEvent{at: base.Add(time.Duration(off) * time.Millisecond)})
 		}
 		want := slices.Clone(offsets)
 		sort.Slice(want, func(i, j int) bool { return want[i] < want[j] })

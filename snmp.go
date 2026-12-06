@@ -56,7 +56,7 @@ const (
 // snmpQuerier abstracts SNMP request operations for testability. Walks are
 // never delegated to gosnmp: its walk functions return a nil error when the
 // device answers genErr, tooBig, authorizationError, resourceUnavailable or
-// an empty varbind list, so snmpWalkAll runs the GETNEXT/GETBULK loop here
+// an empty varbind list, so snmpWalkV1 runs the GETNEXT/GETBULK loop here
 // and inspects every response's error status itself.
 type snmpQuerier interface {
 	Get(oids []string) (*gosnmp.SnmpPacket, error)
@@ -643,18 +643,18 @@ func varintLen(v int) int {
 	return n
 }
 
-// snmpWalkAll runs the GETNEXT (SNMPv1) or GETBULK loop in the agent and
-// collects every varbind under rootOid. Unlike gosnmp's walk functions, any
-// response error status other than NoError fails the walk — keeping the
-// varbinds collected so far — so a device answering genErr, tooBig,
-// authorizationError or resourceUnavailable never reports a root complete
-// whose rows the server would then reconcile away. The one exception is
-// SNMPv1 noSuchName: for a v1 GETNEXT walk it is how a device reports the
-// normal end of the MIB. The loop also ends cleanly when a varbind carries
-// EndOfMibView, NoSuchObject or NoSuchInstance, when one escapes the
-// subtree, or — for a root that names a leaf — after one exact GET of the
-// root, mirroring gosnmp's walk semantics.
-func snmpWalkAll(ctx context.Context, conn snmpQuerier, rootOid string, v1 bool) ([]gosnmp.SnmpPDU, error) {
+// snmpWalkV1 runs the SNMPv1 GETNEXT loop in the agent and collects every
+// varbind under rootOid. v2c and v3 walks use the multi-root GETBULK walker in
+// snmp_walk.go. Unlike gosnmp's walk functions, any response error status
+// other than NoError fails the walk — keeping the varbinds collected so far —
+// so a device answering genErr, tooBig, authorizationError or
+// resourceUnavailable never reports a root complete whose rows the server
+// would then reconcile away. The one exception is noSuchName: for a v1 GETNEXT
+// walk it is how a device reports the normal end of the MIB. The loop also ends
+// cleanly when a varbind carries EndOfMibView, NoSuchObject or NoSuchInstance,
+// when one escapes the subtree, or — for a root that names a leaf — after one
+// exact GET of the root, mirroring gosnmp's walk semantics.
+func snmpWalkV1(ctx context.Context, conn snmpQuerier, rootOid string) ([]gosnmp.SnmpPDU, error) {
 	if rootOid == "" || rootOid == "." {
 		// gosnmp's convention: an empty root walks the internet subtree.
 		rootOid = ".1.3.6.1"
@@ -676,33 +676,28 @@ requestLoop:
 		var err error
 		if exactGet {
 			packet, err = conn.Get([]string{oid})
-		} else if v1 {
-			packet, err = conn.GetNext([]string{oid})
 		} else {
-			packet, err = conn.GetBulk([]string{oid}, 0, snmpMaxRepetitions)
+			packet, err = conn.GetNext([]string{oid})
 		}
 		if err != nil {
 			return results, err
 		}
-		// Only the first GETNEXT/GETBULK of the root can reveal a leaf root.
-		// It answers beyond the root, or with end-of-view (v1: noSuchName)
-		// when the leaf is the last object in the device's MIB view. Either
-		// way fall back to one exact GET (gosnmp issues #78, #93).
+		// Only the first GETNEXT of the root can reveal a leaf root. It answers
+		// beyond the root, or with noSuchName when the leaf is the last object
+		// in the device's MIB view. Either way fall back to one exact GET
+		// (gosnmp issues #78, #93).
 		firstRequest := !exactGet && oid == root
 
 		switch packet.Error {
 		case gosnmp.NoError:
 		case gosnmp.NoSuchName:
-			if v1 {
-				// Normal end of the MIB for a v1 GETNEXT walk: never
-				// consume the echoed varbinds of an error response.
-				if firstRequest {
-					exactGet = true
-					continue requestLoop
-				}
-				return results, nil
+			// Normal end of the MIB for a v1 GETNEXT walk: never consume the
+			// echoed varbinds of an error response.
+			if firstRequest {
+				exactGet = true
+				continue requestLoop
 			}
-			return results, fmt.Errorf("device answered %v (error index %d) for %s", packet.Error, packet.ErrorIndex, canonicalOID(oid))
+			return results, nil
 		default:
 			return results, fmt.Errorf("device answered %v (error index %d) for %s", packet.Error, packet.ErrorIndex, canonicalOID(oid))
 		}
@@ -728,7 +723,7 @@ requestLoop:
 				}
 				if firstRequest && i == 0 {
 					// The first answer escaped the subtree: the root names a
-					// leaf GETNEXT/GETBULK cannot discover.
+					// leaf GETNEXT cannot discover.
 					exactGet = true
 					continue requestLoop
 				}

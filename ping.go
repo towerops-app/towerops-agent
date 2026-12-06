@@ -78,29 +78,32 @@ var listenICMPRaw = net.ListenPacket
 // underlying socket supports it. Unsupported platforms and permission errors
 // are logged and ignored: the socket is still usable.
 func applySocketReadBuffer(pc net.PacketConn, bytes int, label string) {
-	type syscaller interface {
-		SyscallConn() (syscall.RawConn, error)
+	if err := setSocketReadBuffer(pc, bytes); err != nil {
+		slog.Debug("socket read buffer not set", "socket", label, "error", err, "bytes", bytes)
 	}
-	sc, ok := pc.(syscaller)
+}
+
+// errSocketNotConfigurable marks a packet connection that does not expose
+// its file descriptor, such as the unprivileged *icmp.PacketConn.
+var errSocketNotConfigurable = errors.New("socket does not expose its file descriptor")
+
+// setSocketReadBuffer applies SO_RCVBUF through the connection's raw fd.
+func setSocketReadBuffer(pc net.PacketConn, bytes int) error {
+	sc, ok := pc.(syscall.Conn)
 	if !ok {
-		slog.Debug("socket read buffer not configurable", "socket", label)
-		return
-	}
-	raw, err := sc.SyscallConn()
-	if err != nil {
-		slog.Debug("socket syscall conn unavailable", "socket", label, "error", err)
-		return
+		return errSocketNotConfigurable
 	}
 	var sockErr error
-	if ctlErr := raw.Control(func(fd uintptr) {
-		sockErr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, bytes)
-	}); ctlErr != nil {
-		slog.Debug("socket control failed", "socket", label, "error", ctlErr)
-		return
+	raw, err := sc.SyscallConn()
+	if err == nil {
+		err = raw.Control(func(fd uintptr) {
+			sockErr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, bytes)
+		})
 	}
-	if sockErr != nil {
-		slog.Debug("socket read buffer set failed", "socket", label, "error", sockErr, "bytes", bytes)
+	if err != nil {
+		return fmt.Errorf("raw socket: %w", err)
 	}
+	return sockErr
 }
 
 var icmpMarshal = func(m *icmp.Message) ([]byte, error) { return m.Marshal(nil) }
@@ -138,43 +141,6 @@ var pingChildEnv = func() []string {
 		path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 	}
 	return []string{"PATH=" + path, "LANG=C", "LC_ALL=C", "LANGUAGE="}
-}
-
-// icmpPing sends a single ICMP echo request and returns the round-trip time in milliseconds.
-// Tries raw ICMP sockets first (requires CAP_NET_RAW or root), then falls back to
-// unprivileged UDP-based ICMP (requires ping_group_range sysctl).
-func icmpPing(ctx context.Context, ip string, timeoutMs int) (float64, error) {
-	parsedIP := net.ParseIP(ip)
-	if parsedIP == nil {
-		return 0, fmt.Errorf("invalid IP address: %s", ip)
-	}
-
-	isIPv4 := parsedIP.To4() != nil
-
-	// Try raw ICMP first (works with CAP_NET_RAW or as root)
-	var rawNet string
-	if isIPv4 {
-		rawNet = "ip4:icmp"
-	} else {
-		rawNet = "ip6:ipv6-icmp"
-	}
-	ms, err := doICMPPing(ctx, parsedIP, rawNet, isIPv4, timeoutMs)
-	if err == nil {
-		return ms, nil
-	}
-	var unavailable *errICMPUnavailable
-	if !errors.As(err, &unavailable) {
-		return 0, err
-	}
-
-	// Fall back to unprivileged UDP ICMP (works with ping_group_range sysctl)
-	var udpNet string
-	if isIPv4 {
-		udpNet = "udp4"
-	} else {
-		udpNet = "udp6"
-	}
-	return doICMPPing(ctx, parsedIP, udpNet, isIPv4, timeoutMs)
 }
 
 // pingKey routes an incoming ICMP message to the ping that is waiting for it.
@@ -526,33 +492,6 @@ func quotedEchoIDSeq(data []byte, isIPv4 bool) (id, seq int, dst net.IP, ok bool
 	return int(binary.BigEndian.Uint16(icmpData[4:6])), int(binary.BigEndian.Uint16(icmpData[6:8])), dst, true
 }
 
-// doICMPPing performs an ICMP ping over the given network type.
-// It sends one echo request on the shared socket for the network and waits on
-// a keyed waiter; the matching reply, an ICMP error quoting the request, the
-// context, or the timeout ends the wait.
-func doICMPPing(ctx context.Context, ip net.IP, network string, isIPv4 bool, timeoutMs int) (float64, error) {
-	waiter, start, err := startICMPPing(ctx, ip, network, isIPv4, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer waiter.sock.unregister(waiter.key, waiter.w)
-
-	timer := time.NewTimer(time.Duration(timeoutMs) * time.Millisecond)
-	defer timer.Stop()
-
-	select {
-	case reply := <-waiter.w.ch:
-		if reply.err != nil {
-			return 0, reply.err
-		}
-		return float64(time.Since(start).Microseconds()) / 1000.0, nil
-	case <-timer.C:
-		return 0, fmt.Errorf("icmp reply timeout after %d ms", timeoutMs)
-	case <-ctx.Done():
-		return 0, fmt.Errorf("icmp ping: %w", ctx.Err())
-	}
-}
-
 // startICMPPing registers a waiter on the shared socket and writes one echo
 // request without waiting for the reply. The caller unregisters
 // waiter.sock/waiter.key/waiter.w when the probe ends. A non-nil notify
@@ -661,58 +600,6 @@ type errICMPUnavailable struct{ err error }
 func (e *errICMPUnavailable) Error() string { return e.err.Error() }
 
 func (e *errICMPUnavailable) Unwrap() error { return e.err }
-
-// pingDevice pings an IP address and returns the response time in milliseconds.
-// Tries raw ICMP first for efficiency, falls back to exec-based ping only
-// if the system doesn't support unprivileged ICMP.
-func pingDevice(ctx context.Context, ip string, timeoutMs int) (float64, error) {
-	ms, err := icmpPing(ctx, ip, timeoutMs)
-	if err == nil {
-		return ms, nil
-	}
-
-	// Only fall back to exec if ICMP sockets aren't available
-	var unavailable *errICMPUnavailable
-	if errors.As(err, &unavailable) {
-		return execPing(ctx, ip, timeoutMs)
-	}
-	return 0, err
-}
-
-// execPing uses the system ping command as a fallback. It is a variable so
-// tests can substitute a stub for the subprocess.
-var execPing = func(parent context.Context, ip string, timeoutMs int) (float64, error) {
-	parsedIP := net.ParseIP(ip)
-	if parsedIP == nil {
-		return 0, fmt.Errorf("invalid IP address: %s", ip)
-	}
-
-	pingCmd := "ping"
-	if parsedIP.To4() == nil {
-		pingCmd = ipv6PingCommand()
-	}
-
-	timeoutArg := pingTimeoutArg(timeoutMs)
-
-	ctx, cancel := context.WithTimeout(parent, time.Duration(timeoutMs+1000)*time.Millisecond)
-	defer cancel()
-
-	args := []string{"-c", "1", "-W", strconv.Itoa(timeoutArg), ip}
-	if pingGOOS == "darwin" && pingCmd == "ping6" {
-		// macOS ping6's -W takes no argument - it selects old-format Node
-		// Information queries - and reads the timeout value as the host. It
-		// has no per-reply wait option, so the context deadline bounds a
-		// silent host instead.
-		args = []string{"-c", "1", ip}
-	}
-
-	output, err := pingCommandOutput(ctx, pingCmd, args...)
-	if err != nil {
-		return 0, fmt.Errorf("ping failed: %s: %w", strings.TrimSpace(string(output)), errors.Join(err, ctx.Err()))
-	}
-
-	return parsePingTime(string(output))
-}
 
 // execPingSeries runs one `ping -c count` subprocess for a whole round.
 // Probes leave at the same spacing the ICMP engine uses, and one -W budget

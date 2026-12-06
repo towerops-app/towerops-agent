@@ -158,4 +158,3 @@ func TestDebugServerMetricsReportsLiveSpool(t *testing.T) {
 		t.Fatal("test setup produced an empty spool")
 	}
 }
-

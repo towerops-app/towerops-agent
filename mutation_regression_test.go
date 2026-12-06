@@ -525,23 +525,6 @@ func TestMutationQuotedEchoIDSeqExactIPv4AndIPv6Lengths(t *testing.T) {
 	}
 }
 
-func TestMutationParsePingTimeLineStartAndDigitBoundaries(t *testing.T) {
-	if got, err := parsePingTime("time=2.5 ms"); err != nil || got != 2.5 {
-		t.Fatalf("line-start time= parsed as %v, %v", got, err)
-	}
-	for _, bound := range []string{"0", "9", "0.5", "9.9"} {
-		if _, err := parsePingTime("time<" + bound + " ms"); err != nil {
-			t.Errorf("time<%s rejected: %v", bound, err)
-		}
-	}
-	if _, err := parsePingTime("time<1x"); err != nil {
-		t.Fatalf("time< with a nonnumeric delimiter rejected: %v", err)
-	}
-	if _, err := parsePingTime("time<1"); err != nil {
-		t.Fatalf("time< with an end-of-string bound rejected: %v", err)
-	}
-}
-
 func TestMutationParsePingSeriesExactReplyForms(t *testing.T) {
 	replies, rtt, err := parsePingSeries("time=3.5\ntime<1 ms\ntime=4 ms extra", 3)
 	if err != nil || replies != 3 || rtt != 2.5 {
@@ -562,35 +545,6 @@ func TestMutationUnregisterOnlyRemovesMatchingWaiter(t *testing.T) {
 	s.unregister(key, registered)
 	if _, exists := s.waiters[key]; exists {
 		t.Fatal("matching waiter did not remove the registration")
-	}
-}
-
-func appendUbntTLV(packet []byte, typ byte, value []byte) []byte {
-	packet = append(packet, typ, 0, byte(len(value)))
-	packet = append(packet, value...)
-	return packet
-}
-
-func TestMutationParseUbntReplyExactFramingBoundaries(t *testing.T) {
-	header := []byte{0x01, 0x00, 0, 0}
-	if _, err := parseUbntReply(header, "192.0.2.1"); err == nil || !strings.Contains(err.Error(), "no usable") {
-		t.Fatalf("header-only reply error = %v", err)
-	}
-	if _, err := parseUbntReply(header[:3], "192.0.2.1"); err == nil || !strings.Contains(err.Error(), "short reply") {
-		t.Fatalf("three-byte reply error = %v", err)
-	}
-
-	mac := []byte{0, 0x11, 0x22, 0x33, 0x44, 0x55}
-	payload := appendUbntTLV(nil, ubntTLVMACIP, mac)
-	payload = appendUbntTLV(payload, 0x7f, nil)
-	packet := []byte{0x01, 0x00, 0, 20}
-	packet = append(packet, payload...)
-	peer, err := parseUbntReply(packet, "192.0.2.1")
-	if err != nil {
-		t.Fatalf("reply with exact empty trailing tlv rejected: %v", err)
-	}
-	if peer.MacAddress != "00:11:22:33:44:55" {
-		t.Fatalf("mac = %q", peer.MacAddress)
 	}
 }
 

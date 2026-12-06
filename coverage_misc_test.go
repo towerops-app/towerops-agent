@@ -135,6 +135,9 @@ func TestJobSummaryLoggerEmitsWindow(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+	if got := jobSummary.run.Load(); got != 0 {
+		t.Errorf("job summary counter was not swapped after one window: %d", got)
+	}
 	cancel()
 	// Cancel path: start a fresh logger and stop it immediately.
 	stop()
@@ -400,6 +403,9 @@ func TestWorkerPoolSetLimitOnClosed(t *testing.T) {
 	pool := newWorkerPool(1)
 	pool.stop()
 	pool.setWorkerLimit(4) // must be a no-op on a closed pool
+	if got := pool.limit.Load(); got != 1 {
+		t.Errorf("closed pool limit = %d, want unchanged 1", got)
+	}
 }
 
 func TestParseContainerMemoryLimitRejects(t *testing.T) {

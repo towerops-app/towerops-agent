@@ -14,61 +14,6 @@ import (
 	"github.com/towerops-app/towerops-agent/pb"
 )
 
-func TestSnmpOIDLessArcs(t *testing.T) {
-	cases := []struct {
-		a, b string
-		want bool
-	}{
-		{"", "", false},
-		{"", ".1", true},
-		{".1", "", false},
-		{"abc", "abd", true}, // malformed arcs compare lexically
-		{"abd", "abc", false},
-		{"same", "same", false}, // equal malformed arcs fall through
-		{".1.2", ".1.10", true},
-		{".1.10", ".1.2", false},
-		{".1.2", ".1.2", false},
-		{".1.2", ".1.2.3", true},
-		{".1.2.3", ".1.2", false},
-		{".9999999999999999999999", ".1", false}, // unparseable arc fallback
-	}
-	for _, c := range cases {
-		if got := snmpOIDLess(c.a, c.b); got != c.want {
-			t.Errorf("snmpOIDLess(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
-		}
-	}
-}
-
-func TestParseOIDArcBounds(t *testing.T) {
-	if _, ok := parseOIDArc(""); ok {
-		t.Error("empty arc must fail")
-	}
-	if _, ok := parseOIDArc("1234567890123456789012345"); ok {
-		t.Error("oversized arc must fail")
-	}
-	if _, ok := parseOIDArc("12a4"); ok {
-		t.Error("non-numeric arc must fail")
-	}
-	if _, ok := parseOIDArc("18446744073709551616"); ok {
-		t.Error("uint64 overflow must fail")
-	}
-	if v, ok := parseOIDArc("18446744073709551615"); !ok || v != ^uint64(0) {
-		t.Errorf("max arc = %d, %v", v, ok)
-	}
-}
-
-func TestNextOIDArc(t *testing.T) {
-	if arc, next := nextOIDArc(".1.2", 9); arc != "" || next != 9 {
-		t.Errorf("past-end arc = %q, %d", arc, next)
-	}
-	if arc, next := nextOIDArc("1.2.3", 2); arc != "2" || next != 4 {
-		t.Errorf("middle arc = %q, %d", arc, next)
-	}
-	if arc, next := nextOIDArc("123", 0); arc != "123" || next != 3 {
-		t.Errorf("final arc = %q, %d", arc, next)
-	}
-}
-
 func TestSNMPDeviceStateTuners(t *testing.T) {
 	s := newSNMPDeviceState(10)
 	s.rememberGETSize(0)
@@ -144,32 +89,6 @@ func TestSNMPPingUnreachable(t *testing.T) {
 		delete(reachByIP, "10.9.8.7")
 		reachabilityMu.Unlock()
 	}()
-}
-
-func TestIsSNMPTimeoutKinds(t *testing.T) {
-	if isSNMPTimeout(nil) {
-		t.Error("nil is not a timeout")
-	}
-	if isSNMPTimeout(context.Canceled) {
-		t.Error("canceled is not a timeout")
-	}
-	if !isSNMPTimeout(context.DeadlineExceeded) {
-		t.Error("deadline is a timeout")
-	}
-	// A net.Error timeout.
-	if !isSNMPTimeout(&net.DNSError{IsTimeout: true}) {
-		t.Error("net timeout must count")
-	}
-	// A wrapped timeout message without net.Error.
-	if !isSNMPTimeout(errors.New("snmp: request timeout")) {
-		t.Error("timeout text must count")
-	}
-	if !isSNMPTimeout(errors.New("request timed out")) {
-		t.Error("timed-out text must count")
-	}
-	if isSNMPTimeout(errors.New("connection refused")) {
-		t.Error("refused is not a timeout")
-	}
 }
 
 func TestWaitForSNMPAdmission(t *testing.T) {

@@ -483,7 +483,7 @@ func snmpWalkRootsV1(ctx context.Context, conn snmpQuerier, roots []string, stat
 	for _, root := range roots {
 		st := newSnmpWalkRootState(root)
 		started := time.Now()
-		results, err := snmpWalkAll(ctx, conn, root, true)
+		results, err := snmpWalkV1(ctx, conn, root)
 		st.duration = time.Since(started)
 		for _, pdu := range results {
 			snmpStorePDUPair(st.values, st.octets, pdu)

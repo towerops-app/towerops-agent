@@ -99,7 +99,7 @@ type snmpDeviceState struct {
 	// connectError is the last reported dial-error text: the frame goes out
 	// once per distinct failure instead of flooding one per tick, and a
 	// successful dial clears it so a later failure reports again (issue 184).
-	connectError string
+	connectError      string
 	rtt               time.Duration
 	getBatchSize      int
 	bulkMaxRepetition uint32

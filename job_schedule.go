@@ -203,11 +203,8 @@ func (s *recurringScheduler) wallClock() bool {
 	return ok
 }
 
-func (s *recurringScheduler) replaceJobs(
-	jobs []*pb.AgentJob,
-	pools *jobPools,
-	out *resultQueue,
-) bool {
+// jobSpecs builds the scheduler specification for every valid recurring job.
+func jobSpecs(jobs []*pb.AgentJob, pools *jobPools, out *resultQueue) []scheduleSpec {
 	specs := make([]scheduleSpec, 0, len(jobs))
 	for _, job := range jobs {
 		if job == nil || job.JobId == "" {
@@ -223,16 +220,7 @@ func (s *recurringScheduler) replaceJobs(
 			},
 		})
 	}
-	return s.replace(&s.jobs, specs)
-}
-
-func (s *recurringScheduler) replaceChecks(
-	checks []*pb.Check,
-	pools *jobPools,
-	out *resultQueue,
-) bool {
-	specs := checkSpecs(checks, pools, out)
-	return s.replace(&s.checks, specs)
+	return specs
 }
 
 // checkSpecs builds schedule specs for service checks, dropping any without a
@@ -260,6 +248,22 @@ func checkSpecs(checks []*pb.Check, pools *jobPools, out *resultQueue) []schedul
 	return specs
 }
 
+func (s *recurringScheduler) replaceJobs(
+	jobs []*pb.AgentJob,
+	pools *jobPools,
+	out *resultQueue,
+) bool {
+	return s.replace(&s.jobs, jobSpecs(jobs, pools, out))
+}
+
+func (s *recurringScheduler) replaceChecks(
+	checks []*pb.Check,
+	pools *jobPools,
+	out *resultQueue,
+) bool {
+	return s.replace(&s.checks, checkSpecs(checks, pools, out))
+}
+
 // applyJobDelta applies the job side of an incremental inventory update,
 // touching only the ids the update names.
 func (s *recurringScheduler) applyJobDelta(
@@ -268,22 +272,7 @@ func (s *recurringScheduler) applyJobDelta(
 	pools *jobPools,
 	out *resultQueue,
 ) bool {
-	specs := make([]scheduleSpec, 0, len(jobs))
-	for _, job := range jobs {
-		if job == nil || job.JobId == "" {
-			slog.Error("recurring job dropped, stable job ID is required")
-			continue
-		}
-		specs = append(specs, scheduleSpec{
-			id:       job.JobId,
-			interval: interval(job.IntervalSeconds),
-			payload:  job,
-			submit: func(ctx context.Context, planned time.Time, done func()) bool {
-				return submitJob(ctx, job, pools, out, done, true, planned)
-			},
-		})
-	}
-	return s.applyDelta(&s.jobs, specs, removes)
+	return s.applyDelta(&s.jobs, jobSpecs(jobs, pools, out), removes)
 }
 
 // applyCheckDelta applies the check side of an incremental inventory update,
@@ -294,8 +283,7 @@ func (s *recurringScheduler) applyCheckDelta(
 	pools *jobPools,
 	out *resultQueue,
 ) bool {
-	specs := checkSpecs(checks, pools, out)
-	return s.applyDelta(&s.checks, specs, removes)
+	return s.applyDelta(&s.checks, checkSpecs(checks, pools, out), removes)
 }
 
 func interval(seconds uint32) time.Duration {

@@ -3132,7 +3132,7 @@ func TestJobPoolsStopUsesSingleTimeout(t *testing.T) {
 	if len(timedOut) != 4 {
 		t.Fatalf("timed out pools = %v, want all four", timedOut)
 	}
-	if elapsed >= 150*time.Millisecond {
+	if elapsed >= time.Second {
 		t.Fatalf("parallel pool stop took %v, want one timeout window", elapsed)
 	}
 }

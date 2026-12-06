@@ -1239,15 +1239,32 @@ func TestHmReadResponseExceedsMaxBytes(t *testing.T) {
 func TestHmReadResponseExceedsMaxSentences(t *testing.T) {
 	// Empty sentences are skipped, so a stream of terminators exhausts the
 	// sentence budget without ever producing a !done.
-	empties := bytes.Repeat([]byte{0}, maxMikrotikSentences+1)
+	empties := bytes.Repeat([]byte{0}, maxMikrotikResultSentences+1)
 	c := &mikrotikClient{conn: &nopCloser{readWriter: bytes.NewBuffer(empties)}}
 
 	_, err := c.readResponse()
 	if err == nil {
 		t.Fatal("expected sentence count error")
 	}
-	if !strings.Contains(err.Error(), fmt.Sprintf("response exceeds %d sentences", maxMikrotikSentences)) {
+	if !strings.Contains(err.Error(), fmt.Sprintf("response exceeds %d sentences", maxMikrotikResultSentences)) {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestHmReadResponseAcceptsLargeTableWithinJobBudget(t *testing.T) {
+	var stream bytes.Buffer
+	for i := range 12000 {
+		stream.Write(encodeSentence([]string{"!re", fmt.Sprintf("=index=%d", i)}))
+	}
+	stream.Write(encodeSentence([]string{"!done"}))
+	client := &mikrotikClient{conn: &nopCloser{readWriter: bytes.NewBuffer(stream.Bytes())}}
+
+	resp, err := client.readResponse()
+	if err != nil {
+		t.Fatalf("readResponse: %v", err)
+	}
+	if resp.err != "" || len(resp.sentences) != 12000 {
+		t.Fatalf("response rows = %d err = %q, want 12000 rows and no error", len(resp.sentences), resp.err)
 	}
 }
 
@@ -2104,10 +2121,39 @@ func TestMikrotikTrapWithEmptyFirstLineIsFailure(t *testing.T) {
 	}
 }
 
+func TestMikrotikJobDropsOnlyCommandExceedingResultBytes(t *testing.T) {
+	origBudget := maxMikrotikResultBytes
+	maxMikrotikResultBytes = 90
+	t.Cleanup(func() { maxMikrotikResultBytes = origBudget })
+
+	cmds := mikrotikJobCommands(3)
+	largeRow := append(
+		encodeSentence([]string{"!re", "=index=1", "=pad=" + strings.Repeat("x", 200)}),
+		encodeSentence([]string{"!done"})...,
+	)
+	reply := append(append(okReply(0), largeRow...), okReply(2)...)
+	result, sent := runScriptedMikrotikJob(t, reply, "", cmds)
+
+	if result.Error != "" {
+		t.Fatalf("job error = %q, want later commands to run", result.Error)
+	}
+	if len(sent) != 3 {
+		t.Fatalf("agent sent %d commands, want 3", len(sent))
+	}
+	want := fmt.Sprintf("result exceeds %d bytes", 90)
+	if len(result.CommandFailures) != 1 || result.CommandFailures[0].Command != cmds[1].Command ||
+		result.CommandFailures[0].Message != want {
+		t.Fatalf("failures = %v, want %q for %s", result.CommandFailures, want, cmds[1].Command)
+	}
+	if len(result.Sentences) != 2 || result.Sentences[0].Attributes["index"] != "0" || result.Sentences[1].Attributes["index"] != "2" {
+		t.Fatalf("rows = %v, want commands one and three only", result.Sentences)
+	}
+}
+
 // overCapReply is a complete reply with one more row than readResponse keeps.
 func overCapReply() []byte {
 	var reply bytes.Buffer
-	for i := range maxMikrotikSentences + 1 {
+	for i := range maxMikrotikResultSentences + 1 {
 		reply.Write(encodeSentence([]string{"!re", fmt.Sprintf("=index=%d", i)}))
 	}
 	reply.Write(encodeSentence([]string{"!done"}))
@@ -2124,7 +2170,7 @@ func TestMikrotikOversizedReplyFailsOnlyItsCommand(t *testing.T) {
 	if len(sent) != 2 {
 		t.Fatalf("agent sent %d commands, want 2", len(sent))
 	}
-	want := fmt.Sprintf("response exceeds %d sentences", maxMikrotikSentences)
+	want := fmt.Sprintf("response exceeds %d sentences", maxMikrotikResultSentences)
 	if len(result.CommandFailures) != 1 || result.CommandFailures[0].Command != cmds[0].Command ||
 		result.CommandFailures[0].Message != want {
 		t.Fatalf("failures = %v, want %q for %s", result.CommandFailures, want, cmds[0].Command)
@@ -2248,20 +2294,20 @@ func TestReadWordReadsLargeWordInChunks(t *testing.T) {
 }
 
 // The server counts sentences per result, not per command: two in-cap
-// commands whose rows pass 10,000 combined must not go out as one oversized
+// commands whose rows pass 20,000 combined must not go out as one oversized
 // result. The over-budget command is reported as failed so the server does
-// not mistake a truncated table for a complete roster (issue 199).
+// not mistake a truncated table for a complete roster (issue 224).
 func TestMikrotikResultSentenceBudgetDropsOverBudgetCommand(t *testing.T) {
 	var stream bytes.Buffer
-	rows := func(command string, count int) {
+	rows := func(count int) {
 		for range count {
 			stream.Write(encodeSentence([]string{"!re", "=name=row"}))
 		}
 		stream.Write(encodeSentence([]string{"!done"}))
 	}
-	rows("/dhcp/lease/print", 6000)
-	rows("/ip/arp/print", 6000)
-	rows("/system/identity/print", 10)
+	rows(12000)
+	rows(9000)
+	rows(10)
 
 	origDial := mikrotikDial
 	mikrotikDial = func(context.Context, string, uint32, string, string, bool) (*mikrotikClient, error) {
@@ -2282,10 +2328,10 @@ func TestMikrotikResultSentenceBudgetDropsOverBudgetCommand(t *testing.T) {
 
 	queued := <-out.items
 	result := decodeQueuedResult[*pb.MikrotikResult](t, queued)
-	if len(result.Sentences) != 6010 {
-		t.Fatalf("sentences = %d, want 6010 (first and third commands only)", len(result.Sentences))
+	if len(result.Sentences) != 12010 {
+		t.Fatalf("sentences = %d, want 12010 (first and third commands only)", len(result.Sentences))
 	}
-	for _, sentence := range result.Sentences[6000:] {
+	for _, sentence := range result.Sentences[12000:] {
 		if sentence.Attributes[mikrotikCommandAttr] != "/system/identity/print" {
 			t.Fatalf("tail row tagged %q, want the small third command", sentence.Attributes[mikrotikCommandAttr])
 		}

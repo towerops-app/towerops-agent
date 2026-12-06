@@ -377,11 +377,6 @@ func TestResolveAndSettleInFlight(t *testing.T) {
 	})
 }
 
-func TestUnholdSpooledCountMode(t *testing.T) {
-	s := &session{results: newResultQueue(4)}
-	s.unholdSpooled([]outbound{{sequence: 1}}) // count mode: no-op
-}
-
 func TestRequeueRejectedPaths(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -502,11 +497,6 @@ func TestRequeueRejectedPaths(t *testing.T) {
 	})
 }
 
-func TestRetryResultsEmpty(t *testing.T) {
-	s := &session{results: newResultQueue(4)}
-	s.retryResults(nil) // must not block or panic
-}
-
 func TestResultQueueBatchAndRing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -596,10 +586,9 @@ func TestResultQueueBatchAndRing(t *testing.T) {
 		}
 	})
 
-	t.Run("enqueueAfter drops silently in byte mode", func(t *testing.T) {
+	t.Run("oversized enqueue drops silently in byte mode", func(t *testing.T) {
 		q := newResultQueueForAgentBytes(ctx, 10)
-		q.enqueueAfter(outbound{event: "result", encodedBytes: 100}, 1*time.Millisecond)
-		time.Sleep(50 * time.Millisecond)
+		q.enqueue(outbound{event: "result", encodedBytes: 100})
 		if q.byteUsage.Load() != 0 {
 			t.Error("oversized delayed result must not charge the spool")
 		}
@@ -783,8 +772,9 @@ func TestJobPoolsSnapshots(t *testing.T) {
 	busyPools := &jobPools{snmp: newWorkerPool(1)}
 	defer busyPools.snmp.stop()
 	release := make(chan struct{})
-	busyPools.snmp.submit(context.Background(), func() { <-release })
-	time.Sleep(20 * time.Millisecond)
+	started := make(chan struct{})
+	busyPools.snmp.submit(context.Background(), func() { close(started); <-release })
+	<-started
 	if busyPools.idle() {
 		t.Error("busy pool must not report idle")
 	}
@@ -864,7 +854,7 @@ func loopSession(ctx context.Context, results *resultQueue) (*session, context.C
 		cancel:     cancel,
 		topic:      "agent:cov",
 		writeCh:    make(chan writeRequest, 64),
-		msgCh:      make(chan channelMsg, 16),
+		msgCh:      make(chan channelMsg),
 		errCh:      make(chan error, 8),
 		writeErrCh: make(chan error, 8),
 		notices:    make(chan outbound, 8),
@@ -873,16 +863,25 @@ func loopSession(ctx context.Context, results *resultQueue) (*session, context.C
 	return s, cancel
 }
 
-// runLoopFor sends messages, then cancels and waits for the loop to return.
+// runLoopFor sends messages, then terminates the loop through the same
+// inbound channel. msgCh is unbuffered and FIFO, so once the restart send is
+// received every driven message before it has been handled.
 func runLoopFor(t *testing.T, s *session, cancel context.CancelFunc, drive func()) error {
 	t.Helper()
+	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- s.loop(context.Background()) }()
 	drive()
-	time.Sleep(30 * time.Millisecond)
-	cancel()
+	select {
+	case s.msgCh <- channelMsg{Event: "restart", Topic: s.topic}:
+	case <-time.After(5 * time.Second):
+		t.Fatal("loop did not accept the restart message")
+	}
 	select {
 	case err := <-done:
+		if errors.Is(err, errRestartRequested) {
+			return nil
+		}
 		return err
 	case <-time.After(5 * time.Second):
 		t.Fatal("loop did not exit")
@@ -894,24 +893,10 @@ func TestLoopTrapBranches(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	t.Run("listener stopped", func(t *testing.T) {
-		results := newResultQueueForAgentBytes(ctx, 1<<20)
-		s, end := loopSession(ctx, results)
-		traps := make(chan *pb.SnmpTrap)
-		s.traps = traps
-		if err := runLoopFor(t, s, end, func() { close(traps) }); err != nil &&
-			!errors.Is(err, errSessionCancelled) {
-			t.Fatalf("loop: %v", err)
-		}
-		if s.traps != nil {
-			t.Error("stopped listener must clear s.traps")
-		}
-	})
-
 	t.Run("nil trap ignored", func(t *testing.T) {
 		results := newResultQueueForAgentBytes(ctx, 1<<20)
 		s, end := loopSession(ctx, results)
-		traps := make(chan *pb.SnmpTrap, 2)
+		traps := make(chan *pb.SnmpTrap)
 		s.traps = traps
 		if err := runLoopFor(t, s, end, func() { traps <- nil }); err != nil &&
 			!errors.Is(err, errSessionCancelled) {
@@ -942,7 +927,7 @@ func TestLoopTrapBranches(t *testing.T) {
 	t.Run("oversized trap counts a drop", func(t *testing.T) {
 		results := newResultQueueForAgentBytes(ctx, 4096) // room for the 1KiB room check, not the trap
 		s, end := loopSession(ctx, results)
-		traps := make(chan *pb.SnmpTrap, 2)
+		traps := make(chan *pb.SnmpTrap)
 		s.traps = traps
 		before := trapDroppedTotal.Load()
 		if err := runLoopFor(t, s, end, func() {
@@ -1098,8 +1083,9 @@ func TestDrainSpoolAndResultsDrained(t *testing.T) {
 	t.Run("busy pools block the drain until ctx", func(t *testing.T) {
 		pools := testPools(t)
 		release := make(chan struct{})
-		pools.snmp.submit(context.Background(), func() { <-release })
-		time.Sleep(20 * time.Millisecond)
+		started := make(chan struct{})
+		pools.snmp.submit(context.Background(), func() { close(started); <-release })
+		<-started
 		s := &session{ctx: ctx, pools: pools, results: newResultQueue(4)}
 		drainCtx, drainCancel := context.WithTimeout(ctx, 50*time.Millisecond)
 		defer drainCancel()
