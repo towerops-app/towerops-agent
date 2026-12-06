@@ -2153,11 +2153,20 @@ func TestSendResultCancellationAndDropRateLimit(t *testing.T) {
 	if got := strings.Count(logs.dump(), "ERROR result buffer full - agent overloaded"); got != 1 {
 		t.Fatalf("spool overflow log count = %d, want 1", got)
 	}
+	// The one emitted line must name the job: the anonymous inner report
+	// used to win the rate limit and hide it (issue 197).
+	if !logs.has("job_id=first-overflow") {
+		t.Fatalf("overload log does not name the job\nlogged:\n%s", logs.dump())
+	}
+	droppedBeforeShutdown := out.dropped.Load()
 	stopAgent()
 	sendResult(context.Background(), out, "result", &pb.SnmpResult{JobId: "full-during-shutdown"}, "full-during-shutdown")
 	sendResult(sessionCtx, out, "result", &pb.SnmpResult{JobId: "cancelled-during-shutdown"}, "cancelled-during-shutdown")
 	if !logs.has("DEBUG result dropped, agent stopped") {
 		t.Fatal("agent shutdown result drop was not logged at debug level")
+	}
+	if got := out.dropped.Load() - droppedBeforeShutdown; got != 0 {
+		t.Fatalf("drops after agent stop counted %d, want 0", got)
 	}
 }
 
