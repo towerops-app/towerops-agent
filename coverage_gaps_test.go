@@ -75,7 +75,6 @@ func TestJoinWriteError(t *testing.T) {
 		ctx:   context.Background(),
 		topic: "agent:cov",
 		ws:    ws,
-		v2:    true,
 	}
 	if err := s.join("token"); err == nil {
 		t.Fatal("join must surface the write error")
@@ -89,7 +88,6 @@ func TestJoinReplyCapabilities(t *testing.T) {
 		topic:           "agent:cov",
 		msgCh:           make(chan channelMsg, 1),
 		errCh:           make(chan error, 1),
-		v2:              true,
 	}
 	payload, _ := json.Marshal(map[string]any{
 		"status": "ok",
@@ -114,24 +112,17 @@ func TestJoinReplyCapabilities(t *testing.T) {
 	}
 }
 
-func TestMarshalPhoenixEnvelopeV1(t *testing.T) {
+func TestMarshalPhoenixEnvelopeText(t *testing.T) {
 	ref := "7"
 	buf, data, binary, err := marshalPhoenixEnvelope(
-		"agent:cov", "result", "j1", []byte(`{"a":1}`), &ref, false, false)
+		"agent:cov", "result", "j1", []byte(`{"a":1}`), &ref, false)
 	if err != nil || data == nil || buf == nil {
-		t.Fatalf("v1 envelope: %v", err)
+		t.Fatalf("text envelope: %v", err)
 	}
 	if binary {
-		t.Error("v1 envelope is never binary")
+		t.Error("text envelope is never binary")
 	}
 	putFrameBuffer(buf)
-
-	// The V2 dispatcher on a legacy session emits the same JSON frame.
-	buf2, data2 := marshalChannelFrame("agent:cov", "result", json.RawMessage(`{"a":1}`), &ref)
-	if data2 == nil {
-		t.Error("legacy session must produce a JSON frame")
-	}
-	putFrameBuffer(buf2)
 }
 
 func TestQueueResultFrameSessionError(t *testing.T) {

@@ -131,8 +131,9 @@ func encodePhoenixV2Text(topic, event, joinRef string, ref *string, payload []by
 }
 
 // decodePhoenixMessage decodes one complete websocket message according to its
-// websocket type. Text supports both V2 arrays and the legacy V1 object while
-// the agent negotiates an endpoint; binary frames follow Phoenix serializer V2.
+// websocket type. Text frames are V2 arrays; a JSON object still decodes for
+// tolerance, since the server may send hand-built object frames in tests.
+// Binary frames follow Phoenix serializer V2.
 func decodePhoenixMessage(kind websocket.MessageType, data []byte) (channelMsg, error) {
 	switch kind {
 	case websocket.MessageText:
@@ -341,10 +342,10 @@ func encodeResultBatch(results []outbound) *pb.AgentResultBatch {
 // bytes; a legacy server would use the binary-envelope JSON object.
 func decodeResultAck(msg channelMsg) (uint64, bool) {
 	var ack pb.AgentResultAck
-	// The lane follows the inbound frame kind, not session.v2: v2 marks the
-	// always-on V2 *framing*, while a server that has not confirmed
-	// result_ack_v1 (or runs a V1 serializer) still delivers the ack as a
-	// text frame whose payload is %{binary: base64}.
+	// The lane follows the inbound frame kind: a server that has confirmed
+	// result_ack_v1 sends raw protobuf in a binary frame, while one that
+	// has not still delivers the ack as a text frame whose payload is
+	// %{binary: base64}.
 	if !decodeCapabilityPayload(msg.Binary, "result_ack", msg.Payload, &ack) {
 		return 0, false
 	}
