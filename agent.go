@@ -203,6 +203,8 @@ func runAgentWithScheduling(
 	traps <-chan *pb.SnmpTrap,
 ) {
 	results := newResultQueueForAgentBytes(ctx, resultSpoolByteLimit())
+	activeResultQueue.Store(results)
+	defer activeResultQueue.Store(nil)
 	stopJobSummary := startJobSummaryLogger(ctx)
 	defer stopJobSummary()
 	// backoff is the ceiling the next retry draws under, not the wait
