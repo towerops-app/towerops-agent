@@ -86,6 +86,11 @@ func installPoolLoadSnapshotHook(pools *jobPools) {
 	poolLoadSnapshotHook.Store(&snapshot)
 }
 
+// activeResultQueue publishes the process-wide result spool so the debug
+// listener can report its depth and usage even between sessions, following
+// the poolLoadSnapshotHook pattern. The heartbeat passes its queue directly.
+var activeResultQueue atomic.Pointer[resultQueue]
+
 // heartbeatMetrics composes the process counter snapshot with the active
 // spool, pool and inventory-capacity figures the heartbeat reports.
 func heartbeatMetrics(results *resultQueue) metricsSnapshot {

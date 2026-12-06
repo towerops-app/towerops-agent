@@ -4,7 +4,11 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -100,3 +104,58 @@ func TestStartDebugServerServesMetrics(t *testing.T) {
 		}
 	}
 }
+
+// The debug listener reports the live spool: before the fix it rendered only
+// the process counter snapshot, so spool_depth and spool_bytes always read
+// zero exactly when an operator needed them (issue 172).
+func TestDebugServerMetricsReportsLiveSpool(t *testing.T) {
+	results := newResultQueueForAgentBytes(context.Background(), 1<<20)
+	if !results.enqueue(outbound{event: "result", payload: json.RawMessage("0123456789")}) {
+		t.Fatal("seed enqueue failed")
+	}
+	if !results.enqueue(outbound{event: "result", payload: json.RawMessage("0123456789")}) {
+		t.Fatal("seed enqueue failed")
+	}
+	prev := activeResultQueue.Load()
+	activeResultQueue.Store(results)
+	t.Cleanup(func() { activeResultQueue.Store(prev) })
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("no loopback listener: %v", err)
+	}
+	port := ln.Addr().String()
+	_ = ln.Close()
+	closer, err := startDebugServer(port, nil)
+	if err != nil {
+		t.Fatalf("startDebugServer: %v", err)
+	}
+	defer closer()
+
+	resp, err := http.Get("http://" + port + "/metrics")
+	if err != nil {
+		t.Fatalf("metrics request: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read metrics: %v", err)
+	}
+	text := string(body)
+	wantDepth := results.depth.Load()
+	wantBytes := uint64(results.byteUsage.Load())
+	for _, expected := range []string{
+		fmt.Sprintf("spool_depth %d\n", wantDepth),
+		fmt.Sprintf("spool_bytes %d\n", wantBytes),
+		"spool_limit_bytes ",
+		"inventory_capacity_devices ",
+	} {
+		if !strings.Contains(text, expected) {
+			t.Fatalf("metrics response missing %q:\n%s", expected, text)
+		}
+	}
+	if wantDepth == 0 || wantBytes == 0 {
+		t.Fatal("test setup produced an empty spool")
+	}
+}
+
