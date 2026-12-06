@@ -507,10 +507,13 @@ func buildSnmpResultFrames(
 			}
 			continue
 		}
-		// The bucket alone exceeds a frame: pack only the entries that fit
-		// into a dedicated frame and flag the root as truncated. The shared GET
-		// bucket has no walk root to name, so it reports a sentinel — silently
-		// dropping its overflow would ship a result that looks complete.
+		// The bucket alone exceeds a frame: pack the leading prefix of the
+		// table in numeric OID order into a dedicated frame and flag the root
+		// as truncated. Map order would scatter the survivors across rows and
+		// flap them from poll to poll (issue 204); a sorted prefix keeps whole
+		// leading columns and is deterministic. The shared GET bucket has no
+		// walk root to name, so it reports a sentinel — silently dropping its
+		// overflow would ship a result that looks complete.
 		label := bucket.label
 		if label == "" {
 			// The shared GET bucket has no OID-shaped root the server can
@@ -529,14 +532,28 @@ func buildSnmpResultFrames(
 			flush()
 		}
 		frameDuration += bucket.duration
-		dropped := 0
-		for k, v := range bucket.values {
-			entry := oidEntrySize(k, v)
-			if frameSize+entry > maxDecoded || len(frame.OidValues) == maxResultOIDValues {
-				dropped++
-				continue
+		keys := make([]string, 0, len(bucket.values))
+		for k := range bucket.values {
+			keys = append(keys, k)
+		}
+		slices.SortFunc(keys, func(a, b string) int {
+			switch {
+			case snmpOIDLess(a, b):
+				return -1
+			case snmpOIDLess(b, a):
+				return 1
+			default:
+				return 0
 			}
-			frame.OidValues[k] = v
+		})
+		dropped := 0
+		for _, k := range keys {
+			entry := oidEntrySize(k, bucket.values[k])
+			if frameSize+entry > maxDecoded || len(frame.OidValues) == maxResultOIDValues {
+				dropped = len(keys) - len(frame.OidValues)
+				break
+			}
+			frame.OidValues[k] = bucket.values[k]
 			frameSize += entry
 		}
 		slog.Debug("snmp result truncated to fit max_result_bytes",

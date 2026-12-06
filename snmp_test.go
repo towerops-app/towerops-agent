@@ -621,6 +621,46 @@ func TestExecuteSnmpJobErrorMessageBounded(t *testing.T) {
 	}
 }
 
+// Issue 204: truncating an oversized bucket keeps a deterministic leading
+// prefix of the table in numeric OID order, not a random scatter of rows.
+func TestSnmpResultTruncationKeepsLeadingOIDPrefix(t *testing.T) {
+	values := make(map[string]string, 4000)
+	value := strings.Repeat("x", 64)
+	root := "1.3.6.1.2.1.99"
+	for i := range 2000 {
+		values[root+".1."+strconv.Itoa(i)] = value
+		values[root+".2."+strconv.Itoa(i)] = value
+	}
+	job := &pb.AgentJob{JobId: "truncated-prefix", MaxResultBytes: 160 << 10}
+	buckets := []snmpResultBucket{{label: root, values: values, completed: true}}
+
+	first := buildSnmpResultFrames(job, buckets, false)
+	second := buildSnmpResultFrames(job, buckets, false)
+	if len(first) != 1 || len(second) != 1 {
+		t.Fatalf("frames = %d/%d, want one truncated frame each", len(first), len(second))
+	}
+	if len(first[0].OidValues) == 0 || len(first[0].OidValues) == len(values) {
+		t.Fatalf("kept %d of %d entries, want a strict subset", len(first[0].OidValues), len(values))
+	}
+	if len(first[0].OidValues) != len(second[0].OidValues) {
+		t.Fatalf("two truncations kept %d and %d entries", len(first[0].OidValues), len(second[0].OidValues))
+	}
+	for k := range first[0].OidValues {
+		if _, ok := second[0].OidValues[k]; !ok {
+			t.Fatalf("kept key %s missing from the second truncation", k)
+		}
+	}
+	// Every kept key sorts before every dropped key: column .1. completes
+	// before any of column .2. appears.
+	for kept := range first[0].OidValues {
+		for k := range values {
+			if _, isKept := first[0].OidValues[k]; !isKept && snmpOIDLess(k, kept) {
+				t.Errorf("dropped key %s sorts before kept key %s", k, kept)
+			}
+		}
+	}
+}
+
 func TestSnmpValueToString(t *testing.T) {
 	tests := []struct {
 		name string
