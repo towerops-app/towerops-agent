@@ -342,6 +342,13 @@ Towerops, that its SNMP credentials are correct, and that the agent shows as
 connected on the Agents page. Run with `TOWEROPS_LOG_LEVEL=debug` to see
 per-job detail.
 
+**Throughput tests fail or need iperf3.** Measuring against an iperf3
+server requires `iperf3` on the agent's PATH: the published container image
+includes it, but a standalone binary install must add it from the
+distribution's package manager. Without it the agent falls back to a plain
+TCP measurement that only works against endpoints streaming data on connect
+and reports a clear failure otherwise.
+
 **Host key store error at startup.** Check that the
 `TOWEROPS_HOST_KEYS_FILE` path is readable and its directory is writable. In
 the published image, `/data` must be mounted persistently and the path should

@@ -416,14 +416,64 @@ func TestThroughputFallbackReadDeadline(t *testing.T) {
 		connectTimeout: time.Second,
 	}
 	start := time.Now()
-	if err := measureThroughputTCP(context.Background(), cfg, result); err != nil {
-		t.Fatalf("measureThroughputTCP: %v", err)
+	err = measureThroughputTCP(context.Background(), cfg, result)
+	if err == nil || !strings.Contains(err.Error(), "iperf3") {
+		t.Fatalf("measureThroughputTCP = %v, want a no-data error naming iperf3", err)
 	}
 	if elapsed := time.Since(start); elapsed > 3*time.Second {
 		t.Errorf("measurement took %v, want roughly the 150ms duration", elapsed)
 	}
 	if result.ThroughputMbps != 0 {
 		t.Errorf("throughput_mbps = %v, want 0 from a silent server", result.ThroughputMbps)
+	}
+}
+
+// Without iperf3 the fallback dials fine but the server never streams: an
+// iperf3 server waits for its control exchange. The job must report a clear
+// failure, not 0 Mbps as a success (issue 171).
+func TestThroughputFallbackSilentServerReportsFailure(t *testing.T) {
+	stubIperf3(t, "")
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				<-done // hold the connection open, never write
+			}()
+		}
+	}()
+
+	addr := ln.Addr().(*net.TCPAddr)
+	job := &pb.AgentJob{
+		JobId:    "job-tp-silent",
+		DeviceId: "dev-1",
+		JobType:  pb.JobType_THROUGHPUT_TEST,
+		ThroughputTest: &pb.ThroughputTestJob{
+			Target:           addr.IP.String(),
+			Port:             uint32(addr.Port),
+			DurationSeconds:  1,
+			ConnectTimeoutMs: 2000,
+		},
+	}
+	out := testQueue()
+	executeThroughputJob(context.Background(), job, out)
+
+	result := wantResult[*pb.ThroughputTestResult](t, out, "throughput_test_result", 5*time.Second)
+	if result.Ok {
+		t.Fatalf("silent server reported ok with %v Mbps", result.ThroughputMbps)
+	}
+	if !strings.Contains(result.ErrorMessage, "iperf3") {
+		t.Errorf("error_message = %q, want it to name iperf3", result.ErrorMessage)
 	}
 }
 
@@ -922,8 +972,9 @@ func TestMeasureThroughputConnReadBranches(t *testing.T) {
 func TestMeasureThroughputConnNonpositiveDuration(t *testing.T) {
 	cfg := throughputFallbackConfig()
 	cfg.duration = -time.Nanosecond
-	if err := measureThroughputConn(context.Background(), cfg, &throughputScriptConn{}, &pb.ThroughputTestResult{}); err != nil {
-		t.Fatalf("nonpositive duration: %v", err)
+	err := measureThroughputConn(context.Background(), cfg, &throughputScriptConn{}, &pb.ThroughputTestResult{})
+	if err == nil || !strings.Contains(err.Error(), "no data received") {
+		t.Fatalf("nonpositive duration reads nothing and must report it: %v", err)
 	}
 }
 
