@@ -96,6 +96,42 @@ func TestInventoryFullSyncAppliesAtomically(t *testing.T) {
 	}
 }
 
+// TestInventoryFullSyncAssemblyIsPerPools pins ownership of chunked assembly
+// state: two poller pool sets interleave chunks without merging each other's
+// schedules.
+func TestInventoryFullSyncAssemblyIsPerPools(t *testing.T) {
+	pools1, scheduler1, results1 := capacityTestRig(t)
+	pools2, scheduler2, results2 := capacityTestRig(t)
+
+	for _, step := range []struct {
+		pools     *jobPools
+		scheduler *recurringScheduler
+		results   *resultQueue
+		jobID     string
+		chunk     uint32
+	}{
+		{pools1, scheduler1, results1, "one-job", 1},
+		{pools2, scheduler2, results2, "two-job", 1},
+		{pools1, scheduler1, results1, "", 2},
+		{pools2, scheduler2, results2, "", 2},
+	} {
+		update := &pb.AgentInventoryUpdate{
+			Revision: 3, FullSync: true, ChunkIndex: step.chunk, ChunkCount: 2,
+		}
+		if step.jobID != "" {
+			update.Upserts = []*pb.AgentJob{{JobId: step.jobID, IntervalSeconds: 300}}
+		}
+		applyInventoryUpdate(step.pools, step.scheduler, update, step.results)
+	}
+
+	if len(scheduler1.jobs) != 1 || scheduler1.jobs["one-job"] == nil {
+		t.Fatalf("first pools schedule = %v, want only one-job", scheduler1.jobs)
+	}
+	if len(scheduler2.jobs) != 1 || scheduler2.jobs["two-job"] == nil {
+		t.Fatalf("second pools schedule = %v, want only two-job", scheduler2.jobs)
+	}
+}
+
 // TestInventoryIncrementalUpsertPreservesUnchanged verifies a per-device
 // update replaces only the named assignment and keeps the rest.
 func TestInventoryIncrementalUpsertPreservesUnchanged(t *testing.T) {
@@ -203,7 +239,7 @@ drained:
 		t.Fatalf("refusal notices = %d, want exactly 1", notices)
 	}
 
-	assembler := poolsInventoryAssembler(pools)
+	assembler := pools.inventoryAssembly
 	assembler.mu.Lock()
 	heldBytes := assembler.bytes
 	heldChunks := len(assembler.upserts) + len(assembler.upsertChecks) +

@@ -23,14 +23,17 @@ type jobPools struct {
 	// One throughput worker: the job type is single-flight per agent (a
 	// second job is refused AGENT_BUSY, not queued), so the pool exists only
 	// for panic recovery and drain tracking, not concurrency.
-	throughput      *workerPool
-	notices         chan outbound
-	scheduler       *recurringScheduler
-	targets         *targetGates
+	throughput *workerPool
+	notices    chan outbound
+	scheduler  *recurringScheduler
+	targets    *targetGates
 	// pingEngine is owned by this poller: it starts in newProcessPoller and
 	// is shut down inside stop(), so a rebuilt poller never shares an engine
 	// with the one still draining.
 	pingEngine *pingEngine
+	// inventoryAssembly buffers this poller's chunked full sync. It has the
+	// same lifetime as the pools, so a rebuild cannot inherit a partial sync.
+	inventoryAssembly *inventoryAssembler
 
 	// stopAccepting is set during a self-update drain so the session refuses
 	// new job and check submissions while the spool flushes. In-flight work

@@ -70,7 +70,6 @@ type pingEngine struct {
 	// waiterIndex maps a registered echo waiter to its owning job and probe
 	// index, so a routed reply is O(1) to dispatch.
 	waiterIndex map[*pingWaiter]pingProbeRef
-	seq         uint64
 
 	submit   chan *pingJob
 	events   chan pingSocketEvent
@@ -287,7 +286,6 @@ func selectPingNetwork(isIPv4 bool) (string, bool) {
 // its own reply window closes.
 type pingEvent struct {
 	at    time.Time
-	seq   uint64
 	job   *pingJob
 	send  bool // true = send probe; false = probe reply window expired
 	probe int
@@ -370,10 +368,8 @@ func (e *pingEngine) enqueueJob(pj *pingJob) {
 		// skip them entirely under about a second, so a healthy device
 		// reported steady loss at low timeouts (issue 5161).
 		at := now.Add(time.Duration(i*pingProbeSpacingMs) * time.Millisecond)
-		e.seq++
-		heap.Push(&e.heap, pingEvent{at: at, seq: e.seq, job: pj, send: true, probe: i})
-		e.seq++
-		heap.Push(&e.heap, pingEvent{at: at.Add(timeout), seq: e.seq, job: pj, send: false, probe: i})
+		heap.Push(&e.heap, pingEvent{at: at, job: pj, send: true, probe: i})
+		heap.Push(&e.heap, pingEvent{at: at.Add(timeout), job: pj, send: false, probe: i})
 	}
 	e.resetTimerLocked()
 }

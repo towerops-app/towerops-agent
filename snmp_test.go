@@ -1236,6 +1236,14 @@ func bulkTable(table map[string]*gosnmp.SnmpPacket) func([]string, uint8, uint32
 	}
 }
 
+// nextTable adapts a scripted table to the single-OID GETNEXT walker tests.
+func nextTable(table map[string]*gosnmp.SnmpPacket) func([]string) (*gosnmp.SnmpPacket, error) {
+	bulk := bulkTable(table)
+	return func(oids []string) (*gosnmp.SnmpPacket, error) {
+		return bulk(oids, 0, 0)
+	}
+}
+
 func TestExecuteSnmpJob(t *testing.T) {
 	t.Run("nil device", func(t *testing.T) {
 		ch := newResultQueue(1)
@@ -2394,21 +2402,20 @@ func TestExecuteSnmpJobWalkSkipsSentinelPDUs(t *testing.T) {
 // gosnmp's walk functions returned a nil error when the device answered with
 // an error status, so walks ending in genErr/tooBig/authorizationError/
 // resourceUnavailable were reported complete and the server pruned rows the
-// agent never collected. snmpWalkAll must fail the root instead, keeping the
+// agent never collected. snmpWalkV1 must fail the root instead, keeping the
 // best-effort varbinds for the partial bucket.
-func TestSnmpWalkAllErrorStatusFailsWalk(t *testing.T) {
+func TestSnmpWalkV1ErrorStatusFailsWalk(t *testing.T) {
 	const root = ".1.3.6.1.2.1.2"
 	for _, status := range []gosnmp.SNMPError{
 		gosnmp.GenErr,
 		gosnmp.TooBig,
 		gosnmp.AuthorizationError,
 		gosnmp.ResourceUnavailable,
-		gosnmp.NoSuchName, // v2c GETBULK has no noSuchName end marker
 	} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			requests := 0
 			mock := &mockSnmpQuerier{
-				getBulkFunc: func(oids []string, _ uint8, _ uint32) (*gosnmp.SnmpPacket, error) {
+				nextFunc: func(oids []string) (*gosnmp.SnmpPacket, error) {
 					requests++
 					if requests == 1 {
 						return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{
@@ -2423,7 +2430,7 @@ func TestSnmpWalkAllErrorStatusFailsWalk(t *testing.T) {
 					}, nil
 				},
 			}
-			results, err := snmpWalkAll(context.Background(), mock, root, false)
+			results, err := snmpWalkV1(context.Background(), mock, root)
 			if err == nil {
 				t.Fatalf("%v walk returned nil error; it must fail the root", status)
 			}
@@ -2439,7 +2446,7 @@ func TestSnmpWalkAllErrorStatusFailsWalk(t *testing.T) {
 
 // SNMPv1 walks end on noSuchName — the normal top-of-MIB marker — and every
 // other error status must fail them.
-func TestSnmpWalkAllV1Statuses(t *testing.T) {
+func TestSnmpWalkV1V1Statuses(t *testing.T) {
 	const root = ".1.3.6.1.2.1.2"
 	t.Run("noSuchName ends the walk cleanly", func(t *testing.T) {
 		requests := 0
@@ -2458,7 +2465,7 @@ func TestSnmpWalkAllV1Statuses(t *testing.T) {
 				}, nil
 			},
 		}
-		results, err := snmpWalkAll(context.Background(), mock, root, true)
+		results, err := snmpWalkV1(context.Background(), mock, root)
 		if err != nil {
 			t.Fatalf("v1 noSuchName walk = %v, want a clean end", err)
 		}
@@ -2480,7 +2487,7 @@ func TestSnmpWalkAllV1Statuses(t *testing.T) {
 				}, nil
 			},
 		}
-		if _, err := snmpWalkAll(context.Background(), mock, root, true); err == nil {
+		if _, err := snmpWalkV1(context.Background(), mock, root); err == nil {
 			t.Fatal("v1 genErr walk returned nil error; it must fail the root")
 		}
 	})
@@ -2488,23 +2495,23 @@ func TestSnmpWalkAllV1Statuses(t *testing.T) {
 
 // gosnmp reported a walk complete when the device answered with an empty
 // varbind list; that is not a valid walk end and must fail the root.
-func TestSnmpWalkAllEmptyVarbindListFails(t *testing.T) {
+func TestSnmpWalkV1EmptyVarbindListFails(t *testing.T) {
 	mock := &mockSnmpQuerier{
-		getBulkFunc: func([]string, uint8, uint32) (*gosnmp.SnmpPacket, error) {
+		nextFunc: func([]string) (*gosnmp.SnmpPacket, error) {
 			return &gosnmp.SnmpPacket{}, nil
 		},
 	}
-	if _, err := snmpWalkAll(context.Background(), mock, ".1.3.6.1.2.1.2", false); err == nil {
+	if _, err := snmpWalkV1(context.Background(), mock, ".1.3.6.1.2.1.2"); err == nil {
 		t.Fatal("empty varbind list returned nil error; it must fail the root")
 	}
 }
 
 // A GETBULK response can span past the subtree: the walk ends cleanly there
 // and the trailing varbind is not collected.
-func TestSnmpWalkAllEndsOutsideSubtree(t *testing.T) {
+func TestSnmpWalkV1EndsOutsideSubtree(t *testing.T) {
 	const root = ".1.3.6.1.2.1.2"
 	mock := &mockSnmpQuerier{
-		getBulkFunc: bulkTable(map[string]*gosnmp.SnmpPacket{
+		nextFunc: nextTable(map[string]*gosnmp.SnmpPacket{
 			root: {Variables: []gosnmp.SnmpPDU{
 				{Name: root + ".1", Type: gosnmp.Integer, Value: 1},
 				{Name: root + ".2", Type: gosnmp.Integer, Value: 2},
@@ -2512,7 +2519,7 @@ func TestSnmpWalkAllEndsOutsideSubtree(t *testing.T) {
 			}},
 		}),
 	}
-	results, err := snmpWalkAll(context.Background(), mock, root, false)
+	results, err := snmpWalkV1(context.Background(), mock, root)
 	if err != nil {
 		t.Fatalf("walk = %v, want completion at the subtree edge", err)
 	}
@@ -2523,7 +2530,7 @@ func TestSnmpWalkAllEndsOutsideSubtree(t *testing.T) {
 
 // A root that names a leaf cannot be discovered with GETNEXT/GETBULK: the
 // first answer escapes the subtree and the loop falls back to one exact GET.
-func TestSnmpWalkAllLeafRootUsesExactGet(t *testing.T) {
+func TestSnmpWalkV1LeafRootUsesExactGet(t *testing.T) {
 	const root = ".1.3.6.1.2.1.1.5.0"
 	gets := 0
 	mock := &mockSnmpQuerier{
@@ -2533,14 +2540,14 @@ func TestSnmpWalkAllLeafRootUsesExactGet(t *testing.T) {
 				Name: root, Type: gosnmp.OctetString, Value: []byte("agent"),
 			}}}, nil
 		},
-		getBulkFunc: func([]string, uint8, uint32) (*gosnmp.SnmpPacket, error) {
+		nextFunc: func([]string) (*gosnmp.SnmpPacket, error) {
 			// The next object past the leaf: outside the one-OID subtree.
 			return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{
 				{Name: ".1.3.6.1.2.1.1.6.0", Type: gosnmp.Integer, Value: 42},
 			}}, nil
 		},
 	}
-	results, err := snmpWalkAll(context.Background(), mock, root, false)
+	results, err := snmpWalkV1(context.Background(), mock, root)
 	if err != nil {
 		t.Fatalf("leaf walk = %v, want the root itself collected", err)
 	}
@@ -2554,7 +2561,7 @@ func TestSnmpWalkAllLeafRootUsesExactGet(t *testing.T) {
 
 // A device that repeats or winds back OIDs would walk forever; the loop must
 // fail the root instead.
-func TestSnmpWalkAllRejectsNonIncreasingOID(t *testing.T) {
+func TestSnmpWalkV1RejectsNonIncreasingOID(t *testing.T) {
 	const root = ".1.3.6.1.2.1.2"
 	for _, tt := range []struct {
 		name string
@@ -2571,11 +2578,11 @@ func TestSnmpWalkAllRejectsNonIncreasingOID(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			mock := &mockSnmpQuerier{
-				getBulkFunc: bulkTable(map[string]*gosnmp.SnmpPacket{
+				nextFunc: nextTable(map[string]*gosnmp.SnmpPacket{
 					root: {Variables: tt.pdus},
 				}),
 			}
-			if _, err := snmpWalkAll(context.Background(), mock, root, false); err == nil || !strings.Contains(err.Error(), "non-increasing") {
+			if _, err := snmpWalkV1(context.Background(), mock, root); err == nil || !strings.Contains(err.Error(), "non-increasing") {
 				t.Fatalf("walk error = %v, want a non-increasing OID failure", err)
 			}
 		})
@@ -2583,34 +2590,17 @@ func TestSnmpWalkAllRejectsNonIncreasingOID(t *testing.T) {
 }
 
 // A cancelled context must stop the walk before another request is sent.
-func TestSnmpWalkAllCancelledContext(t *testing.T) {
+func TestSnmpWalkV1CancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	mock := &mockSnmpQuerier{
-		getBulkFunc: func([]string, uint8, uint32) (*gosnmp.SnmpPacket, error) {
+		nextFunc: func([]string) (*gosnmp.SnmpPacket, error) {
 			t.Error("walk sent a request after cancellation")
 			return endOfMibViewPacket(".1.3.6.1"), nil
 		},
 	}
-	if _, err := snmpWalkAll(ctx, mock, ".1.3.6.1.2", false); !errors.Is(err, context.Canceled) {
+	if _, err := snmpWalkV1(ctx, mock, ".1.3.6.1.2"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("walk error = %v, want context.Canceled", err)
-	}
-}
-
-func TestSnmpWalkAllGetBulkParameters(t *testing.T) {
-	var gotNonRepeaters uint8
-	var gotMaxRepetitions uint32
-	mock := &mockSnmpQuerier{
-		getBulkFunc: func(oids []string, nonRepeaters uint8, maxRepetitions uint32) (*gosnmp.SnmpPacket, error) {
-			gotNonRepeaters, gotMaxRepetitions = nonRepeaters, maxRepetitions
-			return endOfMibViewPacket(oids[0]), nil
-		},
-	}
-	if _, err := snmpWalkAll(context.Background(), mock, ".1.3.6.1.2.1.2", false); err != nil {
-		t.Fatalf("walk: %v", err)
-	}
-	if gotNonRepeaters != 0 || gotMaxRepetitions != snmpMaxRepetitions {
-		t.Errorf("GetBulk parameters = (%d, %d), want (0, %d)", gotNonRepeaters, gotMaxRepetitions, snmpMaxRepetitions)
 	}
 }
 
@@ -2677,22 +2667,22 @@ func TestExecuteSnmpJobWalkErrorStatusNeverCompletes(t *testing.T) {
 
 // An empty or dot root falls back to the internet subtree, mirroring
 // gosnmp's convention.
-func TestSnmpWalkAllEmptyRootWalksInternetSubtree(t *testing.T) {
+func TestSnmpWalkV1EmptyRootWalksInternetSubtree(t *testing.T) {
 	for _, rootOid := range []string{"", "."} {
 		t.Run("root="+rootOid, func(t *testing.T) {
 			mock := &mockSnmpQuerier{
-				getBulkFunc: bulkTable(map[string]*gosnmp.SnmpPacket{
+				nextFunc: nextTable(map[string]*gosnmp.SnmpPacket{
 					".1.3.6.1": {Variables: []gosnmp.SnmpPDU{
 						{Name: ".1.3.6.1.2.1.1", Type: gosnmp.Integer, Value: 1},
 					}},
 				}),
 			}
-			results, err := snmpWalkAll(context.Background(), mock, rootOid, false)
+			results, err := snmpWalkV1(context.Background(), mock, rootOid)
 			if err != nil {
 				t.Fatalf("walk: %v", err)
 			}
-			if len(mock.bulkRequests) == 0 || mock.bulkRequests[0] != ".1.3.6.1" {
-				t.Fatalf("first request = %v, want [.1.3.6.1]", mock.bulkRequests)
+			if len(mock.nextRequests) == 0 || mock.nextRequests[0] != ".1.3.6.1" {
+				t.Fatalf("first request = %v, want [.1.3.6.1]", mock.nextRequests)
 			}
 			if len(results) != 1 || results[0].Name != ".1.3.6.1.2.1.1" {
 				t.Errorf("collected = %v, want the internet-subtree varbind", results)
@@ -2701,13 +2691,66 @@ func TestSnmpWalkAllEmptyRootWalksInternetSubtree(t *testing.T) {
 	}
 }
 
-// Non-numeric arcs fall back to a lexical comparison instead of panicking.
-func TestSnmpOIDLessNonNumericArcs(t *testing.T) {
-	if snmpOIDLess(".1.3.x", ".1.3.5") {
-		t.Error(`snmpOIDLess(".1.3.x", ".1.3.5") = true, want lexical "x" > "5"`)
+func TestSnmpOIDLess(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want bool
+	}{
+		{"", "", false},
+		{"", ".1", true},
+		{".1", "", false},
+		{"abc", "abd", true},
+		{"abd", "abc", false},
+		{"same", "same", false},
+		{".1.2", ".1.10", true},
+		{".1.10", ".1.2", false},
+		{".1.2", ".1.2", false},
+		{".1.2", ".1.2.3", true},
+		{".1.2.3", ".1.2", false},
+		{".1.3.x", ".1.3.5", false},
+		{".1.3.5", ".1.3.x", true},
+		{".1.3.6.1.x", ".1.3.6.1.y", true},
+		{".x.10", ".x.2", false},
+		{".9999999999999999999999", ".1", false},
 	}
-	if !snmpOIDLess(".1.3.5", ".1.3.x") {
-		t.Error(`snmpOIDLess(".1.3.5", ".1.3.x") = false, want lexical "5" < "x"`)
+	for _, c := range cases {
+		if got := snmpOIDLess(c.a, c.b); got != c.want {
+			t.Errorf("snmpOIDLess(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
+		}
+	}
+}
+
+func TestParseOIDArc(t *testing.T) {
+	for _, arc := range []string{"0", "9", "18446744073709551615"} {
+		if _, ok := parseOIDArc(arc); !ok {
+			t.Errorf("parseOIDArc(%q) rejected a valid arc", arc)
+		}
+	}
+	for _, arc := range []string{"", "x", "12a4", "18446744073709551616", "100000000000000000000", "1234567890123456789012345"} {
+		if _, ok := parseOIDArc(arc); ok {
+			t.Errorf("parseOIDArc(%q) accepted an invalid or overflowing arc", arc)
+		}
+	}
+}
+
+func TestNextOIDArc(t *testing.T) {
+	for _, tc := range []struct {
+		oid      string
+		at       int
+		wantArc  string
+		wantNext int
+	}{
+		{".1.2", 9, "", 9},
+		{"1.2.3", 2, "2", 4},
+		{"123", 0, "123", 3},
+		{".1.30.400", 3, "30", 6},
+		{"1.30", 4, "", 4},
+		{"1.30", 5, "", 5},
+	} {
+		arc, next := nextOIDArc(tc.oid, tc.at)
+		if arc != tc.wantArc || next != tc.wantNext {
+			t.Errorf("nextOIDArc(%q, %d) = %q, %d; want %q, %d", tc.oid, tc.at, arc, next, tc.wantArc, tc.wantNext)
+		}
 	}
 }
 
@@ -2761,7 +2804,7 @@ func TestExecuteSnmpJobCancelBetweenWalkRoots(t *testing.T) {
 }
 
 // A Null varbind inside the subtree — a device quirk distinct from the v2
-// sentinel classes, which end the walk inside snmpWalkAll — reaches the
+// sentinel classes, which end the walk inside snmpWalkV1 — reaches the
 // result filter and must be dropped rather than recorded as a value.
 func TestExecuteSnmpJobWalkDropsNullVarbinds(t *testing.T) {
 	orig := snmpDial

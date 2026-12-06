@@ -17,32 +17,31 @@ import (
 // A leaf root that is the last object in the device's MIB view: the first
 // GETNEXT/GETBULK answers end-of-view (v1: noSuchName) instead of escaping
 // the subtree, and the walk must still fall back to one exact GET.
-func TestSnmpWalkAllLeafRootAtEndOfMibUsesExactGet(t *testing.T) {
+func TestSnmpWalkV1LeafRootAtEndOfMibUsesExactGet(t *testing.T) {
 	const root = ".1.3.6.1.4.1.9999.1.0"
 	leaf := func([]string) (*gosnmp.SnmpPacket, error) {
 		return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{{
 			Name: root, Type: gosnmp.Integer, Value: 7,
 		}}}, nil
 	}
-	bulkAnswer := func(typ gosnmp.Asn1BER) func([]string, uint8, uint32) (*gosnmp.SnmpPacket, error) {
-		return func([]string, uint8, uint32) (*gosnmp.SnmpPacket, error) {
+	nextAnswer := func(typ gosnmp.Asn1BER) func([]string) (*gosnmp.SnmpPacket, error) {
+		return func([]string) (*gosnmp.SnmpPacket, error) {
 			return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{{Name: root, Type: typ}}}, nil
 		}
 	}
 	cases := []struct {
 		name string
-		v1   bool
 		mock *mockSnmpQuerier
 	}{
-		{name: "endOfMibView", mock: &mockSnmpQuerier{getFunc: leaf, getBulkFunc: bulkAnswer(gosnmp.EndOfMibView)}},
-		{name: "noSuchObject", mock: &mockSnmpQuerier{getFunc: leaf, getBulkFunc: bulkAnswer(gosnmp.NoSuchObject)}},
-		{name: "noSuchInstance", mock: &mockSnmpQuerier{getFunc: leaf, getBulkFunc: bulkAnswer(gosnmp.NoSuchInstance)}},
+		{name: "endOfMibView", mock: &mockSnmpQuerier{getFunc: leaf, nextFunc: nextAnswer(gosnmp.EndOfMibView)}},
+		{name: "noSuchObject", mock: &mockSnmpQuerier{getFunc: leaf, nextFunc: nextAnswer(gosnmp.NoSuchObject)}},
+		{name: "noSuchInstance", mock: &mockSnmpQuerier{getFunc: leaf, nextFunc: nextAnswer(gosnmp.NoSuchInstance)}},
 		// The default GETNEXT mock answers v1 noSuchName.
-		{name: "v1 noSuchName", v1: true, mock: &mockSnmpQuerier{getFunc: leaf}},
+		{name: "v1 noSuchName", mock: &mockSnmpQuerier{getFunc: leaf}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			results, err := snmpWalkAll(context.Background(), tc.mock, root, tc.v1)
+			results, err := snmpWalkV1(context.Background(), tc.mock, root)
 			if err != nil {
 				t.Fatalf("leaf walk = %v, want the root collected", err)
 			}
@@ -58,12 +57,12 @@ func TestSnmpWalkAllLeafRootAtEndOfMibUsesExactGet(t *testing.T) {
 
 // Past the first request, end-of-view is the normal end of a table walk and
 // must not trigger an exact GET.
-func TestSnmpWalkAllEndOfMibAfterRowsSkipsExactGet(t *testing.T) {
+func TestSnmpWalkV1EndOfMibAfterRowsSkipsExactGet(t *testing.T) {
 	const root = ".1.3.6.1.2.1.2"
-	mock := &mockSnmpQuerier{getBulkFunc: bulkTable(map[string]*gosnmp.SnmpPacket{
+	mock := &mockSnmpQuerier{nextFunc: nextTable(map[string]*gosnmp.SnmpPacket{
 		root: {Variables: []gosnmp.SnmpPDU{{Name: root + ".1", Type: gosnmp.Integer, Value: 1}}},
 	})}
-	results, err := snmpWalkAll(context.Background(), mock, root, false)
+	results, err := snmpWalkV1(context.Background(), mock, root)
 	if err != nil || len(results) != 1 {
 		t.Fatalf("walk = %v, %v; want one row and a clean end", results, err)
 	}

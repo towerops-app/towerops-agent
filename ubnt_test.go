@@ -140,6 +140,20 @@ func TestParseUbntReply(t *testing.T) {
 			t.Errorf("model = %q", peer.Model)
 		}
 	})
+
+	t.Run("exact empty trailing tlv terminates the payload", func(t *testing.T) {
+		packet := ubntReply(
+			ubntTLV(ubntTLVMACIP, ubntTestMAC(0, 0x11, 0x22, 0x33, 0x44, 0x55)),
+			ubntTLV(0x7f, nil),
+		)
+		peer, err := parseUbntReply(packet, "192.0.2.1")
+		if err != nil {
+			t.Fatalf("parse failed: %v", err)
+		}
+		if peer.MacAddress != "00:11:22:33:44:55" {
+			t.Errorf("mac = %q", peer.MacAddress)
+		}
+	})
 }
 
 // TestRunUbntProbe exercises the collect path against a stub responder on

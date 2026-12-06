@@ -77,14 +77,14 @@ func newProcessPoller(
 	ctx, cancel := context.WithCancel(agentCtx)
 	notices := make(chan outbound, overloadNoticeQueueSize)
 	pools := &jobPools{
-		snmp:            newWorkerPool(snmpPoolSize()),
-		mikrotik:        newWorkerPool(mikrotikPoolSize()),
-		ping:            newWorkerPool(pingPoolSize()),
-		checks:          newWorkerPool(checksPoolSize()),
-		ubnt:            newWorkerPool(ubntPoolSize()),
-		throughput:      newWorkerPool(1),
-		notices:         notices,
-		targets:         &targetGates{},
+		snmp:       newWorkerPool(snmpPoolSize()),
+		mikrotik:   newWorkerPool(mikrotikPoolSize()),
+		ping:       newWorkerPool(pingPoolSize()),
+		checks:     newWorkerPool(checksPoolSize()),
+		ubnt:       newWorkerPool(ubntPoolSize()),
+		throughput: newWorkerPool(1),
+		notices:    notices,
+		targets:    &targetGates{},
 	}
 	scheduler := newRecurringScheduler(ctx, realScheduleClock{})
 	pools.scheduler = scheduler
@@ -246,7 +246,9 @@ func (p *processPoller) stop() {
 				slog.Warn("poller scheduler shutdown timed out")
 			}
 		}
-		releaseInventoryAssembler(p.pools)
+		if p.pools != nil {
+			p.pools.inventoryAssembly = nil
+		}
 		// Maintenance stops on stopDone; only now can no worker still hold
 		// an SNMP device session, so close them all. The poller's own ping
 		// engine drains live and queued jobs as part of this teardown, so no

@@ -29,11 +29,9 @@ const (
 	maxMikrotikWordSize  = 10 << 20 // 10 MB
 	maxMikrotikResponse  = 16 << 20 // 16 MB aggregate decoded response
 	maxMikrotikWords     = 10000
-	maxMikrotikSentences = 10000
-	// maxMikrotikResultSentences is the server's per-result sentence limit
-	// and must stay equal to it: the server counts sentences per result, so
-	// a job whose commands each fit their own cap can still lose the whole
-	// result unless the combined count is budgeted here (issue 199).
+	// maxMikrotikResultSentences is the job-wide sentence budget shared with
+	// the server. One table may use the whole budget; counting it per command
+	// would discard a full table exactly when it reaches five digits (issue 224).
 	maxMikrotikResultSentences = 10000
 	// maxMikrotikFailureLen bounds a rejected command's device message.
 	maxMikrotikFailureLen = 300
@@ -42,7 +40,13 @@ const (
 	mikrotikCommandAttr = "__command"
 )
 
-var mikrotikDial = mikrotikConnect
+var (
+	mikrotikDial = mikrotikConnect
+	// maxMikrotikResultBytes bounds the attribute bytes of one result below
+	// the server's decoded frame limit. Tests shrink it to exercise the
+	// per-command drop without allocating megabytes.
+	maxMikrotikResultBytes int64 = 16 << 20
+)
 
 // mikrotikClient is a RouterOS binary API client.
 type mikrotikClient struct {
@@ -254,7 +258,7 @@ func (c *mikrotikClient) readResponse() (*mikrotikResponse, error) {
 	resp := &mikrotikResponse{}
 	totalBytes := 0
 
-	for sentenceCount := 0; sentenceCount < maxMikrotikSentences; sentenceCount++ {
+	for sentenceCount := 0; sentenceCount < maxMikrotikResultSentences; sentenceCount++ {
 		words, err := c.readSentenceWords()
 		if err != nil {
 			return nil, err
@@ -285,7 +289,7 @@ func (c *mikrotikClient) readResponse() (*mikrotikResponse, error) {
 			return nil, c.fatalError(words)
 		}
 	}
-	return c.discardResponse(fmt.Sprintf("response exceeds %d sentences", maxMikrotikSentences), nil)
+	return c.discardResponse(fmt.Sprintf("response exceeds %d sentences", maxMikrotikResultSentences), nil)
 }
 
 // discardResponse drops the rest of an over-budget reply up to its !done, so
@@ -450,6 +454,18 @@ func parseMikrotikAttrs(words []string) map[string]string {
 	return attrs
 }
 
+// mikrotikSentenceWireBytes estimates one sentence's attribute cost in the
+// protobuf result: key and value bytes plus a few bytes of field and map
+// entry overhead per attribute. The estimate is deliberately conservative;
+// the hard frame bound remains the server's decoder limit.
+func mikrotikSentenceWireBytes(attrs map[string]string) int64 {
+	total := int64(2)
+	for key, value := range attrs {
+		total += int64(len(key) + len(value) + 6)
+	}
+	return total
+}
+
 func mikrotikError(job *pb.AgentJob, msg string, ts int64) *pb.MikrotikResult {
 	return &pb.MikrotikResult{
 		DeviceId:  job.DeviceId,
@@ -514,7 +530,7 @@ func executeMikrotikJob(ctx context.Context, job *pb.AgentJob, out *resultQueue)
 
 	var allSentences []*pb.MikrotikSentence
 	var failures []*pb.MikrotikCommandFailure
-
+	var resultBytes int64
 	for _, cmd := range job.MikrotikCommands {
 		slog.Debug("executing mikrotik command", "command", cmd.Command, "args", len(cmd.Args), "words", len(cmd.Words))
 
@@ -548,6 +564,11 @@ func executeMikrotikJob(ctx context.Context, job *pb.AgentJob, out *resultQueue)
 			continue
 		}
 
+		commandBytes := int64(0)
+		for _, s := range resp.sentences {
+			s.attributes[mikrotikCommandAttr] = cmd.Command
+			commandBytes += mikrotikSentenceWireBytes(s.attributes)
+		}
 		if len(allSentences)+len(resp.sentences) > maxMikrotikResultSentences {
 			// The server rejects a result over its per-result sentence
 			// limit whole, so an over-budget table must not be appended at
@@ -561,9 +582,16 @@ func executeMikrotikJob(ctx context.Context, job *pb.AgentJob, out *resultQueue)
 			failures = append(failures, &pb.MikrotikCommandFailure{Command: cmd.Command, Message: message})
 			continue
 		}
+		if resultBytes+commandBytes > maxMikrotikResultBytes {
+			message := fmt.Sprintf("result exceeds %d bytes", maxMikrotikResultBytes)
+			slog.Warn("mikrotik command rows exceed the per-result byte budget",
+				"device", job.DeviceId, "command", cmd.Command, "bytes", commandBytes)
+			failures = append(failures, &pb.MikrotikCommandFailure{Command: cmd.Command, Message: message})
+			continue
+		}
 
+		resultBytes += commandBytes
 		for _, s := range resp.sentences {
-			s.attributes[mikrotikCommandAttr] = cmd.Command
 			allSentences = append(allSentences, &pb.MikrotikSentence{Attributes: s.attributes})
 		}
 	}

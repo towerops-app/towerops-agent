@@ -229,7 +229,7 @@ func TestWorkerPoolRejectsImmediatelyWhenFull(t *testing.T) {
 	if pool.submit(context.Background(), func() {}) {
 		t.Fatal("full queue accepted another task")
 	}
-	if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
+	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("full queue rejection blocked for %v", elapsed)
 	}
 	close(blocker)

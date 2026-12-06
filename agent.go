@@ -307,10 +307,10 @@ func runAgentWithScheduling(
 // serialize its I/O, the worker pools that execute jobs for it, and the queue
 // their results come back on. Everything it owns is torn down by stop.
 type session struct {
-	ws              *wsConn
-	topic           string
-	hostname        string
-	traps           <-chan *pb.SnmpTrap
+	ws       *wsConn
+	topic    string
+	hostname string
+	traps    <-chan *pb.SnmpTrap
 
 	// ctx is the session I/O context. It is detached from the agent context so
 	// a process shutdown can keep writing spooled results while the session
@@ -434,21 +434,21 @@ func runSessionWithPoller(
 	// application capabilities: without them payloads remain base64 JSON in
 	// text arrays; with them raw protobuf rides kind-zero binary frames.
 	s := &session{
-		ws:              ws,
-		topic:           "agent:" + agentID,
-		hostname:        hostname,
-		traps:           traps,
-		ctx:             sessionCtx,
-		cancel:          sessionCancel,
-		writeCh:         make(chan writeRequest, 256),
-		msgCh:           make(chan channelMsg, 100),
-		errCh:           make(chan error, 1),
-		writeErrCh:      make(chan error, 1),
-		abortCh:         make(chan error, 1),
-		readerDone:      make(chan struct{}),
-		writerDone:      make(chan struct{}),
-		results:         results,
-		poller:          poller,
+		ws:         ws,
+		topic:      "agent:" + agentID,
+		hostname:   hostname,
+		traps:      traps,
+		ctx:        sessionCtx,
+		cancel:     sessionCancel,
+		writeCh:    make(chan writeRequest, 256),
+		msgCh:      make(chan channelMsg, 100),
+		errCh:      make(chan error, 1),
+		writeErrCh: make(chan error, 1),
+		abortCh:    make(chan error, 1),
+		readerDone: make(chan struct{}),
+		writerDone: make(chan struct{}),
+		results:    results,
+		poller:     poller,
 	}
 	s.refCounter.Store(1)
 
@@ -764,7 +764,6 @@ func appendBinaryPayload(buf *bytes.Buffer, msg proto.Message) error {
 	buf.WriteString(`"}`)
 	return nil
 }
-
 
 // sendBinary queues a protobuf message. Capability servers receive the exact
 // protobuf bytes in a V2 binary client push; V2 framing without capabilities

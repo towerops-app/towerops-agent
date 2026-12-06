@@ -13,7 +13,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
 )
 
 func TestHostKeyStoreTOFU(t *testing.T) {
@@ -264,8 +263,6 @@ func (f *hmTFailingTempFile) Close() error {
 	f.closed = true
 	return f.closeErr
 }
-
-
 
 // hmTNewStore returns a store rooted in a fresh temp dir plus its path.
 func hmTNewStore(t *testing.T) (*hostKeyStore, string) {
@@ -1002,4 +999,3 @@ func TestHostKeyStoreVerifyFirstUseInitializesPending(t *testing.T) {
 		t.Fatalf("key not stored: %v", s.keys)
 	}
 }
-

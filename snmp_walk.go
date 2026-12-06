@@ -474,13 +474,6 @@ func exactRootsGet(conn snmpQuerier, batch []*snmpWalkRootState) error {
 	return nil
 }
 
-// finishExact performs the single exact GET gosnmp's walk semantics use for a
-// leaf root (gosnmp issues #78, #93).
-func (st *snmpWalkRootState) finishExact(conn snmpQuerier) {
-	_ = exactRootsGet(conn, []*snmpWalkRootState{st})
-	st.done = true
-}
-
 // snmpWalkRootsV1 keeps GETNEXT roots sequential: v1 cannot pack several
 // roots into one PDU.
 func snmpWalkRootsV1(ctx context.Context, conn snmpQuerier, roots []string, state *snmpDeviceState) ([]snmpResultBucket, []snmpWalkRootError) {
@@ -489,7 +482,7 @@ func snmpWalkRootsV1(ctx context.Context, conn snmpQuerier, roots []string, stat
 	for _, root := range roots {
 		st := newSnmpWalkRootState(root)
 		started := time.Now()
-		results, err := snmpWalkAll(ctx, conn, root, true)
+		results, err := snmpWalkV1(ctx, conn, root)
 		st.duration = time.Since(started)
 		for _, pdu := range results {
 			snmpStorePDU(st.values, pdu)

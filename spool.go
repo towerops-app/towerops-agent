@@ -86,9 +86,9 @@ type resultQueue struct {
 	// (issue 214). Same mutex and charge rules as retries.
 	rejectedFrames [][]outbound
 
-	byteLimit   int64
-	byteUsage   atomic.Int64
-	depth       atomic.Uint64
+	byteLimit int64
+	byteUsage atomic.Int64
+	depth     atomic.Uint64
 	// delayed counts results parked in an enqueueAfter timer: they carry
 	// no charge while they wait, so depth cannot see them (issue 219).
 	delayed     atomic.Int64

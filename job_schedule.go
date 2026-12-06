@@ -149,11 +149,8 @@ func (s *recurringScheduler) wallClock() bool {
 	return ok
 }
 
-func (s *recurringScheduler) replaceJobs(
-	jobs []*pb.AgentJob,
-	pools *jobPools,
-	out *resultQueue,
-) bool {
+// jobSpecs builds the scheduler specification for every valid recurring job.
+func jobSpecs(jobs []*pb.AgentJob, pools *jobPools, out *resultQueue) []scheduleSpec {
 	specs := make([]scheduleSpec, 0, len(jobs))
 	for _, job := range jobs {
 		if job == nil || job.JobId == "" {
@@ -169,14 +166,11 @@ func (s *recurringScheduler) replaceJobs(
 			},
 		})
 	}
-	return s.replace(&s.jobs, specs)
+	return specs
 }
 
-func (s *recurringScheduler) replaceChecks(
-	checks []*pb.Check,
-	pools *jobPools,
-	out *resultQueue,
-) bool {
+// checkSpecs builds the scheduler specification for every valid service check.
+func checkSpecs(checks []*pb.Check, pools *jobPools, out *resultQueue) []scheduleSpec {
 	specs := make([]scheduleSpec, 0, len(checks))
 	for _, check := range checks {
 		if check == nil || check.Id == "" {
@@ -192,7 +186,23 @@ func (s *recurringScheduler) replaceChecks(
 			},
 		})
 	}
-	return s.replace(&s.checks, specs)
+	return specs
+}
+
+func (s *recurringScheduler) replaceJobs(
+	jobs []*pb.AgentJob,
+	pools *jobPools,
+	out *resultQueue,
+) bool {
+	return s.replace(&s.jobs, jobSpecs(jobs, pools, out))
+}
+
+func (s *recurringScheduler) replaceChecks(
+	checks []*pb.Check,
+	pools *jobPools,
+	out *resultQueue,
+) bool {
+	return s.replace(&s.checks, checkSpecs(checks, pools, out))
 }
 
 // applyJobDelta applies the job side of an incremental inventory update,
@@ -203,22 +213,7 @@ func (s *recurringScheduler) applyJobDelta(
 	pools *jobPools,
 	out *resultQueue,
 ) bool {
-	specs := make([]scheduleSpec, 0, len(jobs))
-	for _, job := range jobs {
-		if job == nil || job.JobId == "" {
-			slog.Error("recurring job dropped, stable job ID is required")
-			continue
-		}
-		specs = append(specs, scheduleSpec{
-			id:       job.JobId,
-			interval: interval(job.IntervalSeconds),
-			payload:  job,
-			submit: func(ctx context.Context, planned time.Time, done func()) bool {
-				return submitJob(ctx, job, pools, out, done, true, planned)
-			},
-		})
-	}
-	return s.applyDelta(&s.jobs, specs, removes)
+	return s.applyDelta(&s.jobs, jobSpecs(jobs, pools, out), removes)
 }
 
 // applyCheckDelta applies the check side of an incremental inventory update,
@@ -229,22 +224,7 @@ func (s *recurringScheduler) applyCheckDelta(
 	pools *jobPools,
 	out *resultQueue,
 ) bool {
-	specs := make([]scheduleSpec, 0, len(checks))
-	for _, check := range checks {
-		if check == nil || check.Id == "" {
-			slog.Error("recurring check dropped, stable check ID is required")
-			continue
-		}
-		specs = append(specs, scheduleSpec{
-			id:       check.Id,
-			interval: interval(check.IntervalSeconds),
-			payload:  check,
-			submit: func(ctx context.Context, planned time.Time, done func()) bool {
-				return submitCheck(ctx, check, pools, out, done, true, planned)
-			},
-		})
-	}
-	return s.applyDelta(&s.checks, specs, removes)
+	return s.applyDelta(&s.checks, checkSpecs(checks, pools, out), removes)
 }
 
 func interval(seconds uint32) time.Duration {
@@ -680,7 +660,6 @@ func wallClockPhaseDelay(id string, interval time.Duration, now time.Time) time.
 	elapsed := now.UnixNano() % int64(interval)
 	return time.Duration((phase - elapsed + int64(interval)) % int64(interval))
 }
-
 
 // pause stops every entry from starting another tick and refuses inventory
 // replacement. Unlike cancelAll it leaves entry contexts live, so a tick

@@ -1130,4 +1130,3 @@ func TestWarnLegacySchedulingDeprecated(t *testing.T) {
 		t.Errorf("deprecation warning missing:\n%s", logs.dump())
 	}
 }
-

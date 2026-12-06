@@ -80,10 +80,10 @@ func TestInventoryAssemblerGuards(t *testing.T) {
 			SnmpDevice:      &pb.SnmpDevice{Ip: strings.Repeat("9", 70<<20)},
 		}},
 	}
-	if assembler := poolsInventoryAssembler(pools); assembler.start(big) != assemblyRefused {
+	pools.inventoryAssembly = newInventoryAssembler()
+	if pools.inventoryAssembly.start(big) != assemblyRefused {
 		t.Fatal("70 MB chunk must trip the 64 MB assembly bound")
 	}
-	releaseInventoryAssembler(pools)
 	_ = results
 }
 
@@ -112,7 +112,7 @@ func TestApplyInventoryUpdateGuards(t *testing.T) {
 	if got, _ := pools.rejectedInventory.Load().(string); got != "inventory_update" {
 		t.Errorf("rejectedInventory = %q", got)
 	}
-	releaseInventoryAssembler(pools)
+	pools.inventoryAssembly = nil
 }
 
 func TestApplyIncrementalUpdateMerge(t *testing.T) {
@@ -150,6 +150,13 @@ func TestApplySNMPConcurrencySizingGuards(t *testing.T) {
 	pools = &jobPools{snmp: newWorkerPool(1)}
 	defer pools.snmp.stop()
 	applySNMPConcurrencySizing(pools, 0) // zero count ignored
+	if got := pools.snmp.limit.Load(); got != 1 {
+		t.Errorf("zero sizing changed the worker limit to %d", got)
+	}
+	applySNMPConcurrencySizing(pools, 3)
+	if got := pools.snmp.limit.Load(); got != 3 {
+		t.Errorf("worker limit = %d, want 3", got)
+	}
 }
 
 func TestIsInventoryEvent(t *testing.T) {

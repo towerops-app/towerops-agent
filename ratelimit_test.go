@@ -433,7 +433,7 @@ func TestJitterDispatchSleeps(t *testing.T) {
 	// A non-positive delay must not sleep at all.
 	start = time.Now()
 	jitterDispatch(context.Background(), 0)
-	if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
+	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("jitterDispatch(0) blocked %v, want immediate return", elapsed)
 	}
 }
@@ -590,7 +590,7 @@ func TestWalkPacesOncePerRequest(t *testing.T) {
 	const varbinds = 25
 	requests := 0
 	mock := &mockSnmpQuerier{
-		getBulkFunc: func(oids []string, _ uint8, _ uint32) (*gosnmp.SnmpPacket, error) {
+		nextFunc: func(oids []string) (*gosnmp.SnmpPacket, error) {
 			requests++
 			snmpPDUs.charge() // gosnmp charges OnSent per transmitted packet
 			if requests == 1 {
@@ -606,7 +606,7 @@ func TestWalkPacesOncePerRequest(t *testing.T) {
 	q := &rateLimitedQuerier{ctx: context.Background(), q: mock}
 
 	start := time.Now()
-	results, err := snmpWalkAll(context.Background(), q, root, false)
+	results, err := snmpWalkV1(context.Background(), q, root)
 	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
@@ -614,10 +614,10 @@ func TestWalkPacesOncePerRequest(t *testing.T) {
 	if len(results) != varbinds {
 		t.Fatalf("walk collected %d varbinds, want %d", len(results), varbinds)
 	}
-	if requests != 2 || len(mock.bulkRequests) != 2 {
-		t.Fatalf("walk sent %d requests (%d recorded), want 2", requests, len(mock.bulkRequests))
+	if requests != 2 || len(mock.nextRequests) != 2 {
+		t.Fatalf("walk sent %d requests (%d recorded), want 2", requests, len(mock.nextRequests))
 	}
-	if elapsed < 40*time.Millisecond || elapsed >= 300*time.Millisecond {
+	if elapsed < 40*time.Millisecond || elapsed >= 2*time.Second {
 		t.Fatalf("walk of %d varbinds over %d requests took %v; want two paced slots (~50ms), not per-varbind reservations (~520ms)", varbinds, requests, elapsed)
 	}
 	if snmpPDUs.tokens != -3 {

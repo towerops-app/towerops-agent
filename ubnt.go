@@ -61,7 +61,7 @@ const (
 
 func ubntCollectDuration(collectMS uint32) time.Duration {
 	if collectMS == 0 {
-		return 3000000000
+		return ubntDefaultCollectMS * time.Millisecond
 	}
 	return time.Duration(min(collectMS, ubntMaxCollectMS)) * time.Millisecond
 }

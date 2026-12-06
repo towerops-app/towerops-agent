@@ -111,47 +111,6 @@ func TestICMPListenPacketRawBranch(t *testing.T) {
 	}
 }
 
-func TestApplySocketReadBufferPaths(t *testing.T) {
-	// Non-syscall-capable connection.
-	applySocketReadBuffer(&nonSyscallPacketConn{}, 4096, "plain")
-	// SyscallConn failure.
-	applySocketReadBuffer(&fakePacketConn{syscallOK: false}, 4096, "err")
-	// Control failure.
-	applySocketReadBuffer(&fakePacketConn{
-		syscallOK: true,
-		syscallFn: func() (syscall.RawConn, error) {
-			return fakeRawConn{controlErr: errors.New("ctl")}, nil
-		},
-	}, 4096, "ctl-err")
-	// setsockopt failure inside Control.
-	applySocketReadBuffer(&fakePacketConn{
-		syscallOK: true,
-		syscallFn: func() (syscall.RawConn, error) {
-			return fakeRawConn{badFD: true}, nil
-		},
-	}, 4096, "sock-err")
-	// Success path on a real UDP socket (its fd exists).
-	udp, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Skipf("no udp4: %v", err)
-	}
-	defer func() { _ = udp.Close() }()
-	applySocketReadBuffer(udp, 1<<20, "udp")
-}
-
-// nonSyscallPacketConn implements net.PacketConn without SyscallConn.
-type nonSyscallPacketConn struct{}
-
-func (nonSyscallPacketConn) ReadFrom([]byte) (int, net.Addr, error) { return 0, nil, nil }
-func (nonSyscallPacketConn) WriteTo(b []byte, _ net.Addr) (int, error) {
-	return len(b), nil
-}
-func (nonSyscallPacketConn) Close() error                     { return nil }
-func (nonSyscallPacketConn) LocalAddr() net.Addr              { return nil }
-func (nonSyscallPacketConn) SetDeadline(time.Time) error      { return nil }
-func (nonSyscallPacketConn) SetReadDeadline(time.Time) error  { return nil }
-func (nonSyscallPacketConn) SetWriteDeadline(time.Time) error { return nil }
-
 func TestSelectPingNetworkFallback(t *testing.T) {
 	orig := icmpListenPacket
 	t.Cleanup(func() {
@@ -523,14 +482,10 @@ func TestFireDueLocked(t *testing.T) {
 	e.live[pj] = struct{}{}
 	pj.network = "no-such-network" // sendProbeLocked errors fast
 	now := time.Now()
-	e.seq++
-	heapPushPing(e, pingEvent{at: now.Add(-time.Second), seq: e.seq, job: pj, send: true, probe: 0})
-	e.seq++
-	heapPushPing(e, pingEvent{at: now.Add(-time.Second), seq: e.seq, job: pj, send: true, probe: 1})
-	e.seq++
-	heapPushPing(e, pingEvent{at: now.Add(-time.Second), seq: e.seq, job: pj, send: true, probe: 2})
-	e.seq++
-	heapPushPing(e, pingEvent{at: now.Add(-time.Second), seq: e.seq, job: pj, send: false})
+	heapPushPing(e, pingEvent{at: now.Add(-time.Second), job: pj, send: true, probe: 0})
+	heapPushPing(e, pingEvent{at: now.Add(-time.Second), job: pj, send: true, probe: 1})
+	heapPushPing(e, pingEvent{at: now.Add(-time.Second), job: pj, send: true, probe: 2})
+	heapPushPing(e, pingEvent{at: now.Add(-time.Second), job: pj, send: false})
 	e.fireDueLocked()
 	if !pj.finishing {
 		t.Error("deadline event must finish the job")

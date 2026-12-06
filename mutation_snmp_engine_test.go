@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"net"
 	"testing"
 	"time"
 
@@ -195,18 +194,5 @@ func TestMutationSNMPStateEvictionExactAgeAndObservation(t *testing.T) {
 	querier.observe(time.Now(), nil)
 	if !querier.observation.responded {
 		t.Fatal("nil-state successful querier exchange was not observed")
-	}
-}
-
-func TestMutationSNMPTimeoutClassifier(t *testing.T) {
-	timeoutErr := net.Error(&net.DNSError{IsTimeout: true})
-	if !isSNMPTimeout(timeoutErr) {
-		t.Fatal("net timeout was not classified as an SNMP timeout")
-	}
-	if !isSNMPTimeout(errors.New("request timeout")) {
-		t.Fatal("timeout text was not classified as an SNMP timeout")
-	}
-	if isSNMPTimeout(errors.New("connection refused")) {
-		t.Fatal("non-timeout error was classified as an SNMP timeout")
 	}
 }
