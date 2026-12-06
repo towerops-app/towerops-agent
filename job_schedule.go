@@ -76,7 +76,7 @@ type scheduleSpec struct {
 	payload  proto.Message
 	// submit carries the tick's planned instant so the executor-start lag
 	// sample can include the gate and pool queue waits, not just the
-	// scheduler wake-up (issue 201). Zero for runOnce paths.
+	// scheduler wake-up (issue 201).
 	submit func(context.Context, time.Time, func()) bool
 }
 
@@ -681,50 +681,6 @@ func wallClockPhaseDelay(id string, interval time.Duration, now time.Time) time.
 	return time.Duration((phase - elapsed + int64(interval)) % int64(interval))
 }
 
-// runOnce is the legacy single-tick primitive: it submits, then holds until
-// both the interval elapsed and the task completed. The phase loop in run
-// supersedes it for live scheduling; it is retained for callers that want
-// one serialized tick.
-func (s *recurringScheduler) runOnce(ctx context.Context, spec scheduleSpec) bool {
-	// A paused scheduler starts no tick; the entry parks until cancelAll.
-	if s.paused.Load() {
-		<-ctx.Done()
-		return false
-	}
-	done := make(chan struct{})
-	timer := s.clock.NewTimer(spec.interval)
-	defer timer.Stop()
-	accepted := spec.submit(ctx, time.Time{}, func() { close(done) })
-
-	if !accepted {
-		select {
-		case <-ctx.Done():
-			return false
-		case <-timer.C():
-			return true
-		}
-	}
-
-	completed := false
-	elapsed := false
-	for !completed || !elapsed {
-		select {
-		case <-ctx.Done():
-			// Replacement and disconnect cancel the executor. Wait until it has
-			// released the assignment before a replacement with the same ID runs.
-			if !completed {
-				<-done
-			}
-			return false
-		case <-done:
-			completed = true
-			done = nil
-		case <-timer.C():
-			elapsed = true
-		}
-	}
-	return true
-}
 
 // pause stops every entry from starting another tick and refuses inventory
 // replacement. Unlike cancelAll it leaves entry contexts live, so a tick
