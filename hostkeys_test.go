@@ -988,3 +988,15 @@ func TestHostKeyStoreKeepsOldSSHEntries(t *testing.T) {
 	}
 }
 
+// A store built without the constructor still lazily initializes its
+// pending generation map on first use.
+func TestHostKeyStoreVerifyFirstUseInitializesPending(t *testing.T) {
+	s := &hostKeyStore{path: filepath.Join(t.TempDir(), "known_hosts.json"), keys: map[string]string{}}
+	if err := s.verify("tls:192.0.2.30:8729", "fp"); err != nil {
+		t.Fatalf("first use: %v", err)
+	}
+	if len(s.pending) != 1 {
+		t.Fatalf("pending = %v, want the first-use generation recorded", s.pending)
+	}
+}
+
