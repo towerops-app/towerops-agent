@@ -378,6 +378,41 @@ func decodeCapabilityPayload(
 	return true
 }
 
+// startNextFrame assembles the next result frame, an intact rejected-frame
+// retry ahead of fresh lane selection, and queues it for the writer. A
+// failure restores every staged result, the rejected frame included, so
+// the ending session loses nothing (issue 214).
+func (s *session) startNextFrame(lanes *[5][]outbound, flush bool) (*inFlightWrite, error) {
+	frame, event, rejected := s.nextSendableFrame(lanes, flush)
+	if len(frame) == 0 {
+		return nil, nil
+	}
+	w, err := s.queueResultFrame(frame, event, true)
+	if err != nil {
+		if rejected {
+			s.unringSpooled(frame)
+			s.results.retryFrame(frame)
+		} else {
+			s.retryResults(frame)
+		}
+		s.results.requeueLanes(lanes)
+		return nil, err
+	}
+	return w, nil
+}
+
+// nextSendableFrame prefers an intact rejected-frame retry over fresh lane
+// assembly: the server recognises a retried batch by its first result, so
+// newer staged results must wait for it (issue 214). The bool reports the
+// frame came from the rejected deque, so error paths can return it there.
+func (s *session) nextSendableFrame(lanes *[5][]outbound, flush bool) ([]outbound, string, bool) {
+	if frame, ok := s.results.takeRejectedFrame(); ok {
+		return frame, frame[0].event, true
+	}
+	frame, event := s.nextResultFrame(lanes, flush)
+	return frame, event, false
+}
+
 // stageResults moves everything already available from the retry lane and
 // the spool ingress into the delivery lanes. It never blocks.
 func (s *session) stageResults(lanes *[5][]outbound) {
