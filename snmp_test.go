@@ -296,6 +296,98 @@ func TestSnmpResultByteTruncationRespectsEntryLimit(t *testing.T) {
 	}
 }
 
+// Issue 184: a dial failure ships an AgentError next to the empty result so
+// the device page shows the real reason instead of looking powered off.
+func TestExecuteSnmpJobConnectErrorReported(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	out := newResultQueueForAgentBytes(ctx, 8<<20)
+	job := &pb.AgentJob{
+		JobId:      "cov-connect-err",
+		DeviceId:   "cov-connect-dev",
+		SnmpDevice: &pb.SnmpDevice{Ip: "10.0.0.6", Community: "public", Version: "2c"},
+	}
+	t.Cleanup(func() { resetSNMPDeviceState(job) })
+
+	orig := snmpDial
+	t.Cleanup(func() { snmpDial = orig })
+	snmpDial = func(context.Context, *pb.AgentJob) (snmpQuerier, func(), error) {
+		return nil, nil, errors.New("unsupported SNMPv3 auth protocol \"SHA3\"")
+	}
+
+	collect := func() (results, errs int, message string) {
+		for {
+			select {
+			case res := <-out.items:
+				switch res.event {
+				case "result":
+					results++
+				case "error":
+					errs++
+					e := decodeQueuedResult[*pb.AgentError](t, res)
+					message = e.Message
+					if e.JobId != job.JobId || e.DeviceId != job.DeviceId {
+						t.Errorf("error frame ids = %q/%q", e.JobId, e.DeviceId)
+					}
+				}
+			default:
+				return
+			}
+		}
+	}
+
+	executeSnmpJob(ctx, job, out)
+	results, errs, message := collect()
+	if results != 1 {
+		t.Errorf("result frames = %d, want 1", results)
+	}
+	if errs != 1 {
+		t.Fatalf("error frames = %d, want 1", errs)
+	}
+	if !strings.HasPrefix(message, "SNMP connect failed:") {
+		t.Errorf("error message %q lacks the connect prefix", message)
+	}
+	if strings.HasPrefix(message, "SNMP query failed:") {
+		t.Error("connect error must not use the per-table query prefix")
+	}
+
+	// The same failure must not flood one error frame per tick.
+	executeSnmpJob(ctx, job, out)
+	_, errs, _ = collect()
+	if errs != 0 {
+		t.Errorf("repeated failure sent %d more error frames, want 0", errs)
+	}
+}
+
+// Issue 184: a job without an snmp_device reports why nothing ran.
+func TestExecuteSnmpJobMissingDeviceReported(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	out := newResultQueueForAgentBytes(ctx, 8<<20)
+	job := &pb.AgentJob{JobId: "cov-nodev", DeviceId: "cov-nodev-dev"}
+	executeSnmpJob(ctx, job, out)
+	var errs int
+	var message string
+	for {
+		select {
+		case res := <-out.items:
+			if res.event == "error" {
+				errs++
+				e := decodeQueuedResult[*pb.AgentError](t, res)
+				message = e.Message
+			}
+		default:
+			if errs != 1 {
+				t.Fatalf("error frames = %d, want 1", errs)
+			}
+			if message != "SNMP connect failed: job has no snmp_device" {
+				t.Errorf("message = %q", message)
+			}
+			return
+		}
+	}
+}
+
 func TestSnmpValueToString(t *testing.T) {
 	tests := []struct {
 		name string

@@ -95,7 +95,11 @@ type snmpDeviceState struct {
 	// filtering, not a shared outage, so the hint must not suppress probes.
 	pingWasUnreachable bool
 	// silentSkips counts consecutive ticks the ping hint suppressed.
-	silentSkips       int
+	silentSkips int
+	// connectError is the last reported dial-error text: the frame goes out
+	// once per distinct failure instead of flooding one per tick, and a
+	// successful dial clears it so a later failure reports again (issue 184).
+	connectError string
 	rtt               time.Duration
 	getBatchSize      int
 	bulkMaxRepetition uint32
@@ -138,6 +142,26 @@ func (s *snmpDeviceState) markSilent(pingWasUnreachable bool) {
 	s.pingWasUnreachable = pingWasUnreachable
 	s.silentSkips = 0
 	s.mu.Unlock()
+}
+
+// noteConnectError records a dial failure and reports whether its text is
+// new, so the error frame goes out once per distinct failure.
+func (s *snmpDeviceState) noteConnectError(text string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.connectError == text {
+		return false
+	}
+	s.connectError = text
+	return true
+}
+
+// noteConnectSuccess clears the remembered dial failure so a later one is
+// reported again.
+func (s *snmpDeviceState) noteConnectSuccess() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.connectError = ""
 }
 
 func (s *snmpDeviceState) markHealthy() {

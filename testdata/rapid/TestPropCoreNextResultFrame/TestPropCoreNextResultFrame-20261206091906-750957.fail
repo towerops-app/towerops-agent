@@ -1,0 +1,45 @@
+# 2026/12/06 09:19:06.506785 [TestPropCoreNextResultFrame] [rapid] draw result_batches: true
+# 2026/12/06 09:19:06.506795 [TestPropCoreNextResultFrame] [rapid] draw flush_due: false
+# 2026/12/06 09:19:06.506800 [TestPropCoreNextResultFrame] [rapid] draw count: 2
+# 2026/12/06 09:19:06.506804 [TestPropCoreNextResultFrame] [rapid] draw flood: 1
+# 2026/12/06 09:19:06.506808 [TestPropCoreNextResultFrame] [rapid] draw event: "monitoring_check"
+# 2026/12/06 09:19:06.506813 [TestPropCoreNextResultFrame] [rapid] draw size_class: 1
+# 2026/12/06 09:19:06.506816 [TestPropCoreNextResultFrame] [rapid] draw medium: 65536
+# 2026/12/06 09:19:06.506820 [TestPropCoreNextResultFrame] [rapid] draw reserved: 0
+# 2026/12/06 09:19:06.506843 [TestPropCoreNextResultFrame] [rapid] draw event: "monitoring_check"
+# 2026/12/06 09:19:06.506850 [TestPropCoreNextResultFrame] [rapid] draw size_class: 1
+# 2026/12/06 09:19:06.506853 [TestPropCoreNextResultFrame] [rapid] draw medium: 65536
+# 2026/12/06 09:19:06.506856 [TestPropCoreNextResultFrame] [rapid] draw reserved: 1
+# 2026/12/06 09:19:06.506884 [TestPropCoreNextResultFrame] legacy or outage frame = 2 results from lane 3, want the head of lane 0
+# 
+v0.4.8#15731732784799621106
+0x1
+0x0
+0x0
+0x38e38e38e38e4
+0x2
+0x0
+0x0
+0x1
+0x0
+0x0
+0x0
+0x0
+0x1
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x1
+0x0
+0x0
+0x0
+0x0
+0x0
+0x1

@@ -105,6 +105,7 @@ func executeSnmpJob(ctx context.Context, job *pb.AgentJob, out *resultQueue) {
 		recordJobFailure()
 		slog.Error("job missing snmp device", "job_id", job.JobId)
 		sendResult(out.agentCtx, out, "result", emptySnmpResult(job), job.JobId)
+		sendSnmpConnectError(out, job, "job has no snmp_device")
 		return
 	}
 
@@ -149,8 +150,10 @@ func executeSnmpJob(ctx context.Context, job *pb.AgentJob, out *resultQueue) {
 		recordJobFailure()
 		slog.Error("snmp connect", "job_id", job.JobId, "device", dev.Ip, "error", err)
 		sendResult(out.agentCtx, out, "result", emptySnmpResult(job), job.JobId)
+		reportSnmpConnectError(out, job, state, err)
 		return
 	}
+	state.noteConnectSuccess()
 	defer closeSNMPAfterJob(ctx, conn, closeFn)()
 
 	observation := &snmpObservation{}
@@ -324,6 +327,32 @@ func emptySnmpResult(job *pb.AgentJob) *pb.SnmpResult {
 		Timestamp:      time.Now().Unix(),
 		Final:          true,
 		DiscoveryPhase: job.DiscoveryPhase,
+	}
+}
+
+// sendSnmpConnectError reports a job that never opened the SNMP session.
+// The message must not use the "SNMP query failed:" prefix: the server
+// treats that as a per-table diagnostic from a poll that otherwise ran,
+// while any other device error becomes the device's current poll failure,
+// which is what an operator needs for a bad v3 protocol name or a refused
+// TCP port (issue 184). Dial errors carry the address, port and protocol
+// names only, never a community or passphrase.
+func sendSnmpConnectError(out *resultQueue, job *pb.AgentJob, text string) {
+	sendResult(out.agentCtx, out, "error", &pb.AgentError{
+		DeviceId:  job.DeviceId,
+		JobId:     job.JobId,
+		Message:   "SNMP connect failed: " + truncateBytes(text, 500),
+		Timestamp: time.Now().Unix(),
+	}, job.JobId)
+}
+
+// reportSnmpConnectError sends the connect error once per distinct text: a
+// device that stays down would otherwise flood one error frame per tick.
+// The state remembers the last reported text until a dial succeeds.
+func reportSnmpConnectError(out *resultQueue, job *pb.AgentJob, state *snmpDeviceState, err error) {
+	text := err.Error()
+	if state.noteConnectError(text) {
+		sendSnmpConnectError(out, job, text)
 	}
 }
 
