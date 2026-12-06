@@ -2886,3 +2886,21 @@ func TestVerifyUpdateSignature(t *testing.T) {
 		t.Errorf("unpinned build rejected unsigned update: %v", err)
 	}
 }
+
+func TestWarnInvalidReleaseKeyLogsStartupRefusal(t *testing.T) {
+	logs := agtCaptureLogs(t)
+	origKey := releasePublicKey
+	t.Cleanup(func() { releasePublicKey = origKey })
+
+	releasePublicKey = "bad-key"
+	warnInvalidReleaseKey()
+
+	logs.mu.Lock()
+	defer logs.mu.Unlock()
+	for _, line := range logs.lines {
+		if strings.Contains(line, "pinned release public key is invalid") {
+			return
+		}
+	}
+	t.Fatalf("invalid pinned key warning missing from %v", logs.lines)
+}
