@@ -4492,7 +4492,7 @@ func TestSettleInFlightRetainsEarlyRejectionAfterCompletedWrite(t *testing.T) {
 	result := <-results.items
 	s := &session{results: results}
 	ref := "5"
-	s.trackPendingFrame(ref, []outbound{result})
+	s.trackPendingFrame(ref, []outbound{result}, true)
 	ack := make(chan error, 1)
 	ack <- nil
 	s.settleInFlight(&inFlightWrite{
@@ -5876,7 +5876,7 @@ func TestHandleResultReplyRetriesRejectedResult(t *testing.T) {
 
 	result := outbound{event: "result", payload: json.RawMessage(`{"binary":"e30="}`)}
 	ref := "42"
-	s.trackPendingFrame(ref, []outbound{result})
+	s.trackPendingFrame(ref, []outbound{result}, true)
 
 	reply := channelMsg{
 		Topic:   "agent:test",
@@ -5903,7 +5903,7 @@ func TestHandleResultReplyRetriesRejectedResult(t *testing.T) {
 	}
 
 	// A second rejection of the same result drops it.
-	s.trackPendingFrame("43", []outbound{{event: "result", payload: result.payload, attempts: 1}})
+	s.trackPendingFrame("43", []outbound{{event: "result", payload: result.payload, attempts: 1}}, true)
 	ref2 := "43"
 	s.handleResultReply(channelMsg{
 		Topic:   "agent:test",
@@ -5961,7 +5961,7 @@ func TestHandleResultReplyIgnoresUnrelatedReplies(t *testing.T) {
 	s.refCounter.Store(1)
 
 	result := outbound{event: "result", payload: json.RawMessage(`{"binary":"e30="}`)}
-	s.trackPendingFrame("7", []outbound{result})
+	s.trackPendingFrame("7", []outbound{result}, true)
 
 	// An ok reply clears the pending entry without requeueing.
 	ref := "7"
@@ -6004,7 +6004,7 @@ func TestPrunePendingDropsStaleEntries(t *testing.T) {
 		result: outbound{event: "result"},
 		sentAt: time.Now().Add(-2 * pendingReplyTTL),
 	}
-	s.trackPendingFrame("fresh", []outbound{{event: "result"}})
+	s.trackPendingFrame("fresh", []outbound{{event: "result"}}, true)
 
 	// Tracking alone no longer prunes: the sweep runs on the channel
 	// heartbeat tick, exercised directly here.
@@ -6032,7 +6032,7 @@ func TestHandleResultReplyEdgeCases(t *testing.T) {
 	s.handleResultReply(channelMsg{Topic: "agent:test", Event: "phx_reply"})
 
 	// Unparseable payload: the pending entry is cleared, nothing requeued.
-	s.trackPendingFrame("9", []outbound{{event: "result", payload: json.RawMessage(`{}`)}})
+	s.trackPendingFrame("9", []outbound{{event: "result", payload: json.RawMessage(`{}`)}}, true)
 	ref := "9"
 	s.handleResultReply(channelMsg{
 		Topic:   "agent:test",
@@ -6051,7 +6051,7 @@ func TestHandleResultReplyEdgeCases(t *testing.T) {
 
 	// Error status with an empty reason: retried once, reason falls back to
 	// the status string.
-	s.trackPendingFrame("10", []outbound{{event: "result", payload: json.RawMessage(`{}`)}})
+	s.trackPendingFrame("10", []outbound{{event: "result", payload: json.RawMessage(`{}`)}}, true)
 	ref2 := "10"
 	s.handleResultReply(channelMsg{
 		Topic:   "agent:test",
@@ -6083,7 +6083,7 @@ func TestHandleResultReplyDropsRetryWhenSpoolFull(t *testing.T) {
 		results: results,
 	}
 
-	s.trackPendingFrame("11", []outbound{{event: "result", payload: json.RawMessage(`{}`)}})
+	s.trackPendingFrame("11", []outbound{{event: "result", payload: json.RawMessage(`{}`)}}, true)
 	ref := "11"
 	s.handleResultReply(channelMsg{
 		Topic:   "agent:test",
@@ -6116,7 +6116,7 @@ func TestSessionLoopDispatchesResultReply(t *testing.T) {
 		results:    results,
 	}
 
-	s.trackPendingFrame("5", []outbound{{event: "result", payload: json.RawMessage(`{"binary":"e30="}`)}})
+	s.trackPendingFrame("5", []outbound{{event: "result", payload: json.RawMessage(`{"binary":"e30="}`)}}, true)
 	reply, _ := json.Marshal(map[string]any{
 		"topic":   "agent:test",
 		"event":   "phx_reply",
@@ -6150,7 +6150,7 @@ func TestHandleResultReplyDropsOversizedResult(t *testing.T) {
 	results := newResultQueue(4)
 	s := &session{results: results}
 
-	s.trackPendingFrame("5", []outbound{{event: "result", payload: json.RawMessage(`{"binary":"e30="}`)}})
+	s.trackPendingFrame("5", []outbound{{event: "result", payload: json.RawMessage(`{"binary":"e30="}`)}}, true)
 	payload, _ := json.Marshal(map[string]any{
 		"status":   "error",
 		"response": map[string]string{"reason": "Message too large (max 10485760 bytes)"},

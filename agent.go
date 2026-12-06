@@ -156,12 +156,23 @@ type pendingResult struct {
 	sentAt time.Time
 	// seq orders insertions; the count cap evicts the lowest.
 	seq uint64
+	// spooled marks result frames, as opposed to unspooled overload
+	// notices. With result_ack_v1 spooled entries are released by the
+	// cumulative acknowledgement, not by age or count: a failing batch
+	// transaction can answer minutes after the write (issue 210).
+	spooled bool
 }
 
 // pendingReplyTTL expires phx_reply tracking for results the server never
 // answered. Successful handle_in calls produce no reply, so entries would
-// otherwise accumulate for the life of the session.
-var pendingReplyTTL = 30 * time.Second
+// otherwise accumulate for the life of the session. The server processes
+// one result_batch at a time per connection inside a storage transaction
+// whose deadline is about five minutes, and a failing batch is rejected
+// only when that work returns, so the TTL sits above the worst-case reply
+// latency of about 305 s (issue 210). On a session with result_ack_v1 the
+// spooled entries are instead released by the cumulative acknowledgement
+// and never expire.
+var pendingReplyTTL = 6 * time.Minute
 
 // maxPendingResults caps pending by count. Every entry holds its result's
 // payload, and a fast uplink acks far more than 512 results within one TTL;
@@ -929,7 +940,7 @@ func (s *session) queueResultFrame(results []outbound, event string, spooled boo
 		}
 		return nil, fmt.Errorf("queue %s result for websocket write: timeout", frameEvent)
 	}
-	s.trackPendingFrame(ref, results)
+	s.trackPendingFrame(ref, results, spooled)
 	return &inFlightWrite{
 		result:  results[0],
 		results: results,
@@ -960,7 +971,7 @@ func (s *session) unringSpooled(results []outbound) {
 }
 
 // trackPendingFrame records a sent frame for rejection correlation.
-func (s *session) trackPendingFrame(ref string, results []outbound) {
+func (s *session) trackPendingFrame(ref string, results []outbound, spooled bool) {
 	if s.pending == nil {
 		s.pending = make(map[string]pendingResult)
 	}
@@ -969,9 +980,31 @@ func (s *session) trackPendingFrame(ref string, results []outbound) {
 		result:  results[0],
 		results: results,
 		seq:     s.pendingSeq,
+		spooled: spooled,
 	}
 	s.pushPendingOrder(ref)
 	s.pending[ref] = entry
+}
+
+// releasePendingThrough deletes every pending entry whose highest result
+// sequence is at or below the acknowledged sequence. The server always
+// sends the rejection for a frame before it acknowledges any later frame
+// on the same connection, and msgCh preserves order, so releasing on ack
+// cannot remove an entry whose rejection is still coming (issue 210).
+func (s *session) releasePendingThrough(sequence uint64) {
+	for ref, p := range s.pending {
+		if !p.spooled {
+			continue
+		}
+		highest := p.result.sequence
+		if len(p.results) > 0 {
+			highest = p.results[len(p.results)-1].sequence
+		}
+		if highest != 0 && highest <= sequence {
+			delete(s.pending, ref)
+			s.removePendingOrder(ref)
+		}
+	}
 }
 
 func (s *session) trackPendingCleanup(ref string, results []outbound) {
@@ -1086,9 +1119,13 @@ func (s *session) settleInFlight(w *inFlightWrite) {
 // evictOldestPending deletes the entry with the lowest insertion sequence via
 // the pending-order ring.
 func (s *session) evictOldestPending() {
+	ackMode := s.hasCapability(capabilityResultAck)
 	var oldestRef string
 	var oldestSeq uint64
 	for ref, p := range s.pending {
+		if ackMode && p.spooled {
+			continue
+		}
 		if oldestRef == "" || p.seq < oldestSeq {
 			oldestRef, oldestSeq = ref, p.seq
 		}
@@ -1104,8 +1141,15 @@ func (s *session) evictOldestPending() {
 // channel heartbeat tick so the map cannot grow unboundedly between replies
 // even when no new results are being sent.
 func (s *session) prunePending() {
+	ackMode := s.hasCapability(capabilityResultAck)
 	cutoff := time.Now().Add(-pendingReplyTTL)
 	for ref, p := range s.pending {
+		// In ack mode a spooled frame's entry lives until the cumulative
+		// acknowledgement or the rejection, however long the storage
+		// transaction takes; the sent ring already bounds the payloads.
+		if ackMode && p.spooled {
+			continue
+		}
 		if !p.sentAt.IsZero() && p.sentAt.Before(cutoff) {
 			delete(s.pending, ref)
 		}
@@ -1724,6 +1768,7 @@ func (s *session) loop(ctx context.Context) error {
 					if released := s.results.ackThrough(sequence); released > 0 {
 						slog.Debug("server acknowledged results", "through", released)
 					}
+					s.releasePendingThrough(sequence)
 				}
 				continue
 			}

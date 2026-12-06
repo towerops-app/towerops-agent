@@ -106,7 +106,7 @@ func TestTrackPendingCapsEntriesByCount(t *testing.T) {
 	total := maxPendingResults + 10
 	for i := range total {
 		ref := strconv.Itoa(i)
-		s.trackPendingFrame(ref, []outbound{{event: "result"}})
+		s.trackPendingFrame(ref, []outbound{{event: "result"}}, true)
 		s.pending[ref] = pendingResult{result: s.pending[ref].result, sentAt: time.Now(), seq: s.pending[ref].seq}
 	}
 	if got := len(s.pending); got != maxPendingResults {
@@ -131,7 +131,7 @@ func TestHandleResultReplyDelaysOverloadedRetry(t *testing.T) {
 
 	results := newResultQueue(4)
 	s := &session{results: results}
-	s.trackPendingFrame("5", []outbound{{event: "result", payload: json.RawMessage(`{"binary":"e30="}`)}})
+	s.trackPendingFrame("5", []outbound{{event: "result", payload: json.RawMessage(`{"binary":"e30="}`)}}, true)
 	ref := "5"
 	start := time.Now()
 	s.handleResultReply(channelMsg{
@@ -178,7 +178,7 @@ func TestDelayedRetryDroppedWhenSpoolFull(t *testing.T) {
 func TestHandleResultReplyDropsInvalidMessage(t *testing.T) {
 	results := newResultQueue(4)
 	s := &session{results: results}
-	s.trackPendingFrame("6", []outbound{{event: "result", payload: json.RawMessage(`{"binary":"e30="}`)}})
+	s.trackPendingFrame("6", []outbound{{event: "result", payload: json.RawMessage(`{"binary":"e30="}`)}}, true)
 	ref := "6"
 	s.handleResultReply(channelMsg{
 		Ref:     &ref,
@@ -745,7 +745,7 @@ func TestRunAgentAbandonsSessionWhenGraceWinsDuringConnect(t *testing.T) {
 func TestHandleResultReplyRateLimitedKeepsContentRetry(t *testing.T) {
 	results := newResultQueue(4)
 	s := &session{results: results}
-	s.trackPendingFrame("9", []outbound{{event: "result", payload: json.RawMessage(`{"binary":"e30="}`)}})
+	s.trackPendingFrame("9", []outbound{{event: "result", payload: json.RawMessage(`{"binary":"e30="}`)}}, true)
 	ref := "9"
 	s.handleResultReply(channelMsg{
 		Ref:     &ref,
@@ -778,7 +778,7 @@ func TestHandleResultReplyRateLimitedNeverDrops(t *testing.T) {
 	results := newResultQueue(4)
 	s := &session{results: results}
 	payload := json.RawMessage(`{"binary":"e30="}`)
-	s.trackPendingFrame("7", []outbound{{event: "result", payload: payload}})
+	s.trackPendingFrame("7", []outbound{{event: "result", payload: payload}}, true)
 	ref := "7"
 	s.handleResultReply(channelMsg{
 		Ref:     &ref,
@@ -800,7 +800,7 @@ func TestHandleResultReplyRateLimitedNeverDrops(t *testing.T) {
 
 	// The second refusal of the same result must also survive: before the
 	// pause existed this is where the result was dropped.
-	s.trackPendingFrame("8", []outbound{queued})
+	s.trackPendingFrame("8", []outbound{queued}, true)
 	ref = "8"
 	s.handleResultReply(channelMsg{
 		Ref:     &ref,
@@ -828,7 +828,7 @@ func TestHandleResultReplySplitsRefusedBatch(t *testing.T) {
 			{event: "result", payload: json.RawMessage(`{"binary":"e30="}`)},
 			{event: "result", payload: json.RawMessage(`{"binary":"e30="}`)},
 		}
-		s.trackPendingFrame("9", frame)
+		s.trackPendingFrame("9", frame, true)
 		ref := "9"
 		s.handleResultReply(channelMsg{
 			Ref:     &ref,
@@ -856,7 +856,7 @@ func TestHandleResultReplySplitsRefusedBatch(t *testing.T) {
 func TestHandleResultReplyDropsSingletonBatchRefusal(t *testing.T) {
 	results := newResultQueue(4)
 	s := &session{results: results}
-	s.trackPendingFrame("10", []outbound{{event: "result", payload: json.RawMessage(`{"binary":"e30="}`), solo: true}})
+	s.trackPendingFrame("10", []outbound{{event: "result", payload: json.RawMessage(`{"binary":"e30="}`), solo: true}}, true)
 	ref := "10"
 	s.handleResultReply(channelMsg{
 		Ref:     &ref,
@@ -884,7 +884,7 @@ func TestHandleResultReplyBatchUnsupportedFailsSession(t *testing.T) {
 	}
 	out := outbound{event: "result", payload: json.RawMessage(`{"binary":"e30="}`)}
 	results.hold(out)
-	s.trackPendingFrame("11", []outbound{out})
+	s.trackPendingFrame("11", []outbound{out}, true)
 	ref := "11"
 	s.handleResultReply(channelMsg{
 		Ref:     &ref,
@@ -937,7 +937,7 @@ func TestHandleResultReplyReasonOutcomes(t *testing.T) {
 			}
 			// A singleton frame: the batch split has nowhere to go, so the
 			// batch reasons drop; multi-result splitting is covered above.
-			s.trackPendingFrame("r", []outbound{{event: "result", payload: json.RawMessage(`{"binary":"e30="}`), solo: true}})
+			s.trackPendingFrame("r", []outbound{{event: "result", payload: json.RawMessage(`{"binary":"e30="}`), solo: true}}, true)
 			ref := "r"
 			start := time.Now()
 			s.handleResultReply(channelMsg{
@@ -1112,7 +1112,7 @@ func TestBatchRejectedResendsFrameIntact(t *testing.T) {
 	for _, r := range frame {
 		results.hold(r)
 	}
-	s.trackPendingFrame("rej", frame)
+	s.trackPendingFrame("rej", frame, true)
 	ref := "rej"
 	s.handleResultReply(channelMsg{
 		Ref:     &ref,
@@ -1163,7 +1163,7 @@ func TestBatchRejectedPartitionsAttemptsPerResult(t *testing.T) {
 			}
 			results.hold(frame[i])
 		}
-		s.trackPendingFrame("part", frame)
+		s.trackPendingFrame("part", frame, true)
 		ref := "part"
 		s.handleResultReply(channelMsg{
 			Ref:     &ref,
@@ -1210,5 +1210,68 @@ func TestBatchRejectedPartitionsAttemptsPerResult(t *testing.T) {
 	retried, _ = run(1, 1)
 	if len(retried) != 0 {
 		t.Errorf("spent frame retried %d results, want none", len(retried))
+	}
+}
+
+// A batch rejection that arrives minutes after the write must still find
+// its pending entry on an ack-mode session: the cumulative acknowledgement
+// releases entries, age and count do not (issue 210).
+func TestPendingAckModeSurvivesTTLAndReleasesOnAck(t *testing.T) {
+	ctx := context.Background()
+	results := newResultQueueForAgentBytes(ctx, 1<<20)
+	s := &session{
+		results:            results,
+		serverCapabilities: map[string]struct{}{capabilityResultAck: {}},
+	}
+	frame := []outbound{
+		{event: "result", payload: json.RawMessage(`{"binary":"e30="}`), sequence: 41, encodedBytes: 10},
+		{event: "result", payload: json.RawMessage(`{"binary":"e30="}`), sequence: 42, encodedBytes: 10},
+	}
+	for _, r := range frame {
+		results.hold(r)
+	}
+	s.trackPendingFrame("late", frame, true)
+	entry := s.pending["late"]
+	entry.sentAt = time.Now().Add(-2 * pendingReplyTTL)
+	s.pending["late"] = entry
+
+	s.prunePending()
+	if _, ok := s.pending["late"]; !ok {
+		t.Fatal("ack-mode pending entry was pruned by age")
+	}
+
+	ref := "late"
+	s.handleResultReply(channelMsg{
+		Ref:     &ref,
+		Payload: json.RawMessage(`{"status":"error","response":{"reason":"batch_rejected"}}`),
+	})
+	retry, ok := results.takeRejectedFrame()
+	if !ok || len(retry) != 2 {
+		t.Fatalf("rejected frame retry = %d results, want both frame results held intact", len(retry))
+	}
+	if _, ok := results.takeSent(41); ok {
+		t.Error("sequence 41 is still in the sent ring after the retry requeue")
+	}
+	if _, ok := results.takeSent(42); ok {
+		t.Error("sequence 42 is still in the sent ring after the retry requeue")
+	}
+
+	s.trackPendingFrame("notice", frame, false)
+	s.releasePendingThrough(42)
+	if _, ok := s.pending["notice"]; !ok {
+		t.Error("unspooled pending entry was released by a result ack")
+	}
+
+	// Acks release entries by sequence: a frame covered by the cumulative
+	// sequence leaves the map.
+	s.trackPendingFrame("acked", frame, true)
+	s.releasePendingThrough(42)
+	if _, ok := s.pending["acked"]; ok {
+		t.Error("ack-covered pending entry survived releasePendingThrough")
+	}
+	s.trackPendingFrame("newer", frame, true)
+	s.releasePendingThrough(41)
+	if _, ok := s.pending["newer"]; !ok {
+		t.Error("pending entry past the acknowledged sequence was released early")
 	}
 }
