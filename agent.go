@@ -115,8 +115,8 @@ type writeRequest struct {
 	data []byte
 	ack  chan error
 	// buf is the pooled frame buffer data was built in, returned to the
-	// pool once the write completes; nil for frames not built by
-	// marshalChannelFrame.
+	// pool once the write completes; nil for frames not built from the
+	// frame pool.
 	buf *bytes.Buffer
 	// binary selects the Phoenix V2 binary serializer for this frame.
 	binary bool
@@ -203,6 +203,8 @@ func runAgentWithScheduling(
 	traps <-chan *pb.SnmpTrap,
 ) {
 	results := newResultQueueForAgentBytes(ctx, resultSpoolByteLimit())
+	activeResultQueue.Store(results)
+	defer activeResultQueue.Store(nil)
 	stopJobSummary := startJobSummaryLogger(ctx)
 	defer stopJobSummary()
 	// backoff is the ceiling the next retry draws under, not the wait
@@ -363,9 +365,6 @@ type session struct {
 	// joinRef is the ref used for the successful phx_join; Phoenix V2 push
 	// frames repeat it as join_ref.
 	joinRef string
-	// v2 marks a Phoenix serializer V2 transport (binary frames), confirmed
-	// by the join reply's shape. Legacy servers keep JSON frames.
-	v2 bool
 	// serverCapabilities holds the capability list the join reply confirmed.
 	serverCapabilities map[string]struct{}
 	// resultBatches enables result_batch/result_ack sends.
@@ -434,13 +433,11 @@ func runSessionWithPoller(
 	// wsDial requests Phoenix serializer V2. Framing is independent of
 	// application capabilities: without them payloads remain base64 JSON in
 	// text arrays; with them raw protobuf rides kind-zero binary frames.
-	v2Framing := true
 	s := &session{
 		ws:         ws,
 		topic:      "agent:" + agentID,
 		hostname:   hostname,
 		traps:      traps,
-		v2:         v2Framing,
 		ctx:        sessionCtx,
 		cancel:     sessionCancel,
 		writeCh:    make(chan writeRequest, 256),
@@ -651,7 +648,6 @@ func (s *session) join(token string) error {
 		s.inventoryUpdates = s.hasCapability(capabilityInventoryUpdate)
 		snmpOctetsEnabled.Store(s.hasCapability(capabilitySNMPOctets))
 		slog.Info("channel joined",
-			"serializer", map[bool]string{true: "v2", false: "v1"}[s.v2],
 			"capabilities", len(capabilities))
 		return nil
 	case err := <-s.errCh:
@@ -670,17 +666,17 @@ func (s *session) hasCapability(capability string) bool {
 // that consume raw protobuf in Phoenix V2 binary frames. Without them, V2
 // framing still carries the legacy base64 JSON payload in text arrays.
 func (s *session) rawBinaryPayload() bool {
-	return s.v2 && len(s.serverCapabilities) > 0
+	return len(s.serverCapabilities) > 0
 }
 
 // marshalPhoenixEnvelope selects the exact wire representation: raw protobuf
 // in a kind-zero binary client push for capability servers, base64 JSON in a
-// V2 text array otherwise, and the legacy V1 object without V2 framing.
+// V2 text array otherwise.
 func marshalPhoenixEnvelope(
 	topic, event, joinRef string,
 	payload []byte,
 	ref *string,
-	v2, raw bool,
+	raw bool,
 ) (*bytes.Buffer, []byte, bool, error) {
 	if raw {
 		frameRef := ""
@@ -690,12 +686,8 @@ func marshalPhoenixEnvelope(
 		buf, data, err := encodePhoenixV2Push(topic, event, joinRef, frameRef, payload)
 		return buf, data, true, err
 	}
-	if v2 {
-		buf, data, err := encodePhoenixV2Text(topic, event, joinRef, ref, payload)
-		return buf, data, false, err
-	}
-	buf, data := marshalChannelFrame(topic, event, json.RawMessage(payload), ref)
-	return buf, data, false, nil
+	buf, data, err := encodePhoenixV2Text(topic, event, joinRef, ref, payload)
+	return buf, data, false, err
 }
 
 // parseJoinReplyMsg validates an already kind-dispatched Phoenix frame. Both
@@ -774,30 +766,6 @@ func appendBinaryPayload(buf *bytes.Buffer, msg proto.Message) error {
 	return nil
 }
 
-// marshalChannelFrame assembles the fixed-shape Phoenix channel envelope
-// directly into a pooled buffer instead of running a struct marshal. Topic
-// and event are internal ASCII identifiers, so strconv quoting is safe; the
-// ref is written as a JSON string when present. Callers must release the
-// buffer (via the writeRequest buf field or putFrameBuffer) before
-// reusing or discarding the data slice.
-func marshalChannelFrame(topic, event string, payload json.RawMessage, ref *string) (*bytes.Buffer, []byte) {
-	buf := framePool.Get().(*bytes.Buffer)
-	buf.WriteString(`{"topic":`)
-	buf.WriteString(strconv.Quote(topic))
-	buf.WriteString(`,"event":`)
-	buf.WriteString(strconv.Quote(event))
-	buf.WriteString(`,"payload":`)
-	buf.Write(payload)
-	if ref != nil {
-		buf.WriteString(`,"ref":`)
-		buf.WriteString(strconv.Quote(*ref))
-	} else {
-		buf.WriteString(`,"ref":null`)
-	}
-	buf.WriteByte('}')
-	return buf, buf.Bytes()
-}
-
 // sendBinary queues a protobuf message. Capability servers receive the exact
 // protobuf bytes in a V2 binary client push; V2 framing without capabilities
 // receives the legacy base64 JSON object in a text array.
@@ -818,7 +786,7 @@ func (s *session) sendBinary(event string, msg proto.Message) bool {
 		return false
 	}
 	buf, data, binaryFrame, err := marshalPhoenixEnvelope(
-		s.topic, event, s.joinRef, payload.Bytes(), nil, s.v2, raw)
+		s.topic, event, s.joinRef, payload.Bytes(), nil, raw)
 	putFrameBuffer(payload)
 	if err != nil {
 		slog.Error("marshal channel frame", "error", err)
@@ -920,7 +888,7 @@ func (s *session) queueResultFrame(results []outbound, event string, spooled boo
 		}
 	}
 	buf, data, binaryFrame, envErr := marshalPhoenixEnvelope(
-		s.topic, frameEvent, s.joinRef, payload, &ref, s.v2, batched)
+		s.topic, frameEvent, s.joinRef, payload, &ref, batched)
 	if envErr != nil {
 		s.unringSpooled(results)
 		putFrameBuffer(buf)
@@ -934,7 +902,7 @@ func (s *session) queueResultFrame(results []outbound, event string, spooled boo
 		binary: binaryFrame,
 	}, frameEvent) {
 		putFrameBuffer(buf)
-		s.trackPendingCleanup(ref, results)
+		s.trackPendingCleanup(ref)
 		s.unringSpooled(results)
 		if s.ctx.Err() != nil {
 			return nil, s.sessionErr()
@@ -1013,10 +981,9 @@ func (s *session) releasePendingThrough(sequence uint64) {
 	}
 }
 
-func (s *session) trackPendingCleanup(ref string, results []outbound) {
+func (s *session) trackPendingCleanup(ref string) {
 	// The frame never reached the writer; nothing waits on its ref.
 	delete(s.pending, ref)
-	_ = results
 }
 
 // resolveInFlight settles a completed write. Count mode frees the spool slot
@@ -1027,7 +994,7 @@ func (s *session) trackPendingCleanup(ref string, results []outbound) {
 func (s *session) resolveInFlight(w *inFlightWrite, err error) error {
 	results := inFlightResults(w)
 	if err != nil {
-		s.trackPendingCleanup(w.ref, results)
+		s.trackPendingCleanup(w.ref)
 		if w.spooled {
 			s.retryResults(results)
 		}
@@ -1279,23 +1246,41 @@ func (s *session) handleResultReply(msg channelMsg) {
 		results = []outbound{p.result}
 	}
 
-	var reply struct {
-		Status   string `json:"status"`
-		Response struct {
-			Reason string `json:"reason"`
-		} `json:"response"`
+	// A V2 binary reply carries its status in the frame and the payload is
+	// the response object itself; the text form nests both under one JSON
+	// object (the same split parseJoinReplyMsg makes).
+	status := msg.Status
+	var response struct {
+		Reason string `json:"reason"`
 	}
-	if err := json.Unmarshal(msg.Payload, &reply); err != nil {
-		slog.Warn("unparseable channel reply", "ref", *msg.Ref, "error", err)
-		return
+	if status != "" {
+		if len(msg.Payload) > 0 && string(msg.Payload) != "{}" {
+			if err := json.Unmarshal(msg.Payload, &response); err != nil {
+				slog.Warn("unparseable channel reply", "ref", *msg.Ref, "error", err)
+				return
+			}
+		}
+	} else {
+		var reply struct {
+			Status   string `json:"status"`
+			Response struct {
+				Reason string `json:"reason"`
+			} `json:"response"`
+		}
+		if err := json.Unmarshal(msg.Payload, &reply); err != nil {
+			slog.Warn("unparseable channel reply", "ref", *msg.Ref, "error", err)
+			return
+		}
+		status = reply.Status
+		response = reply.Response
 	}
-	if reply.Status == "ok" {
+	if status == "ok" {
 		return
 	}
 
-	reason := reply.Response.Reason
+	reason := response.Reason
 	if reason == "" {
-		reason = reply.Status
+		reason = status
 	}
 	// Both rejections are deterministic: "Message too large" is a size check
 	// and "Invalid message" a decode failure, so the identical bytes fail
@@ -1513,8 +1498,8 @@ func (s *session) heartbeat() *pb.AgentHeartbeat {
 	// The outcome of the last self-update attempt rides every heartbeat so
 	// the fleet page shows what an update did, not just what it was told.
 	if res := readUpdateResult(); res != nil {
-		hb.UpdateTargetVersion = res.TargetVersion
-		hb.UpdateError = res.Error
+		hb.UpdateTargetVersion = updateVersionText(res.TargetVersion)
+		hb.UpdateError = truncateUTF8Bytes(res.Error, maxUpdateErrorBytes)
 		hb.UpdateAttemptedAt = res.AttemptedAt
 	}
 	return hb
@@ -1801,7 +1786,7 @@ func (s *session) loop(ctx context.Context) error {
 			// Topic, ref and the {} payload are constants that cannot fail
 			// the envelope marshal; no error return is needed here.
 			buf, data, binaryFrame, _ := marshalPhoenixEnvelope(
-				"phoenix", "heartbeat", s.joinRef, payload, &ref, s.v2, false)
+				"phoenix", "heartbeat", s.joinRef, payload, &ref, false)
 			if enqueueWrite(s.ctx, s.writeCh, writeRequest{
 				data:   data,
 				buf:    buf,
@@ -1993,12 +1978,18 @@ func handleMessage(
 
 	case "update":
 		var payload struct {
-			URL      string `json:"url"`
-			Checksum string `json:"checksum"`
-			Version  string `json:"version"`
+			URL       string `json:"url"`
+			Checksum  string `json:"checksum"`
+			Version   string `json:"version"`
+			Signature string `json:"signature"`
 		}
 		if err := json.Unmarshal(msg.Payload, &payload); err != nil || payload.URL == "" || payload.Checksum == "" {
 			slog.Error("invalid update payload")
+			return false, nil
+		}
+		if err := verifyUpdateSignature(payload.Version, payload.URL, payload.Checksum, payload.Signature); err != nil {
+			slog.Error("refusing self-update", "error", err, "version", payload.Version)
+			recordUpdateFailure(payload.Version, err)
 			return false, nil
 		}
 		// The handle registers the update so process shutdown can cancel it
@@ -2013,7 +2004,7 @@ func handleMessage(
 		slog.Info("update requested", "url", sanitizeURL(payload.URL), "version", payload.Version)
 		go func() {
 			if err := doSelfUpdate(update.ctx, payload.URL, payload.Checksum, payload.Version); err != nil {
-				slog.Error("self-update failed", "error", err)
+				slog.Error("self-update failed", "error", updateErrorText(err))
 				recordUpdateFailure(payload.Version, err)
 			}
 			update.finish()

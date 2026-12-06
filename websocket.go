@@ -95,10 +95,9 @@ type wsConn struct {
 	localAddr string
 }
 
-// phoenixVSNQuery requests the Phoenix serializer V2 transport (binary
-// frames) at connect time, before the join. A legacy endpoint that ignores
-// the parameter keeps answering the JSON join, and the session falls back to
-// V1 frames without knowing the server version ahead of time.
+// phoenixVSNQuery selects the Phoenix serializer V2 transport at connect
+// time: the server answers with V2 array text frames and accepts binary
+// client pushes. V2 is the only framing the agent emits.
 const phoenixVSNQuery = "vsn=2.0.0"
 
 // withVSNQuery appends (or replaces) the Phoenix `vsn` query parameter.

@@ -67,6 +67,22 @@ func TestSnmpResultFrameDurations(t *testing.T) {
 		}
 	})
 
+	t.Run("GET truncation marks already packed frames partial", func(t *testing.T) {
+		frames := buildSnmpResultFrames(&pb.AgentJob{JobType: pb.JobType_POLL, MaxResultBytes: 4096},
+			[]snmpResultBucket{
+				{label: "1.3.6.1.2.1.2", values: map[string]string{"1.3.6.1.2.1.2.1": strings.Repeat("x", 6000)}, completed: true},
+				{values: map[string]string{"1.3.6.1.2.1.1.1.0": strings.Repeat("y", 6000)}},
+			}, false)
+		if len(frames) < 2 {
+			t.Fatalf("got %d frames, want the first root packed before the GET truncation", len(frames))
+		}
+		for i, frame := range frames {
+			if !frame.Partial {
+				t.Errorf("frame %d partial = false, want the whole job marked partial", i)
+			}
+		}
+	})
+
 	t.Run("unmeasured buckets stay unset", func(t *testing.T) {
 		frames := buildSnmpResultFrames(&pb.AgentJob{}, nil, false)
 		if len(frames) != 1 || frames[0].DurationMs != 0 {

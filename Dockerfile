@@ -5,9 +5,10 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     go mod download
 COPY . .
 ARG VERSION=dev
+ARG RELEASE_PUBLIC_KEY=
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 go build -ldflags="-s -w -X main.version=${VERSION} -X main.buildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)" -o towerops-agent .
+    CGO_ENABLED=0 go build -ldflags="-s -w -X main.version=${VERSION} -X main.buildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ) -X main.releasePublicKey=${RELEASE_PUBLIC_KEY}" -o towerops-agent .
 
 # Chainguard's Wolfi. Alpine left us shipping CVEs we could not clear: seven
 # High findings in libcrypto3/libssl3 needed an `apk upgrade` on every build

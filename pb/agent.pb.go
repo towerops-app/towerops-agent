@@ -2122,9 +2122,11 @@ type AgentHeartbeat struct {
 	// a successful update clears update_error. The server records them so the
 	// fleet page can show what an update actually did instead of only what it
 	// was told to do (issue #2736).
+	// Maximum 255 bytes; agents truncate operator- or server-supplied strings.
 	UpdateTargetVersion string `protobuf:"bytes,13,opt,name=update_target_version,json=updateTargetVersion,proto3" json:"update_target_version,omitempty"`
-	UpdateError         string `protobuf:"bytes,14,opt,name=update_error,json=updateError,proto3" json:"update_error,omitempty"`
-	UpdateAttemptedAt   int64  `protobuf:"varint,15,opt,name=update_attempted_at,json=updateAttemptedAt,proto3" json:"update_attempted_at,omitempty"`
+	// Maximum 1000 bytes; agents sanitize embedded URLs and truncate on a rune boundary.
+	UpdateError       string `protobuf:"bytes,14,opt,name=update_error,json=updateError,proto3" json:"update_error,omitempty"`
+	UpdateAttemptedAt int64  `protobuf:"varint,15,opt,name=update_attempted_at,json=updateAttemptedAt,proto3" json:"update_attempted_at,omitempty"`
 	// Trap listener telemetry (issue #2754). `traps_enabled` means the agent
 	// was started to forward traps; `trap_listener_state` is "listening",
 	// "rebinding" or "failed" (the initial bind failed and the agent runs

@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/binary"
@@ -515,6 +516,37 @@ func TestHandleMessage(t *testing.T) {
 		}
 	})
 
+	t.Run("update unsigned with pinned release key is refused", func(t *testing.T) {
+		isolateUpdateResultMemory(t)
+		origUpdate, origKey, origExe := doSelfUpdate, releasePublicKey, osExecutable
+		t.Cleanup(func() {
+			doSelfUpdate, releasePublicKey, osExecutable = origUpdate, origKey, origExe
+			currentUpdate.Store(nil)
+		})
+		seed := make([]byte, ed25519.SeedSize)
+		private := ed25519.NewKeyFromSeed(seed)
+		releasePublicKey = base64.StdEncoding.EncodeToString(private.Public().(ed25519.PublicKey))
+		exePath := stageExecutable(t)
+		osExecutable = func() (string, error) { return exePath, nil }
+
+		called := false
+		doSelfUpdate = func(_ context.Context, _, _, _ string) error {
+			called = true
+			return nil
+		}
+		payload, _ := json.Marshal(map[string]string{
+			"url": "https://example.com/agent", "checksum": "abc123", "version": "1.2.3",
+		})
+		_, _ = handleMessage(context.Background(), channelMsg{Topic: "agent:test", Event: "update", Payload: payload}, "agent:test", testPools(t), testQueue())
+
+		if called {
+			t.Fatal("unsigned update reached the downloader despite a pinned key")
+		}
+		res := readUpdateResult()
+		if res == nil || !strings.Contains(res.Error, "no release signature") {
+			t.Fatalf("recorded refusal = %+v, want an unsigned-update error", res)
+		}
+	})
 	t.Run("update error", func(t *testing.T) {
 		origUpdate := doSelfUpdate
 		t.Cleanup(func() {
@@ -965,8 +997,8 @@ func TestPendingResultSurvivesSlowWrite(t *testing.T) {
 	}
 	request := <-s.writeCh
 	defer putFrameBuffer(request.buf)
-	var msg channelMsg
-	if err := json.Unmarshal(request.data, &msg); err != nil {
+	msg, err := decodePhoenixMessage(websocket.MessageText, request.data)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -4413,8 +4445,8 @@ func TestSessionLoopSendsRetriedResultBeforeNewerResult(t *testing.T) {
 
 	for _, want := range []string{"older", "newer"} {
 		request := <-writeCh
-		var msg channelMsg
-		if err := json.Unmarshal(request.data, &msg); err != nil {
+		msg, err := decodePhoenixMessage(websocket.MessageText, request.data)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if msg.Event != want {
@@ -4456,8 +4488,8 @@ func TestSessionLoopDrainsSpoolOnAgentShutdown(t *testing.T) {
 
 	select {
 	case request := <-writeCh:
-		var msg channelMsg
-		if err := json.Unmarshal(request.data, &msg); err != nil {
+		msg, err := decodePhoenixMessage(websocket.MessageText, request.data)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if msg.Event != "finished" {
@@ -4547,8 +4579,8 @@ func TestSessionLoopSendsOverloadNoticeOutsideResultSpool(t *testing.T) {
 	go func() { done <- s.loop(agentCtx) }()
 
 	request := <-writeCh
-	var msg channelMsg
-	if err := json.Unmarshal(request.data, &msg); err != nil {
+	msg, err := decodePhoenixMessage(websocket.MessageText, request.data)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if msg.Event != "error" {
@@ -5921,6 +5953,26 @@ func TestHandleResultReplyEdgeCases(t *testing.T) {
 	default:
 	}
 
+	// A V2 reply carries status outside the payload; malformed response JSON
+	// takes the same ignore path.
+	s.trackPendingFrame("9v2", []outbound{{event: "result", payload: json.RawMessage(`{}`)}}, true)
+	refV2 := "9v2"
+	s.handleResultReply(channelMsg{
+		Topic:   "agent:test",
+		Event:   "phx_reply",
+		Ref:     &refV2,
+		Status:  "error",
+		Payload: json.RawMessage(`{"reason":`),
+	})
+	if len(s.pending) != 0 {
+		t.Fatal("unparseable V2 reply left a pending entry")
+	}
+	select {
+	case <-results.items:
+		t.Fatal("unparseable V2 reply requeued a result")
+	default:
+	}
+
 	// Error status with an empty reason: retried once, reason falls back to
 	// the status string.
 	s.trackPendingFrame("10", []outbound{{event: "result", payload: json.RawMessage(`{}`)}}, true)
@@ -6492,8 +6544,8 @@ func TestSessionLoopRetriesEarlyRejectionWithFullSpool(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("session did not queue the first write")
 	}
-	var frame channelMsg
-	if err := json.Unmarshal(request.data, &frame); err != nil {
+	frame, err := decodePhoenixMessage(websocket.MessageText, request.data)
+	if err != nil {
 		t.Fatal(err)
 	}
 	reply, err := json.Marshal(channelMsg{
@@ -6516,8 +6568,8 @@ func TestSessionLoopRetriesEarlyRejectionWithFullSpool(t *testing.T) {
 
 	select {
 	case retry := <-writeCh:
-		var retriedFrame channelMsg
-		if err := json.Unmarshal(retry.data, &retriedFrame); err != nil {
+		retriedFrame, err := decodePhoenixMessage(websocket.MessageText, retry.data)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if retriedFrame.Event != "result" || *retriedFrame.Ref == *frame.Ref {

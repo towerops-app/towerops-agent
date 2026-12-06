@@ -63,10 +63,11 @@ upgrading to the current version is the supported remediation path.
 | Latest release | Yes |
 | Anything older | No |
 
-The container image is published as
-`ghcr.io/towerops-app/towerops-agent:latest`. Pinning to an exact tag is fine
-and is what we recommend for reproducible deployments - just be aware that a
-pinned deployment does not pick up security fixes on its own.
+The release container image is published as
+`ghcr.io/towerops-app/towerops-agent:latest`. Exact `X.Y.Z` tags pin a
+release and are what we recommend for reproducible deployments - just be
+aware that a pinned deployment does not pick up security fixes on its own.
+The `edge` tag follows `main`, is not a release, and is unsupported.
 
 ## Scope
 
@@ -90,14 +91,15 @@ rather than vulnerabilities:
 - Self-update replaces the agent binary with one downloaded from a URL the
   server supplies, after verifying the SHA-256 digest the server supplies
   alongside it. An operator who does not want that can run the binary from a
-  directory the agent cannot write to, which is how the published image is
-  built.
-- Update integrity rests on that server-supplied SHA-256 alone. Releases
-  carry no signature, and the agent holds no release signing key. The URL
-  and the digest arrive on the same authenticated channel, so the digest
-  detects a corrupted or truncated download. It does not protect against a
-  compromised server, which can supply a binary of its choice together with
-  that binary's matching digest. Self-update runs only on Linux hosts outside a
+  directory the agent cannot write to; the agent refuses the update before
+  downloading and reports that reason on its heartbeat. This is also how the
+  published image is built.
+- Release builds can pin an Ed25519 release public key. When one is pinned,
+  the agent refuses unsigned or badly signed update pushes; the signature
+  covers the exact version, URL and SHA-256 digest. Builds without a pinned
+  key rely on that server-supplied digest alone: it detects a corrupted or
+  truncated download, but not a compromised server supplying both a binary
+  and its matching digest. Self-update runs only on Linux hosts outside a
   container.
 - Credentials the operator configures for polling (SNMP communities,
   MikroTik passwords) are readable by the agent process. That is what they

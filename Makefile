@@ -18,8 +18,10 @@ test-short:
 loadtest:
 	TOWEROPS_LOADTEST=1 go test -count=1 -timeout 30m -run '^TestLoadTestScenarios$$' -v .
 
+RELEASE_PUBLIC_KEY ?=
+
 build:
-	go build -o towerops-agent .
+	go build -ldflags "-X main.releasePublicKey=$(RELEASE_PUBLIC_KEY)" -o towerops-agent .
 
 vet:
 	go vet ./...

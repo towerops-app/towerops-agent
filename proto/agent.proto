@@ -351,7 +351,9 @@ message AgentHeartbeat {
   // a successful update clears update_error. The server records them so the
   // fleet page can show what an update actually did instead of only what it
   // was told to do (issue #2736).
+  // Maximum 255 bytes; agents truncate operator- or server-supplied strings.
   string update_target_version = 13;
+  // Maximum 1000 bytes; agents sanitize embedded URLs and truncate on a rune boundary.
   string update_error = 14;
   int64 update_attempted_at = 15;
   // Trap listener telemetry (issue #2754). `traps_enabled` means the agent

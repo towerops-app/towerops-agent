@@ -5,9 +5,11 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/subtle"
 	"debug/elf"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -24,6 +26,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 var osExecutable = os.Executable
@@ -52,6 +55,52 @@ var syscallExec = syscall.Exec
 
 // osExit is a var so tests can intercept the rollback path's exit.
 var osExit = os.Exit
+
+// releasePublicKey is the base64 Ed25519 public key pinned at build time with
+// -ldflags "-X main.releasePublicKey=...". Empty preserves unsigned-update
+// behavior for development builds and forks.
+var releasePublicKey string
+
+var (
+	errUpdateUnsigned     = errors.New("update payload carries no release signature")
+	errUpdateBadSignature = errors.New("update payload release signature does not verify")
+	errReleaseKeyInvalid  = errors.New("pinned release public key is invalid")
+)
+
+// verifyUpdateSignature enforces the pinned release key when a build carries
+// one. The signed framing is version, URL and checksum joined by single
+// newlines, in that order; it must stay byte-identical with the server.
+func verifyUpdateSignature(version, downloadURL, checksum, signature string) error {
+	if releasePublicKey == "" {
+		return nil
+	}
+	pub, err := base64.StdEncoding.DecodeString(releasePublicKey)
+	if err != nil || len(pub) != ed25519.PublicKeySize {
+		return errReleaseKeyInvalid
+	}
+	if signature == "" {
+		return errUpdateUnsigned
+	}
+	sig, err := base64.StdEncoding.DecodeString(signature)
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return errUpdateBadSignature
+	}
+	message := []byte(version + "\n" + downloadURL + "\n" + checksum)
+	if !ed25519.Verify(ed25519.PublicKey(pub), message, sig) {
+		return errUpdateBadSignature
+	}
+	return nil
+}
+
+func warnInvalidReleaseKey() {
+	if releasePublicKey == "" {
+		return
+	}
+	pub, err := base64.StdEncoding.DecodeString(releasePublicKey)
+	if err != nil || len(pub) != ed25519.PublicKeySize {
+		slog.Error("pinned release public key is invalid; all self-updates will be refused")
+	}
+}
 
 // jsonMarshal is a seam so tests can fail the update result encode.
 var jsonMarshal = json.Marshal
@@ -89,6 +138,52 @@ type updateResult struct {
 
 var updateAttemptedAtUnix = time.Now
 
+const (
+	maxUpdateErrorBytes         = 1000
+	maxUpdateTargetVersionBytes = 255
+)
+
+type rememberedUpdateResult struct {
+	path   string
+	result updateResult
+}
+
+// lastUpdateResult is the process-local copy of the outcome. It is keyed by
+// outcome path so one relocated binary never inherits another executable's
+// result, while a process whose binary directory is read-only still reports
+// the failure it could not persist.
+var lastUpdateResult atomic.Pointer[rememberedUpdateResult]
+
+// truncateUTF8Bytes bounds s in bytes without cutting through a rune.
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+// updateErrorText is the bounded, credential-free form reported in a
+// heartbeat. net/url errors embed the final redirect URL, including signed
+// CDN query strings; replace only the URL contribution and keep the wrapped
+// network error.
+func updateErrorText(err error) string {
+	text := err.Error()
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr.URL != "" {
+		text = strings.ReplaceAll(text, urlErr.URL, sanitizeURL(urlErr.URL))
+	}
+	return truncateUTF8Bytes(text, maxUpdateErrorBytes)
+}
+
+func updateVersionText(version string) string {
+	return truncateUTF8Bytes(version, maxUpdateTargetVersionBytes)
+}
+
 // pendingUpdatePath locates the marker beside the executable. The path is a
 // var so tests can point it at a temp dir without an osExecutable stub.
 var pendingUpdatePath = func() (string, error) {
@@ -114,6 +209,10 @@ func readUpdateResult() *updateResult {
 	if err != nil {
 		return nil
 	}
+	if remembered := lastUpdateResult.Load(); remembered != nil && remembered.path == path {
+		res := remembered.result
+		return &res
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil
@@ -134,6 +233,7 @@ func writeUpdateResult(res updateResult) {
 		slog.Warn("cannot resolve update result path", "error", err)
 		return
 	}
+	lastUpdateResult.Store(&rememberedUpdateResult{path: path, result: res})
 	data, err := jsonMarshal(res)
 	if err != nil {
 		slog.Warn("cannot encode update result", "error", err)
@@ -149,8 +249,8 @@ func writeUpdateResult(res updateResult) {
 // until it can.
 func recordUpdateFailure(version string, err error) {
 	writeUpdateResult(updateResult{
-		TargetVersion: version,
-		Error:         err.Error(),
+		TargetVersion: updateVersionText(version),
+		Error:         updateErrorText(err),
 		AttemptedAt:   updateAttemptedAtUnix().Unix(),
 	})
 }
@@ -159,7 +259,7 @@ func recordUpdateFailure(version string, err error) {
 // the result carries an empty error and the server resets its offer budget.
 func recordUpdateSuccess(version string, attemptedAt int64) {
 	writeUpdateResult(updateResult{
-		TargetVersion: version,
+		TargetVersion: updateVersionText(version),
 		Error:         "",
 		AttemptedAt:   attemptedAt,
 	})
@@ -463,6 +563,7 @@ var updateGOOS = runtime.GOOS
 // only Linux ELF binaries: on another OS a native build fails the ELF check
 // and a Linux build fails exec.
 var errSelfUpdateUnsupportedOS = errors.New("self-update unsupported on this OS: releases are Linux binaries only")
+var errSelfUpdateReadOnlyDir = errors.New("self-update unsupported: the directory holding the agent binary is not writable")
 
 type updateIdleReader struct {
 	reader  io.Reader
@@ -584,6 +685,31 @@ func selfUpdateContext(ctx context.Context, downloadURL, expectedChecksum, versi
 	if err != nil || len(expected) != sha256.Size {
 		return fmt.Errorf("checksum must be exactly 64 hexadecimal characters")
 	}
+	// Stage in the executable's own directory before any network traffic. The
+	// create doubles as the writability probe: a read-only binary directory is
+	// a supported opt-out, and it must fail before headers are downloaded so
+	// the refusal can be reported instead of repeated forever.
+	currentExe, err := osExecutable()
+	if err != nil {
+		return fmt.Errorf("get executable path: %w", err)
+	}
+	exeDir := filepath.Dir(currentExe)
+	tempFile, err := osCreateTemp(exeDir, ".towerops-update-*")
+	if err != nil {
+		return fmt.Errorf("%w: %s: %v", errSelfUpdateReadOnlyDir, exeDir, err)
+	}
+	tempPath := tempFile.Name()
+	tempOpen := true
+	closeTemp := func() error {
+		if !tempOpen {
+			return nil
+		}
+		tempOpen = false
+		return tempFile.Close()
+	}
+	defer func() { _ = closeTemp() }()
+	defer func() { _ = os.Remove(tempPath) }()
+
 	slog.Info("downloading update", "url", sanitizeURL(downloadURL))
 
 	reqCtx, cancel := context.WithCancelCause(ctx)
@@ -619,19 +745,6 @@ func selfUpdateContext(ctx context.Context, downloadURL, expectedChecksum, versi
 		return fmt.Errorf("download failed: status %d", resp.StatusCode)
 	}
 
-	// Write to temp file in same directory as binary (ensures same filesystem for atomic rename)
-	currentExe, err := osExecutable()
-	if err != nil {
-		return fmt.Errorf("get executable path: %w", err)
-	}
-
-	tempFile, err := osCreateTemp(filepath.Dir(currentExe), ".towerops-update-*")
-	if err != nil {
-		return fmt.Errorf("create temp: %w", err)
-	}
-	tempPath := tempFile.Name()
-	defer func() { _ = os.Remove(tempPath) }()
-
 	hash := sha256.New()
 	idleReader := &updateIdleReader{
 		reader:  resp.Body,
@@ -643,32 +756,32 @@ func selfUpdateContext(ctx context.Context, downloadURL, expectedChecksum, versi
 	written, err := io.Copy(io.MultiWriter(tempFile, hash), io.LimitReader(idleReader, maxUpdateSize+1))
 	idleReader.timer.Stop()
 	if err != nil {
-		_ = tempFile.Close()
+		_ = closeTemp()
 		if errors.Is(context.Cause(reqCtx), errSelfUpdateIdleTimeout) {
 			return fmt.Errorf("download update: %w", errSelfUpdateIdleTimeout)
 		}
 		return fmt.Errorf("download update: %w", err)
 	}
 	if written > maxUpdateSize {
-		_ = tempFile.Close()
+		_ = closeTemp()
 		return fmt.Errorf("download size %d exceeds max %d", written, maxUpdateSize)
 	}
 	actual := hash.Sum(nil)
 	if subtle.ConstantTimeCompare(actual, expected) != 1 {
-		_ = tempFile.Close()
+		_ = closeTemp()
 		return fmt.Errorf("checksum mismatch: expected %s, got %x", expectedChecksum, actual)
 	}
 	slog.Info("downloaded and verified update", "bytes", written)
 
 	if err := tempFile.Chmod(0700); err != nil {
-		_ = tempFile.Close()
+		_ = closeTemp()
 		return fmt.Errorf("chmod temp: %w", err)
 	}
 	if err := tempFile.Sync(); err != nil {
-		_ = tempFile.Close()
+		_ = closeTemp()
 		return fmt.Errorf("sync temp: %w", err)
 	}
-	if err := tempFile.Close(); err != nil {
+	if err := closeTemp(); err != nil {
 		return fmt.Errorf("close temp: %w", err)
 	}
 	// A completed read or local file operation may succeed after cancellation.
