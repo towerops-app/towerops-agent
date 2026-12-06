@@ -65,6 +65,10 @@ type SimulatorConfig struct {
 	DeadSharePercent int           // Deterministic first-N devices do not answer.
 	Latency          time.Duration // Added to every answered request.
 	LossPercent      float64       // Deterministic per-request drop chance.
+	// NonInterleavedBulk answers GETBULK varbind-major (every repetition of
+	// one request OID before the next), modelling a non-conforming device.
+	// RFC 3416 orders replies repetition-major, interleaving the repeaters.
+	NonInterleavedBulk bool
 	// Interfaces controls how many ifTable rows each virtual device serves.
 	// The 3,000-device scenario requests 10 columns over 30 rows.
 	Interfaces int
@@ -293,21 +297,65 @@ func (s *Simulator) answer(req *snmpRequest, device int) []snmpVarbind {
 				repetitions = 1
 			}
 		}
-		for i, vb := range req.varbinds {
-			count := 1
-			if i >= nonRepeaters {
-				count = repetitions
-			}
+		// Non-repeaters step once each, in request order.
+		stepped := nonRepeaters
+		if stepped > len(req.varbinds) {
+			stepped = len(req.varbinds)
+		}
+		for _, vb := range req.varbinds[:stepped] {
 			current := parseOID(vb.oid)
-			for range count {
-				next := mib.next(current)
-				if next < 0 {
-					varbinds = append(varbinds, snmpVarbind{oid: joinOID(current), tag: berEndOfMib})
-					break
+			next := mib.next(current)
+			if next < 0 {
+				varbinds = append(varbinds, snmpVarbind{oid: joinOID(current), tag: berEndOfMib})
+				continue
+			}
+			varbinds = append(varbinds, mib.value(next, device))
+		}
+		repeaters := req.varbinds[stepped:]
+		if s.cfg.NonInterleavedBulk {
+			// Varbind-major order of a non-conforming device: every
+			// repetition of one request OID before the next.
+			for _, vb := range repeaters {
+				current := parseOID(vb.oid)
+				for range repetitions {
+					next := mib.next(current)
+					if next < 0 {
+						varbinds = append(varbinds, snmpVarbind{oid: joinOID(current), tag: berEndOfMib})
+						break
+					}
+					varbinds = append(varbinds, mib.value(next, device))
+					current = mib.objects[next].oid
 				}
-				obj := mib.value(next, device)
-				varbinds = append(varbinds, obj)
-				current = mib.objects[next].oid
+			}
+			break
+		}
+		// RFC 3416 repetition-major order: one step per repeater per
+		// repetition, so a multi-varbind reply interleaves the columns.
+		cursors := make([][]uint32, len(repeaters))
+		exhausted := make([]bool, len(repeaters))
+		for i, vb := range repeaters {
+			cursors[i] = parseOID(vb.oid)
+		}
+		for r := 0; r < repetitions; r++ {
+			allEnd := len(repeaters) > 0
+			for i := range repeaters {
+				if !exhausted[i] {
+					next := mib.next(cursors[i])
+					if next < 0 {
+						exhausted[i] = true
+					} else {
+						allEnd = false
+						varbinds = append(varbinds, mib.value(next, device))
+						cursors[i] = mib.objects[next].oid
+						continue
+					}
+				}
+				// An exhausted repeater keeps its slot aligned with an
+				// endOfMibView binding in every later repetition.
+				varbinds = append(varbinds, snmpVarbind{oid: joinOID(cursors[i]), tag: berEndOfMib})
+			}
+			if allEnd {
+				break
 			}
 		}
 	}

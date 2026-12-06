@@ -4,6 +4,7 @@
 package loadtest
 
 import (
+	"fmt"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -401,6 +402,24 @@ func TestSimulatorGosnmpRoundTrips(t *testing.T) {
 		t.Fatalf("getbulk = %+v", bulk.Variables)
 	}
 
+	// Repetition-major end to end: with zero non-repeaters the first four
+	// bindings of a two-root GetBulk alternate root 1, root 2, root 1,
+	// root 2 (issue 226).
+	positional, err := g.GetBulk([]string{"1.3.6.1.4.1.50000.1", "1.3.6.1.4.1.50000.2"}, 0, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(positional.Variables) < 4 {
+		t.Fatalf("positional getbulk returned %d bindings, want at least 4", len(positional.Variables))
+	}
+	for i := range 4 {
+		wantRoot := fmt.Sprintf(".1.3.6.1.4.1.50000.%d.", i%2+1)
+		if !strings.HasPrefix(positional.Variables[i].Name, wantRoot) {
+			t.Fatalf("binding %d = %s, want a leaf of root %d (full reply %+v)",
+				i, positional.Variables[i].Name, i%2+1, positional.Variables)
+		}
+	}
+
 	walk, err := g.BulkWalkAll("1.3.6.1.4.1.50000")
 	if err != nil {
 		t.Fatal(err)
@@ -549,6 +568,44 @@ func TestAnswerEdgeCases(t *testing.T) {
 	req = &snmpRequest{version: 1, pduType: pduGetBulk, maxRepetitions: 3, varbinds: nullVBs(last)}
 	if vbs := s.answer(req, 0); len(vbs) != 1 || vbs[0].tag != berEndOfMib {
 		t.Fatalf("bulk end %+v", vbs)
+	}
+}
+
+// GETBULK repeaters interleave repetition-major per RFC 3416: a reply to
+// two request OIDs alternates their rows instead of finishing one column
+// before starting the next (issue 226). NonInterleavedBulk keeps the old
+// varbind-major order to model a non-conforming device.
+func TestAnswerGetBulkInterleavesRepeaters(t *testing.T) {
+	interleaved := []string{
+		"1.3.6.1.4.1.50000.1.1", "1.3.6.1.4.1.50000.2.1",
+		"1.3.6.1.4.1.50000.1.2", "1.3.6.1.4.1.50000.2.2",
+	}
+	varbindMajor := []string{
+		"1.3.6.1.4.1.50000.1.1", "1.3.6.1.4.1.50000.1.2",
+		"1.3.6.1.4.1.50000.2.1", "1.3.6.1.4.1.50000.2.2",
+	}
+	for _, tc := range []struct {
+		name string
+		non  bool
+		want []string
+	}{
+		{"rfc interleaved", false, interleaved},
+		{"non-conforming varbind-major", true, varbindMajor},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &Simulator{cfg: SimulatorConfig{DeviceCount: 1, NonInterleavedBulk: tc.non}, mib: buildMIB(2, 2)}
+			req := &snmpRequest{version: 1, pduType: pduGetBulk, nonRepeaters: 0, maxRepetitions: 2,
+				varbinds: nullVBs("1.3.6.1.4.1.50000.1", "1.3.6.1.4.1.50000.2")}
+			vbs := s.answer(req, 0)
+			if len(vbs) < 4 {
+				t.Fatalf("answer returned %d bindings, want at least 4: %+v", len(vbs), vbs)
+			}
+			for i, want := range tc.want {
+				if vbs[i].oid != want {
+					t.Fatalf("binding %d = %s, want %s (full reply %+v)", i, vbs[i].oid, want, vbs)
+				}
+			}
+		})
 	}
 }
 
