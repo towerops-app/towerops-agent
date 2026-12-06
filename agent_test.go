@@ -1345,26 +1345,6 @@ func TestDispatchJob(t *testing.T) {
 		}
 	})
 
-	t.Run("TEST_CREDENTIALS", func(t *testing.T) {
-		origDial := snmpDial
-		defer func() { snmpDial = origDial }()
-		snmpDial = func(_ context.Context, job *pb.AgentJob) (snmpQuerier, func(), error) {
-			return nil, nil, fmt.Errorf("refused")
-		}
-
-		out := testQueue()
-
-		dispatchJob(context.Background(), &pb.AgentJob{
-			JobId:      "tc1",
-			JobType:    pb.JobType_TEST_CREDENTIALS,
-			SnmpDevice: &pb.SnmpDevice{Ip: "10.0.0.1"},
-		}, testPools(t), out)
-
-		if result := wantResult[*pb.CredentialTestResult](t, out, "credential_test_result", 500*time.Millisecond); result.Success {
-			t.Error("expected failure")
-		}
-	})
-
 	t.Run("CREDENTIAL_PROBE", func(t *testing.T) {
 		origDial := snmpDial
 		defer func() { snmpDial = origDial }()
@@ -1997,7 +1977,7 @@ func TestDispatchJobCancelledContext(t *testing.T) {
 	}, p, out)
 
 	dispatchJob(ctx, &pb.AgentJob{
-		JobId: "tc1", JobType: pb.JobType_TEST_CREDENTIALS, SnmpDevice: &pb.SnmpDevice{Ip: "10.0.0.1"},
+		JobId: "tc1", JobType: pb.JobType_CREDENTIAL_PROBE, SnmpDevice: &pb.SnmpDevice{Ip: "10.0.0.1"},
 	}, p, out)
 
 	dispatchJob(ctx, &pb.AgentJob{
@@ -3049,9 +3029,9 @@ func TestRunSessionProcessesJobResults(t *testing.T) {
 			SnmpDevice: &pb.SnmpDevice{Ip: "10.0.0.1"},
 		}))
 
-		// Credential test → credTestResultCh → sendBinaryResult("credential_test_result")
+		// Credential probe → sendBinaryResult("credential_probe_result")
 		srv.sendEvent("jobs", makeJobPayload(&pb.AgentJob{
-			JobId: "ct1", JobType: pb.JobType_TEST_CREDENTIALS,
+			JobId: "ct1", JobType: pb.JobType_CREDENTIAL_PROBE,
 			SnmpDevice: &pb.SnmpDevice{Ip: "10.0.0.1"},
 		}))
 

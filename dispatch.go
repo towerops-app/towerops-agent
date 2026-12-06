@@ -246,9 +246,6 @@ func submitJob(
 	case pb.JobType_MIKROTIK:
 		pool = pools.mikrotik
 		execute = func() { executeMikrotikJob(ctx, job, out) }
-	case pb.JobType_TEST_CREDENTIALS:
-		pool = pools.snmp
-		execute = func() { executeCredentialTest(ctx, job, out) }
 	case pb.JobType_CREDENTIAL_PROBE:
 		pool = pools.snmp
 		execute = func() { executeCredentialProbe(ctx, job, out) }
@@ -368,8 +365,8 @@ func submitJob(
 // jobTargetKey identifies the device a job runs against so jobs for the same
 // target serialize. The device IP is preferred; jobs without one fall back to
 // the server-assigned device ID, then the job ID. The key is per protocol,
-// not per job type: every SNMP job (POLL, DISCOVER, CREDENTIAL_PROBE,
-// TEST_CREDENTIALS) shares the bare key so a device never serves two SNMP
+// not per job type: every SNMP job (POLL, DISCOVER, CREDENTIAL_PROBE)
+// shares the bare key so a device never serves two SNMP
 // walks at once. PING (ICMP) and MIKROTIK (RouterOS API) each get a
 // namespace, so a stalled poll cannot delay the outage signal a ping
 // delivers.

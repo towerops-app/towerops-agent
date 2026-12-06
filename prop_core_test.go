@@ -1510,7 +1510,7 @@ func TestPropCoreJobTargetKey(t *testing.T) {
 		device := &pb.SnmpDevice{Ip: host, Port: port}
 
 		snmpKey := jobTargetKey(&pb.AgentJob{JobType: pb.JobType_POLL, SnmpDevice: device})
-		for _, jt := range []pb.JobType{pb.JobType_DISCOVER, pb.JobType_TEST_CREDENTIALS} {
+		for _, jt := range []pb.JobType{pb.JobType_DISCOVER, pb.JobType_CREDENTIAL_PROBE} {
 			if got := jobTargetKey(&pb.AgentJob{JobType: jt, SnmpDevice: device}); got != snmpKey {
 				t.Fatalf("%v key %q differs from POLL key %q", jt, got, snmpKey)
 			}

@@ -984,30 +984,6 @@ func truncateBytes(s string, n int) string {
 	return s[:n]
 }
 
-// executeCredentialTest tests SNMP credentials by reading the system group.
-func executeCredentialTest(ctx context.Context, job *pb.AgentJob, out *resultQueue) {
-	result := &pb.CredentialTestResult{TestId: job.JobId}
-	if job.SnmpDevice == nil {
-		slog.Error("job missing snmp device", "job_id", job.JobId)
-		result.ErrorMessage = "missing device configuration"
-	} else if values, err := readSystemGroup(ctx, job, "SNMP test failed"); err != nil {
-		result.ErrorMessage = err.Error()
-	} else {
-		// A successful GET proves the credentials work even when the system
-		// values are unavailable.
-		result.Success = true
-		result.SystemDescription = truncateBytes(values[oidSysDescr], probeMaxDescrBytes)
-		result.SysObjectId = truncateBytes(values[oidSysObjectID], probeMaxOIDBytes)
-		result.SysName = truncateBytes(values[oidSysName], probeMaxNameBytes)
-	}
-	result.Timestamp = time.Now().Unix()
-	if result.ErrorMessage != "" {
-		recordJobFailure()
-	}
-	slog.Debug("credential test complete", "test_id", result.TestId, "success", result.Success)
-	sendResult(ctx, out, "credential_test_result", result, job.JobId)
-}
-
 // probeCandidate performs one probe attempt: dial the candidate and prove
 // the credential within the attempt timeout. The timeout bounds the whole
 // exchange, including gosnmp's own retries.
