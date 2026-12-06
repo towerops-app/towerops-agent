@@ -1329,27 +1329,50 @@ func (s *session) handleResultReply(msg channelMsg) {
 		s.fail(s.abortCh, errResultBatchUnsupported)
 		return
 	}
-	if p.result.attempts == 0 {
+	if reason == "overloaded" && p.result.attempts == 0 {
 		for i := range results {
 			results[i].attempts = p.result.attempts + 1
 		}
-		if reason == "overloaded" {
-			slog.Warn("server overloaded, retrying result after a delay",
-				"event", p.result.event, "delay", overloadRetryDelay,
-				"count", len(results))
-			s.requeueRejected(results, overloadRetryDelay)
-			return
-		}
-		slog.Warn("server rejected result, retrying once",
-			"event", p.result.event, "reason", reason, "count", len(results))
-		s.requeueRejected(results, 0)
+		slog.Warn("server overloaded, retrying result after a delay",
+			"event", p.result.event, "delay", overloadRetryDelay,
+			"count", len(results))
+		s.requeueRejected(results, overloadRetryDelay)
 		return
 	}
-	slog.Error("server rejected result twice, dropping",
-		"event", p.result.event, "reason", reason, "count", len(results))
-	for _, result := range results {
-		s.results.dropSent(result.sequence)
+	// The retry limit is per result, not per frame: copying the first
+	// result's counter onto the rest either dropped hundreds of healthy
+	// results with one poisoned one or reset the poisoned one for another
+	// round (issue 214).
+	var survivors []outbound
+	dropped := 0
+	for i := range results {
+		if results[i].attempts >= 1 {
+			dropped++
+			s.results.dropSent(results[i].sequence)
+			continue
+		}
+		results[i].attempts++
+		survivors = append(survivors, results[i])
 	}
+	if dropped > 0 {
+		slog.Error("server rejected result twice, dropping",
+			"event", p.result.event, "reason", reason, "count", dropped)
+	}
+	if len(survivors) == 0 {
+		return
+	}
+	slog.Warn("server rejected result, retrying once",
+		"event", p.result.event, "reason", reason, "count", len(survivors))
+	if len(results) == 1 {
+		s.requeueRejected(survivors, 0)
+		return
+	}
+	// A retried multi-result frame goes out intact: the server recognises
+	// the retry by its first result and stores the healthy results one by
+	// one, which mixing newer results into the frame would defeat (issue
+	// 214).
+	s.unringSpooled(survivors)
+	s.results.retryFrame(survivors)
 }
 
 // requeueRejected returns server-rejected results to the spool. The held
@@ -1584,17 +1607,12 @@ func (s *session) loop(ctx context.Context) error {
 			// byte-bounded spool and lanes meanwhile, and heartbeats and
 			// notices are not paused (issue 185).
 			if !time.Now().Before(s.resultsPausedUntil) {
-				frame, event := s.nextResultFrame(&lanes, flushDue || s.draining.Load())
+				w, err := s.startNextFrame(&lanes, flushDue || s.draining.Load())
 				flushDue = false
-				if len(frame) > 0 {
-					w, err := s.queueResultFrame(frame, event, true)
-					if err != nil {
-						s.retryResults(frame)
-						s.results.requeueLanes(&lanes)
-						return err
-					}
-					inFlight = w
+				if err != nil {
+					return err
 				}
+				inFlight = w
 			}
 		}
 
@@ -1784,17 +1802,11 @@ func (s *session) loop(ctx context.Context) error {
 			// the lanes hold.
 			flushDue = true
 			if inFlight == nil && !time.Now().Before(s.resultsPausedUntil) {
-				s.stageResults(&lanes)
-				frame, event := s.nextResultFrame(&lanes, true)
-				if len(frame) > 0 {
-					w, err := s.queueResultFrame(frame, event, true)
-					if err != nil {
-						s.retryResults(frame)
-						s.results.requeueLanes(&lanes)
-						return err
-					}
-					inFlight = w
+				w, err := s.startNextFrame(&lanes, true)
+				if err != nil {
+					return err
 				}
+				inFlight = w
 				flushDue = false
 			}
 		}

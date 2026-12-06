@@ -433,6 +433,38 @@ func TestRequeueRejectedPaths(t *testing.T) {
 		}
 	})
 
+	t.Run("rejected frame retries intact and clears sequences", func(t *testing.T) {
+		results := newResultQueueForAgentBytes(ctx, 1<<20)
+		frame := []outbound{
+			{event: "result", sequence: 21, encodedBytes: 10},
+			{event: "result", sequence: 22, encodedBytes: 10},
+		}
+		results.retryFrame(frame)
+		got, ok := results.takeRejectedFrame()
+		if !ok {
+			t.Fatal("rejected frame did not come back")
+		}
+		if len(got) != 2 {
+			t.Fatalf("frame holds %d results, want 2", len(got))
+		}
+		for i, r := range got {
+			if r.sequence != 0 {
+				t.Errorf("retried result %d keeps sequence %d, want renumbered (issue 5148)", i, r.sequence)
+			}
+		}
+	})
+
+	t.Run("empty counts the rejected deque", func(t *testing.T) {
+		results := newResultQueueForAgentBytes(ctx, 1<<20)
+		results.retryFrame([]outbound{{event: "result", encodedBytes: 1}})
+		if results.empty() {
+			t.Error("empty() must see a held rejected frame")
+		}
+		if _, ok := results.takeRejectedFrame(); !ok {
+			t.Fatal("frame missing")
+		}
+	})
+
 	t.Run("full spool drops the batch with an error log", func(t *testing.T) {
 		results := newResultQueueForAgentBytes(ctx, 40)
 		s := &session{ctx: ctx, results: results}
@@ -1123,4 +1155,58 @@ func TestEvictOldestPending(t *testing.T) {
 	// Empty map: no-op.
 	s.pending = nil
 	s.evictOldestPending()
+}
+
+// A rejected frame that cannot be queued for the writer goes back to the
+// rejected deque intact; a lane-assembled frame goes back to the retry lane
+// (issue 214).
+func TestStartNextFrameErrorRestoresFrame(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	orig := writeQueueTimeout
+	writeQueueTimeout = 5 * time.Millisecond
+	t.Cleanup(func() { writeQueueTimeout = orig })
+
+	t.Run("rejected frame returns to the deque", func(t *testing.T) {
+		results := newResultQueueForAgentBytes(ctx, 1<<20)
+		s := &session{
+			ctx: ctx, results: results,
+			writeCh:            make(chan writeRequest), // unbuffered, no writer
+			serverCapabilities: map[string]struct{}{"x": {}},
+		}
+		frame := []outbound{{event: "result", protoPayload: []byte("x"), encodedBytes: 1}}
+		results.retryFrame(frame)
+		var lanes [5][]outbound
+		if _, err := s.startNextFrame(&lanes, true); err == nil {
+			t.Fatal("startNextFrame with a dead writer must error")
+		}
+		back, ok := results.takeRejectedFrame()
+		if !ok {
+			t.Fatal("rejected frame was not restored to the deque")
+		}
+		if len(back) != 1 {
+			t.Fatalf("restored frame holds %d results, want 1", len(back))
+		}
+	})
+
+	t.Run("lane frame returns to the retry lane", func(t *testing.T) {
+		results := newResultQueueForAgentBytes(ctx, 1<<20)
+		s := &session{
+			ctx: ctx, results: results,
+			writeCh:            make(chan writeRequest),
+			serverCapabilities: map[string]struct{}{"x": {}},
+		}
+		if !results.enqueue(outbound{event: "result", protoPayload: []byte("x")}) {
+			t.Fatal("seed enqueue failed")
+		}
+		var lanes [5][]outbound
+		staged := <-results.items
+		lanes[staged.lane] = append(lanes[staged.lane], staged)
+		if _, err := s.startNextFrame(&lanes, true); err == nil {
+			t.Fatal("startNextFrame with a dead writer must error")
+		}
+		if _, ok := results.takeRetry(); !ok {
+			t.Fatal("lane frame was not restored to the retry lane")
+		}
+	})
 }

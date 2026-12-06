@@ -1097,3 +1097,118 @@ func TestLoopPausesResultSendsAfterRateLimited(t *testing.T) {
 		t.Fatal("held result was not sent after the pause ended")
 	}
 }
+
+// A batch_rejected reply resends the frame intact: the server's recovery
+// keys on the first result, so the retry must lead the next frame with the
+// same results in the same order, ahead of newer staged work (issue 214).
+func TestBatchRejectedResendsFrameIntact(t *testing.T) {
+	ctx := context.Background()
+	results := newResultQueueForAgentBytes(ctx, 1<<20)
+	s := &session{results: results, resultBatches: true}
+	mk := func(id byte, seq uint64) outbound {
+		return outbound{event: "result", payload: json.RawMessage(`{"binary":"` + string(id) + `"}`), sequence: seq, encodedBytes: 10, lane: 2}
+	}
+	frame := []outbound{mk('A', 51), mk('B', 52), mk('C', 53)}
+	for _, r := range frame {
+		results.hold(r)
+	}
+	s.trackPendingFrame("rej", frame)
+	ref := "rej"
+	s.handleResultReply(channelMsg{
+		Ref:     &ref,
+		Payload: json.RawMessage(`{"status":"error","response":{"reason":"batch_rejected"}}`),
+	})
+
+	// Newer results already waiting in the lanes must not mix in.
+	var lanes [5][]outbound
+	lanes[2] = append(lanes[2], mk('D', 0), mk('E', 0), mk('F', 0))
+
+	got, _, rejected := s.nextSendableFrame(&lanes, true)
+	if !rejected {
+		t.Fatal("next frame did not come from the rejected deque")
+	}
+	if len(got) != 3 {
+		t.Fatalf("retried frame holds %d results, want 3", len(got))
+	}
+	for i, want := range []byte{'A', 'B', 'C'} {
+		if !strings.Contains(string(got[i].payload), string(want)) {
+			t.Errorf("retried frame position %d is not result %c", i, want)
+		}
+	}
+	if len(lanes[2]) != 3 {
+		t.Fatalf("newer results were consumed by the retried frame: %d left", len(lanes[2]))
+	}
+	// The newer results follow in a later frame.
+	got2, _, rejected2 := s.nextSendableFrame(&lanes, true)
+	if rejected2 {
+		t.Fatal("second frame unexpectedly came from the rejected deque")
+	}
+	if len(got2) != 3 {
+		t.Fatalf("follow-up frame holds %d results, want the 3 newer ones", len(got2))
+	}
+}
+
+// The retry limit is per result: a result whose own count is spent drops,
+// the rest of the frame retries with their own counters intact (issue 214).
+func TestBatchRejectedPartitionsAttemptsPerResult(t *testing.T) {
+	run := func(attempts ...int) (retried []int, droppedRing []uint64) {
+		ctx := context.Background()
+		results := newResultQueueForAgentBytes(ctx, 1<<20)
+		s := &session{results: results, resultBatches: true}
+		frame := make([]outbound, len(attempts))
+		for i, a := range attempts {
+			frame[i] = outbound{
+				event: "result", payload: json.RawMessage(`{"binary":"e30="}`),
+				sequence: uint64(70 + i), encodedBytes: 10, lane: 2, attempts: a,
+			}
+			results.hold(frame[i])
+		}
+		s.trackPendingFrame("part", frame)
+		ref := "part"
+		s.handleResultReply(channelMsg{
+			Ref:     &ref,
+			Payload: json.RawMessage(`{"status":"error","response":{"reason":"batch_rejected"}}`),
+		})
+		for i, a := range attempts {
+			if a >= 1 {
+				if _, ok := results.takeSent(uint64(70 + i)); ok {
+					droppedRing = append(droppedRing, uint64(70+i))
+				}
+			}
+		}
+		retry, ok := results.takeRejectedFrame()
+		if !ok {
+			return nil, droppedRing
+		}
+		for _, r := range retry {
+			retried = append(retried, r.attempts)
+		}
+		return retried, droppedRing
+	}
+
+	retried, _ := run(1, 0, 0)
+	if len(retried) != 2 {
+		t.Fatalf("frame 1,0,0 retried %d results, want the 2 fresh ones", len(retried))
+	}
+	for i, a := range retried {
+		if a != 1 {
+			t.Errorf("retried result %d attempts = %d, want 1", i, a)
+		}
+	}
+
+	retried, _ = run(0, 1, 0)
+	if len(retried) != 2 {
+		t.Fatalf("frame 0,1,0 retried %d results, want 2 (the middle one drops)", len(retried))
+	}
+	for i, a := range retried {
+		if a != 1 {
+			t.Errorf("retried result %d attempts = %d, want 1: the spent result must not reset others", i, a)
+		}
+	}
+
+	// A frame whose results are all spent drops wholesale with no retry.
+	retried, _ = run(1, 1)
+	if len(retried) != 0 {
+		t.Errorf("spent frame retried %d results, want none", len(retried))
+	}
+}

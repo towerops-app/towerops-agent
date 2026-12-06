@@ -85,6 +85,11 @@ type resultQueue struct {
 	// results keep the spool charge they already carried.
 	retryMu sync.Mutex
 	retries []outbound
+	// rejectedFrames holds server-rejected frames intact: the server's
+	// recovery for a poisoned batch keys on the first result of the retried
+	// frame, so the resend must carry the same results in the same order
+	// (issue 214). Same mutex and charge rules as retries.
+	rejectedFrames [][]outbound
 
 	byteLimit   int64
 	byteUsage   atomic.Int64
@@ -439,6 +444,37 @@ func (q *resultQueue) retryBatch(results []outbound) {
 	q.retryMu.Unlock()
 }
 
+// retryFrame keeps a server-rejected frame intact at the head of the spool,
+// ahead of newer work: the server recognises the retry by its first result
+// and stores the healthy results one by one (issue 214). Like retryBatch it
+// clears the sequences and keeps the spool charge, and it must never block
+// because the session loop is both producer and consumer.
+func (q *resultQueue) retryFrame(results []outbound) {
+	frame := make([]outbound, len(results))
+	copy(frame, results)
+	for i := range frame {
+		frame[i].sequence = 0
+	}
+	q.retryMu.Lock()
+	q.rejectedFrames = append(q.rejectedFrames, frame)
+	q.retryMu.Unlock()
+}
+
+// takeRejectedFrame pops the oldest rejected frame, if any. Rejected frames
+// go out before any lane selection so the server sees the retry before
+// newer results mix into new batches.
+func (q *resultQueue) takeRejectedFrame() ([]outbound, bool) {
+	q.retryMu.Lock()
+	defer q.retryMu.Unlock()
+	if len(q.rejectedFrames) == 0 {
+		return nil, false
+	}
+	frame := q.rejectedFrames[0]
+	q.rejectedFrames[0] = nil
+	q.rejectedFrames = q.rejectedFrames[1:]
+	return frame, true
+}
+
 func (q *resultQueue) takeRetry() (outbound, bool) {
 	q.retryMu.Lock()
 	defer q.retryMu.Unlock()
@@ -493,7 +529,10 @@ func (q *resultQueue) requeueLanes(lanes *[5][]outbound) {
 // only uncharged hiding place (issue 219). Shared by the self-update drain
 // and the shutdown drain.
 func (q *resultQueue) empty() bool {
-	return q.depth.Load() == 0 && q.delayed.Load() == 0 && q.pendingAckCount() == 0
+	q.retryMu.Lock()
+	rejected := len(q.rejectedFrames)
+	q.retryMu.Unlock()
+	return q.depth.Load() == 0 && q.delayed.Load() == 0 && q.pendingAckCount() == 0 && rejected == 0
 }
 
 // base64BinaryPayload wraps exact protobuf bytes in the legacy channel object.
