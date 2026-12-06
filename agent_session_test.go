@@ -670,3 +670,71 @@ func TestInventoryDecodeOnStoppedPollerFailsSession(t *testing.T) {
 		t.Fatal("inventory frame on a stopped poller did not fail the session")
 	}
 }
+
+// A grace expiry landing while the next connect waits on its join reply
+// fails the attach with errPollerStopped: the session is abandoned, the
+// loop logs it and reconnects immediately instead of heartbeatting on
+// dead scheduling (issue 195).
+func TestRunAgentAbandonsSessionWhenGraceWinsDuringConnect(t *testing.T) {
+	origRetry := initialRetryDelay
+	t.Cleanup(func() { initialRetryDelay = origRetry })
+	initialRetryDelay = 20 * time.Millisecond
+
+	configureAgentRuntime(agentRuntimeConfig{
+		SNMPDeviceRate:   50,
+		ResultSpoolBytes: 64 << 20,
+		DisconnectGrace:  100 * time.Millisecond,
+	})
+	t.Cleanup(func() {
+		configureAgentRuntime(agentRuntimeConfig{
+			SNMPDeviceRate:   50,
+			ResultSpoolBytes: 64 << 20,
+			DisconnectGrace:  15 * time.Minute,
+		})
+	})
+
+	logs := agtCaptureLogs(t)
+	ln := agtListen(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		runAgent(ctx, agtURL(ln), "token", nil)
+		close(done)
+	}()
+
+	// The first session joins and drops at once, starting the grace clock.
+	conn1, _ := agtAccept(t, ln)
+	_ = conn1.Close()
+
+	// The second connect starts inside the grace window but its join reply
+	// lands only after the timer has stopped the poller.
+	conn2 := agtAcceptRaw(t, ln)
+	topic := agtReadJoin(t, conn2)
+	time.Sleep(300 * time.Millisecond)
+	reply, err := json.Marshal(channelMsg{
+		Topic:   topic,
+		Event:   "phx_reply",
+		Payload: json.RawMessage(`{"status":"ok"}`),
+		Ref:     new("1"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn2.Write(makeTextFrame(reply)); err != nil {
+		t.Fatalf("write delayed join reply: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !logs.has("poller stopped by disconnect grace during connect") {
+		if time.Now().After(deadline) {
+			t.Fatalf("attach failure never logged\nlogged:\n%s", logs.dump())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("runAgent did not return after ctx cancel")
+	}
+}
