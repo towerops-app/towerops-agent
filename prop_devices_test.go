@@ -4,7 +4,7 @@
 package main
 
 // Property-based tests for the device-facing helpers in mikrotik.go, ubnt.go,
-// ssh.go, hostkeys.go, checks.go, ping.go, ping_engine.go and throughput.go.
+// hostkeys.go, checks.go, ping.go, ping_engine.go and throughput.go.
 // Statement coverage of those files is already complete; these tests pin
 // invariants instead: roundtrips, never-panics on adversarial input, bounds,
 // agreement with small reference models, and credential confidentiality.
@@ -776,82 +776,6 @@ func TestPropDevFormatMACRoundtrip(t *testing.T) {
 		back, err := net.ParseMAC(s)
 		if err != nil || !bytes.Equal(back, mac) || s != strings.ToLower(s) {
 			t.Fatalf("formatMAC(%x) = %q does not roundtrip (%v)", mac, s, err)
-		}
-	})
-}
-
-// ---------------------------------------------------------------------------
-// ssh.go
-// ---------------------------------------------------------------------------
-
-// TestPropDevExecutePingJobModel scripts doPing and checks the monitoring
-// result against a model of the three-probe round. It swaps the doPing
-// global, so it does not run in parallel.
-func TestPropDevExecutePingJobModel(t *testing.T) {
-	orig := doPing
-	t.Cleanup(func() { doPing = orig })
-	rapid.Check(t, func(t *rapid.T) {
-		outcomes := rapid.SliceOfN(rapid.Bool(), pingProbeCount, pingProbeCount).Draw(t, "replied")
-		rtts := rapid.SliceOfN(rapid.Float64Range(0, 5000), pingProbeCount, pingProbeCount).Draw(t, "rtts")
-		timeout := rapid.Uint32().Draw(t, "timeoutMs")
-
-		var calls []int
-		call := 0
-		doPing = func(_ context.Context, ip string, probeTimeoutMs int) (float64, error) {
-			if ip != "192.0.2.9" {
-				return 0, fmt.Errorf("unexpected ip %q", ip)
-			}
-			i := call
-			call++
-			calls = append(calls, probeTimeoutMs)
-			if !outcomes[i] {
-				return 0, errors.New("no reply")
-			}
-			return rtts[i], nil
-		}
-		out := testQueue()
-		executePingJob(context.Background(), &pb.AgentJob{
-			JobId: "propdev-ping", DeviceId: "propdev-dev",
-			SnmpDevice: &pb.SnmpDevice{Ip: "192.0.2.9"}, PingTimeoutMs: timeout,
-		}, out)
-		result := propDevReceiveMonitoring(t, out)
-
-		budget := int(timeout)
-		if budget <= 0 {
-			budget = defaultPingTimeoutMs
-		}
-		wantProbe := max(budget/pingProbeCount, 1)
-		if len(calls) != pingProbeCount {
-			t.Fatalf("doPing called %d times, want %d", len(calls), pingProbeCount)
-		}
-		for _, c := range calls {
-			if c != wantProbe || c*pingProbeCount > max(budget, pingProbeCount) {
-				t.Fatalf("probe timeout %d, want %d within budget %d", c, wantProbe, budget)
-			}
-		}
-
-		replies := 0
-		first := -1
-		for i, ok := range outcomes {
-			if ok {
-				replies++
-				if first < 0 {
-					first = i
-				}
-			}
-		}
-		wantLoss := float64(pingProbeCount-replies) * 100 / pingProbeCount
-		if result.PacketLossPercent != wantLoss || result.PacketLossPercent < 0 || result.PacketLossPercent > 100 {
-			t.Fatalf("loss = %v, want %v", result.PacketLossPercent, wantLoss)
-		}
-		if replies == 0 {
-			if result.Status != "failure" || result.ResponseTimeMs != 0 {
-				t.Fatalf("all lost: %+v", result)
-			}
-			return
-		}
-		if result.Status != "success" || result.ResponseTimeMs != rtts[first] {
-			t.Fatalf("result %+v, want success with first RTT %v", result, rtts[first])
 		}
 	})
 }

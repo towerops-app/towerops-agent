@@ -114,12 +114,6 @@ func throughputDurationValid(duration time.Duration) bool {
 	return duration <= throughputMaxDurationSeconds*time.Second
 }
 
-// executeThroughputJob runs one THROUGHPUT_TEST job without a caller-supplied
-// deadline. Used by tests.
-func executeThroughputJob(ctx context.Context, job *pb.AgentJob, out *resultQueue) {
-	executeThroughputJobCtx(ctx, ctx, job, out)
-}
-
 // executeThroughputJobCtx runs one throughput test and queues the result.
 // sessionCtx reports on the agent session and is what results are sent
 // through; jobCtx carries the whole-job deadline (dispatch to completion).

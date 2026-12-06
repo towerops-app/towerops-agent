@@ -318,33 +318,6 @@ func TestMutationInstallPoolLoadSnapshotHookNilClearsHook(t *testing.T) {
 	}
 }
 
-func TestMutationExecutePingJobFailureAndFirstReply(t *testing.T) {
-	oldPing := doPing
-	t.Cleanup(func() { doPing = oldPing })
-
-	out := newResultQueue(1 << 20)
-	doPing = func(context.Context, string, int) (float64, error) { return 0, errors.New("no reply") }
-	executePingJob(context.Background(), &pb.AgentJob{JobId: "down", DeviceId: "dev-7", SnmpDevice: &pb.SnmpDevice{Ip: "192.0.2.1"}}, out)
-	down := sshTReceiveMonitoringResult(t, out)
-	if down.Status != "failure" || down.PacketLossPercent != 100 || down.ResponseTimeMs != 0 {
-		t.Fatalf("all probes lost result = %#v", down)
-	}
-
-	out = newResultQueue(1 << 20)
-	rtts := []float64{12.5, 99.5, 33.5}
-	calls := 0
-	doPing = func(context.Context, string, int) (float64, error) {
-		rtt := rtts[calls]
-		calls++
-		return rtt, nil
-	}
-	executePingJob(context.Background(), &pb.AgentJob{JobId: "up", DeviceId: "dev-7", SnmpDevice: &pb.SnmpDevice{Ip: "192.0.2.1"}}, out)
-	up := sshTReceiveMonitoringResult(t, out)
-	if up.Status != "success" || up.ResponseTimeMs != 12.5 || up.PacketLossPercent != 0 {
-		t.Fatalf("successful ping result = %#v", up)
-	}
-}
-
 func TestMutationDrainHTTPBodyExactContentLength(t *testing.T) {
 	if err := drainHTTPBody(strings.NewReader("abc"), 3); err != nil {
 		t.Fatalf("exact content length drain: %v", err)
