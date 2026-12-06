@@ -50,25 +50,6 @@ func (c *fakePacketConn) SyscallConn() (syscall.RawConn, error) {
 	return c.syscallFn()
 }
 
-type fakeRawConn struct {
-	controlErr error
-	badFD      bool
-}
-
-func (r fakeRawConn) Control(fn func(fd uintptr)) error {
-	if r.controlErr != nil {
-		return r.controlErr
-	}
-	if r.badFD {
-		fn(^uintptr(0)) // guaranteed invalid fd
-	} else {
-		fn(0)
-	}
-	return nil
-}
-func (fakeRawConn) Read(func(uintptr) bool) error  { return nil }
-func (fakeRawConn) Write(func(uintptr) bool) error { return nil }
-
 func TestRawICMPAdapter(t *testing.T) {
 	pc := newFakePacketConn()
 	a := rawICMPAdapter{pc: pc}
