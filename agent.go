@@ -1785,7 +1785,7 @@ func handleMessage(
 		}
 		var jobList pb.AgentJobList
 		if !decodeBinaryPayload(msg.Event, msg.Payload, &jobList) {
-			reportPayloadRejection(ctx, out, msg.Event)
+			reportOneShotRejection(ctx, out, msg.Event)
 			return false, nil
 		}
 		slog.Info("received one-shot jobs", "event", msg.Event, "count", len(jobList.Jobs))
@@ -1871,12 +1871,25 @@ func refuseInventory(ctx context.Context, pools *jobPools, out *resultQueue, eve
 	reportInventoryRejection(ctx, out, event, "Refused "+event+" inventory during self-update drain")
 }
 
-// reportPayloadRejection sends a bounded error notice for a frame whose
-// protobuf payload failed to decode (issue #2755). `inventory_rejection`
-// marks the refusal as a schedule rejection — an authoritative "jobs" or
-// "check_jobs" frame the agent could not accept — so the server records it
-// and the applied-revision lag stays attributable to a cause instead of a
-// silent drop.
+// reportOneShotRejection reports a one-shot frame whose payload failed to
+// decode. It is not an inventory refusal: the schedule is untouched, so the
+// InventoryRejection field stays empty and the server neither resyncs nor
+// stops pushing job lists (issue 216).
+func reportOneShotRejection(ctx context.Context, out *resultQueue, event string) {
+	sendResult(ctx, out, "error", &pb.AgentError{
+		Message:   "Rejected malformed or oversized " + event + " payload",
+		Timestamp: time.Now().Unix(),
+	}, "")
+}
+
+// reportPayloadRejection sends a bounded error notice for an authoritative
+// inventory frame ("jobs" or "check_jobs", and "inventory_update" through
+// reportInventoryRejection) whose protobuf payload failed to decode (issue
+// #2755). One-shot frames use reportOneShotRejection instead.
+// `inventory_rejection` marks the refusal as a schedule rejection — an
+// authoritative "jobs" or "check_jobs" frame the agent could not accept —
+// so the server records it and the applied-revision lag stays attributable
+// to a cause instead of a silent drop.
 func reportPayloadRejection(ctx context.Context, out *resultQueue, event string) {
 	reportInventoryRejection(ctx, out, event, "Rejected malformed or oversized "+event+" payload")
 }

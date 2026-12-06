@@ -715,6 +715,7 @@ func TestHandleMessage(t *testing.T) {
 	})
 
 	t.Run("discovery_job invalid payload", func(t *testing.T) {
+		out := testQueue()
 		_, _ = handleMessage(
 			context.Background(),
 			channelMsg{
@@ -724,8 +725,15 @@ func TestHandleMessage(t *testing.T) {
 			},
 			"agent:test",
 			testPools(t),
-			testQueue(),
+			out,
 		)
+		// A dropped one-shot frame is not an inventory refusal: the schedule
+		// was never touched, so the server must not resync or halt pushes
+		// (issue 216).
+		rejection := wantResult[*pb.AgentError](t, out, "error", 500*time.Millisecond)
+		if rejection.InventoryRejection != "" {
+			t.Errorf("one-shot decode failure reports inventory_rejection %q", rejection.InventoryRejection)
+		}
 	})
 
 }
