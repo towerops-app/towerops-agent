@@ -784,29 +784,6 @@ func TestPropDevFormatMACRoundtrip(t *testing.T) {
 // hostkeys.go
 // ---------------------------------------------------------------------------
 
-func TestPropDevHostKeyEntryRoundtrip(t *testing.T) {
-	t.Parallel()
-	rapid.Check(t, func(t *rapid.T) {
-		fp := rapid.StringMatching(`[0-9a-f:]{0,64}`).Draw(t, "fingerprint")
-		keyType := rapid.OneOf(rapid.Just(""), rapid.StringMatching(`[a-z0-9-]{1,20}`)).Draw(t, "keyType")
-		entry := storedHostKeyEntry(fp, keyType)
-		gotType, gotFP := splitHostKeyEntry(entry)
-		if gotType != keyType || gotFP != fp {
-			t.Fatalf("split(stored(%q, %q)) = (%q, %q)", fp, keyType, gotType, gotFP)
-		}
-		// Splitting any value and re-joining it is lossless.
-		value := rapid.String().Draw(t, "value")
-		kt, f := splitHostKeyEntry(value)
-		if !strings.Contains(value, " ") {
-			if kt != "" || f != value {
-				t.Fatalf("untyped split of %q = (%q, %q)", value, kt, f)
-			}
-		} else if kt+" "+f != value || strings.Contains(kt, " ") {
-			t.Fatalf("typed split of %q does not rejoin: (%q, %q)", value, kt, f)
-		}
-	})
-}
-
 func TestPropDevTLSCertFingerprint(t *testing.T) {
 	t.Parallel()
 	rapid.Check(t, func(t *rapid.T) {
@@ -823,30 +800,18 @@ func TestPropDevTLSCertFingerprint(t *testing.T) {
 	})
 }
 
-// propDevHostKeyModel mirrors verifyKey and forget over a plain map.
+// propDevHostKeyModel mirrors verify and forget over a plain map.
 type propDevHostKeyModel map[string]string
 
 func (m propDevHostKeyModel) verify(host, fp string) error {
 	stored, ok := m[host]
-	legacy := ""
-	if !ok {
-		if cand, found := strings.CutPrefix(host, "ssh:"); found {
-			if stored, ok = m[cand]; ok {
-				legacy = cand
-			}
-		}
-	}
 	if !ok {
 		m[host] = fp
 		return nil
 	}
-	if _, storedFP := splitHostKeyEntry(stored); storedFP != fp {
+	if stored != fp {
 		return errHostKeyChanged
 	}
-	if legacy != "" {
-		delete(m, legacy)
-	}
-	m[host] = fp
 	return nil
 }
 
@@ -879,7 +844,11 @@ func TestPropDevHostKeyStoreTOFUModel(t *testing.T) {
 		for _, h := range hosts {
 			if rapid.Bool().Draw(t, "seed."+h) {
 				fp := rapid.SampledFrom(fps).Draw(t, "seedfp."+h)
-				model[h] = storedHostKeyEntry(fp, rapid.SampledFrom([]string{"", "ssh-ed25519"}).Draw(t, "seedtype."+h))
+				if rapid.SampledFrom([]string{"", "ssh-ed25519"}).Draw(t, "seedtype."+h) == "" {
+					model[h] = fp
+				} else {
+					model[h] = "ssh-ed25519 " + fp
+				}
 			}
 		}
 		if len(model) > 0 {
