@@ -1881,3 +1881,45 @@ func TestTrapRebindFailureDoesNotLeakGoroutines(t *testing.T) {
 		t.Fatal("serve did not return after Close")
 	}
 }
+
+// A rebind iteration that already ended before its watcher runs exits
+// through the pre-check and never announces itself. Returning at all is
+// the assertion: a watcher that missed the check would block in probe.
+func TestWatchRebindDeadOnArrivalReturns(t *testing.T) {
+	ready := make(chan struct{})
+	done := make(chan struct{})
+	close(ready)
+	close(done)
+	l := &trapListener{traps: make(chan *pb.SnmpTrap, 1), closed: make(chan struct{})}
+	finished := make(chan struct{})
+	go func() {
+		l.watchRebind(ready, &gosnmp.TrapListener{}, done)
+		close(finished)
+	}()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("watcher for a dead iteration never returned")
+	}
+}
+
+// An iteration that dies in the narrow window after reporting ready is
+// caught by the second check rather than announcing a dead listener.
+func TestWatchRebindDiesAfterReady(t *testing.T) {
+	ready := make(chan struct{})
+	done := make(chan struct{})
+	close(ready)
+	defer func() { trapWatcherReadyHook = func() {} }()
+	trapWatcherReadyHook = func() { close(done) }
+	l := &trapListener{traps: make(chan *pb.SnmpTrap, 1), closed: make(chan struct{})}
+	finished := make(chan struct{})
+	go func() {
+		l.watchRebind(ready, &gosnmp.TrapListener{}, done)
+		close(finished)
+	}()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("watcher for an iteration that died after ready never returned")
+	}
+}
