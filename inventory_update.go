@@ -23,8 +23,17 @@ const (
 
 // inventoryCapabilities is the canonical agent capability list: exactly the
 // tokens the server implements and confirms. The inventory capacity signal
-// is a plain heartbeat field, not a negotiated feature (issue 186).
-func inventoryCapabilities() []string {
+// is a plain heartbeat field, not a negotiated feature (issue 186). Legacy
+// scheduling withholds inventory_update_v1 because only the jobs/check_jobs
+// lane implements run-once; the server then falls back to those frames
+// (issue 208).
+func inventoryCapabilities(localScheduling bool) []string {
+	if !localScheduling {
+		return []string{
+			capabilityResultBatch,
+			capabilityResultAck,
+		}
+	}
 	return []string{
 		capabilityInventoryUpdate,
 		capabilityResultBatch,

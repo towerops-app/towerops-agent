@@ -358,7 +358,7 @@ func TestLegacyCheckJobsFrameKeepsCapacity(t *testing.T) {
 // by either side and misleads readers into looking for a feature that does
 // not exist.
 func TestInventoryCapabilitiesExactlyThree(t *testing.T) {
-	got := inventoryCapabilities()
+	got := inventoryCapabilities(true)
 	want := []string{"inventory_update_v1", "result_batch_v1", "result_ack_v1"}
 	if len(got) != len(want) {
 		t.Fatalf("inventoryCapabilities() = %v, want %v", got, want)
@@ -367,5 +367,24 @@ func TestInventoryCapabilitiesExactlyThree(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("inventoryCapabilities()[%d] = %q, want %q", i, got[i], want[i])
 		}
+	}
+}
+
+// Issue 208: legacy scheduling withholds the inventory_update capability,
+// because only the legacy jobs/check_jobs lane implements run-once.
+func TestInventoryCapabilitiesLegacySchedulingOmitsInventoryUpdate(t *testing.T) {
+	for _, c := range inventoryCapabilities(false) {
+		if c == "inventory_update_v1" {
+			t.Fatal("legacy scheduling advertises inventory_update_v1, which the run-once lane cannot honor")
+		}
+	}
+	found := false
+	for _, c := range inventoryCapabilities(true) {
+		if c == "inventory_update_v1" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("local scheduling lost the inventory_update_v1 capability")
 	}
 }
