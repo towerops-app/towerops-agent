@@ -183,6 +183,11 @@ func executeSnmpJob(ctx context.Context, job *pb.AgentJob, out *resultQueue) {
 	absentOIDs := 0
 	cancelled := false
 	aborted := false
+	// getIncomplete records that a GET batch ended in an error: the batch's
+	// scalars are missing from oid_values without being authoritative
+	// absences, so the result must ship partial even when the job runs to
+	// its end (issue 193).
+	getIncomplete := false
 queryLoop:
 	for _, q := range job.Queries {
 		if ctx.Err() != nil {
@@ -222,6 +227,7 @@ queryLoop:
 					}
 					slog.Warn("snmp get failed", "job_id", job.JobId, "device", dev.Ip, "operation", "GET", "error", err)
 					queryErrors = append(queryErrors, fmt.Sprintf("GET: %v", err))
+					getIncomplete = true
 					if aborted {
 						break
 					}
@@ -266,7 +272,7 @@ queryLoop:
 		state.markHealthy()
 	}
 
-	partial := cancelled || aborted || ctx.Err() != nil
+	partial := cancelled || aborted || getIncomplete || ctx.Err() != nil
 	if partial {
 		recordJobPartial()
 		slog.Debug("snmp job ended early, shipping partial result",
@@ -507,7 +513,16 @@ func buildSnmpResultFrames(
 		// dropping its overflow would ship a result that looks complete.
 		label := bucket.label
 		if label == "" {
+			// The shared GET bucket has no OID-shaped root the server can
+			// honour, so scalars dropped here would read as authoritative
+			// absences on a complete result: the whole job is partial
+			// instead (issue 193), including any frames already packed.
 			label = getBucketTruncatedLabel
+			partial = true
+			frame.Partial = true
+			for _, packed := range frames {
+				packed.Partial = true
+			}
 		}
 		truncated = append(truncated, label)
 		if frameSize > 0 {
@@ -853,6 +868,19 @@ func snmpGetInto(conn snmpQuerier, dev *pb.SnmpDevice, state *snmpDeviceState, o
 			}
 			return absent + loAbsent + hiAbsent, errors.Join(loErr, hiErr)
 		default:
+			// A status like genErr or authorizationError usually faults one
+			// OID, not the batch: bisect the way the tooBig branch does so
+			// only the failing scalar stays uncollected (issue 193). Batch
+			// size is not the problem, so the adaptive size counters stay
+			// out of it. A singleton that still fails returns the error,
+			// which the caller reports and counts as an incomplete GET.
+			if len(oids) > 1 && result.ErrorIndex > 0 && int(result.ErrorIndex) <= len(oids) {
+				slog.Debug("snmp get batch split", "device", dev.Ip, "batch_size", len(oids), "status", result.Error, "error_index", result.ErrorIndex)
+				mid := len(oids) / 2
+				loAbsent, loErr := snmpGetInto(conn, dev, state, oids[:mid], into)
+				hiAbsent, hiErr := snmpGetInto(conn, dev, state, oids[mid:], into)
+				return absent + loAbsent + hiAbsent, errors.Join(loErr, hiErr)
+			}
 			return absent, snmpGetError(oids, time.Since(started), fmt.Errorf("status %s at index %d", result.Error, result.ErrorIndex))
 		}
 	}

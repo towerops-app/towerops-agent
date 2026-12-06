@@ -388,6 +388,168 @@ func TestExecuteSnmpJobMissingDeviceReported(t *testing.T) {
 	}
 }
 
+// Issue 193: one OID answering genErr costs only that OID, not the other
+// 59 in the batch, and the result is partial because the failing scalar was
+// never actually answered.
+func TestExecuteSnmpJobGenErrCostsOnlyFailingOID(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	out := newResultQueue(8)
+	job := &pb.AgentJob{
+		JobId: "generr", DeviceId: "generr-dev", JobType: pb.JobType_POLL,
+		MaxResultBytes: 16 * 1024,
+		SnmpDevice:     &pb.SnmpDevice{Ip: "10.0.0.9", Community: "public", Version: "2c"},
+	}
+	t.Cleanup(func() { resetSNMPDeviceState(job) })
+
+	oids := make([]string, 0, 60)
+	for i := range 60 {
+		oids = append(oids, ".1.3.6.1.2.1.2.2.1.10."+strconv.Itoa(100+i))
+	}
+	victim := canonicalOID(oids[30])
+	job.Queries = []*pb.SnmpQuery{{QueryType: pb.QueryType_GET, Oids: oids}}
+
+	orig := snmpDial
+	t.Cleanup(func() { snmpDial = orig })
+	mock := &mockSnmpQuerier{
+		getFunc: func(batch []string) (*gosnmp.SnmpPacket, error) {
+			for i, oid := range batch {
+				if canonicalOID(oid) == victim {
+					return &gosnmp.SnmpPacket{Error: gosnmp.GenErr, ErrorIndex: uint8(i + 1)}, nil
+				}
+			}
+			vars := make([]gosnmp.SnmpPDU, len(batch))
+			for i, oid := range batch {
+				vars[i] = gosnmp.SnmpPDU{Name: oid, Type: gosnmp.Integer, Value: 7}
+			}
+			return &gosnmp.SnmpPacket{Variables: vars}, nil
+		},
+	}
+	snmpDial = func(context.Context, *pb.AgentJob) (snmpQuerier, func(), error) {
+		return mock, func() {}, nil
+	}
+
+	executeSnmpJob(ctx, job, out)
+	var frame *pb.SnmpResult
+	errFrames := 0
+	for {
+		select {
+		case res := <-out.items:
+			switch res.event {
+			case "result":
+				frame = decodeQueuedResult[*pb.SnmpResult](t, res)
+			case "error":
+				errFrames++
+			}
+		default:
+			if frame == nil {
+				t.Fatal("no result frame")
+			}
+			if len(frame.OidValues) != 59 {
+				t.Errorf("oid_values = %d entries, want the 59 healthy OIDs", len(frame.OidValues))
+			}
+			if _, present := frame.OidValues[victim]; present {
+				t.Error("failing OID recorded as collected")
+			}
+			if !frame.Partial {
+				t.Error("result is complete although one scalar was never answered")
+			}
+			if errFrames == 0 {
+				t.Error("no error frame queued for the failed singleton")
+			}
+			return
+		}
+	}
+}
+
+// Issue 193: a non-timeout transport failure on one GET batch makes the
+// result partial even though the job runs to its end.
+func TestExecuteSnmpJobGetTransportErrorMarksPartial(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	out := newResultQueue(8)
+	job := &pb.AgentJob{
+		JobId: "gettrans", DeviceId: "gettrans-dev", JobType: pb.JobType_POLL,
+		MaxResultBytes: 16 * 1024,
+		SnmpDevice:     &pb.SnmpDevice{Ip: "10.0.0.10", Community: "public", Version: "2c"},
+	}
+	t.Cleanup(func() { resetSNMPDeviceState(job) })
+
+	oids := make([]string, 0, 4)
+	for i := range 4 {
+		oids = append(oids, ".1.3.6.1.2.1.1."+strconv.Itoa(i+1)+".0")
+	}
+	job.Queries = []*pb.SnmpQuery{{QueryType: pb.QueryType_GET, Oids: oids}}
+
+	orig := snmpDial
+	t.Cleanup(func() { snmpDial = orig })
+	calls := 0
+	mock := &mockSnmpQuerier{
+		getFunc: func(batch []string) (*gosnmp.SnmpPacket, error) {
+			calls++
+			if calls == 1 {
+				return nil, errors.New("connection reset by peer")
+			}
+			vars := make([]gosnmp.SnmpPDU, len(batch))
+			for i, oid := range batch {
+				vars[i] = gosnmp.SnmpPDU{Name: oid, Type: gosnmp.Integer, Value: 3}
+			}
+			return &gosnmp.SnmpPacket{Variables: vars}, nil
+		},
+	}
+	snmpDial = func(context.Context, *pb.AgentJob) (snmpQuerier, func(), error) {
+		return mock, func() {}, nil
+	}
+
+	executeSnmpJob(ctx, job, out)
+	var frame *pb.SnmpResult
+	for {
+		select {
+		case res := <-out.items:
+			if res.event == "result" {
+				frame = decodeQueuedResult[*pb.SnmpResult](t, res)
+			}
+		default:
+			if frame == nil {
+				t.Fatal("no result frame")
+			}
+			if !frame.Partial {
+				t.Error("a lost GET batch must mark the result partial")
+			}
+			return
+		}
+	}
+}
+
+// Issue 193: a truncated shared GET bucket is a partial result, because the
+// dropped scalars are not authoritative absences.
+func TestSnmpResultGetBucketTruncationMarksPartial(t *testing.T) {
+	values := make(map[string]string, 3000)
+	value := strings.Repeat("x", 64)
+	for i := range 3000 {
+		values["1.3.6.1.2.1.2."+strconv.Itoa(i)] = value
+	}
+	frames := buildSnmpResultFrames(&pb.AgentJob{JobId: "gettrunc", MaxResultBytes: 64 << 10},
+		[]snmpResultBucket{{label: "", values: values, completed: true}}, false)
+	if len(frames) == 0 {
+		t.Fatal("no frames")
+	}
+	foundSentinel := false
+	for _, frame := range frames {
+		if !frame.Partial {
+			t.Error("truncated GET bucket frame is not partial")
+		}
+		for _, root := range frame.TruncatedRoots {
+			if root == getBucketTruncatedLabel {
+				foundSentinel = true
+			}
+		}
+	}
+	if !foundSentinel {
+		t.Error("no frame carries the get-batch truncated sentinel")
+	}
+}
+
 func TestSnmpValueToString(t *testing.T) {
 	tests := []struct {
 		name string
@@ -1542,38 +1704,38 @@ func TestSnmpGetIntoSingleOIDTooBigFails(t *testing.T) {
 	}
 }
 
-// TestSnmpGetIntoUnhandledErrorStatus pins the default arm of the error-status
-// switch: an error status other than noSuchName/tooBig (here genErr) discards
-// the whole batch - no varbind from the failed response is recorded - and the
-// batch is NOT halved and retried the way noSuchName/tooBig are.
+// A genErr-style status faults one OID, not the batch: with a valid error
+// index the batch bisects until the failing scalar is isolated, so the
+// healthy OIDs are still collected and only the singleton failure reports
+// an error (issue 193).
 func TestSnmpGetIntoUnhandledErrorStatus(t *testing.T) {
 	oids := []string{".1.3.6.1.2.1.1.1.0", ".1.3.6.1.2.1.1.3.0"}
-	var batches [][]string
 	mock := &mockSnmpQuerier{
 		getFunc: func(batch []string) (*gosnmp.SnmpPacket, error) {
-			batches = append(batches, append([]string(nil), batch...))
 			vars := make([]gosnmp.SnmpPDU, len(batch))
 			for i, oid := range batch {
 				vars[i] = gosnmp.SnmpPDU{Name: oid, Type: gosnmp.OctetString, Value: []byte("stale")}
 			}
-			return &gosnmp.SnmpPacket{Error: gosnmp.GenErr, ErrorIndex: 1, Variables: vars}, nil
+			if len(batch) > 1 {
+				return &gosnmp.SnmpPacket{Error: gosnmp.GenErr, ErrorIndex: 1, Variables: vars}, nil
+			}
+			if batch[0] == ".1.3.6.1.2.1.1.1.0" {
+				return &gosnmp.SnmpPacket{Error: gosnmp.GenErr, ErrorIndex: 1, Variables: vars}, nil
+			}
+			return &gosnmp.SnmpPacket{Variables: vars}, nil
 		},
 	}
 
 	into := map[string]string{}
-	absent, _ := snmpGetInto(mock, &pb.SnmpDevice{Ip: "10.0.0.1"}, nil, oids, into)
-	if absent != 0 {
-		t.Errorf("absent = %d, want 0 on genErr response", absent)
+	_, err := snmpGetInto(mock, &pb.SnmpDevice{Ip: "10.0.0.1"}, nil, oids, into)
+	if err == nil {
+		t.Error("the isolated singleton failure must return an error")
 	}
-
-	if len(into) != 0 {
-		t.Errorf("into = %v, want empty on genErr response", into)
+	if _, ok := into["1.3.6.1.2.1.1.1.0"]; ok {
+		t.Error("the genErr OID must stay uncollected, not even as an empty value")
 	}
-	if len(batches) != 1 {
-		t.Fatalf("Get called %d times (%v), want 1 - genErr must not split the batch", len(batches), batches)
-	}
-	if got := strings.Join(batches[0], ","); got != strings.Join(oids, ",") {
-		t.Errorf("batch = %q, want %q", got, strings.Join(oids, ","))
+	if got := into["1.3.6.1.2.1.1.3.0"]; got != "stale" {
+		t.Errorf("healthy OID = %q, want collected despite the batch status", got)
 	}
 }
 
