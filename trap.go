@@ -93,8 +93,11 @@ var (
 	// "failed" can never be CAS-overwritten with "rebinding" by a serve
 	// loop racing the startup error path (issue 2754 flake).
 	trapListenerState atomic.Int32
-	// trapDroppedTotal is the cumulative queue-full drop count, summed
-	// across rebinds, which is what the heartbeat reports.
+	// trapDroppedTotal is the cumulative queue-full plus spool-full drop
+	// count, summed across rebinds, which is what the heartbeat reports.
+	// Packets refused by the rate ceilings count separately in
+	// trapRateLimitedTotal and encode failures are not counted at all:
+	// neither appears on the heartbeat.
 	trapDroppedTotal atomic.Uint64
 	// trapRateLimitedTotal counts packets the per-source and global rate
 	// ceilings dropped before they could reach the queue (issue 5165).
@@ -700,6 +703,8 @@ func trapVersion(v gosnmp.SnmpVersion) uint32 {
 	case gosnmp.Version3:
 		return 3
 	default:
+		// 0 means unknown; the server rejects a trap whose version is
+		// outside 1 to 3, so an undecodable version is dropped there.
 		return 0
 	}
 }

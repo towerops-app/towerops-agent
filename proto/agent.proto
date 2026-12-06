@@ -257,9 +257,10 @@ message SnmpDevice {
 message SnmpQuery {
   QueryType query_type = 1;
   repeated string oids = 2;
-  // Column roots for a WALK and the ifIndex values to collect from each.
-  // Parallel entries in oid_columns and oid_indexes form (root, index) OIDs.
-  // Empty fields preserve the legacy `oids` representation.
+  // Column roots and the ifIndex values to collect from each, on any query
+  // type. Parallel entries in oid_columns and oid_indexes form (root, index)
+  // pairs the agent expands into column.index instance OIDs, skipping index
+  // 0. Empty fields preserve the legacy `oids` representation.
   repeated string oid_columns = 3;
   repeated uint32 oid_indexes = 4;
 }
@@ -348,7 +349,9 @@ message AgentHeartbeat {
   // from "traps off", so absent means old build, the server only treats a
   // heartbeat that explicitly carries traps_enabled=true and a non-
   // listening state as a dead listener. `traps_dropped` is the cumulative
-  // queue-full drop count since process start.
+  // queue-full plus spool-full drop count since process start; packets
+  // refused by the rate ceilings are counted separately and are not on the
+  // heartbeat.
   bool traps_enabled = 16;
   string trap_listener_state = 17;
   uint64 traps_dropped = 18;
@@ -486,7 +489,7 @@ message MikrotikCommandFailure {
 // server asked about. The server resolves the device from source_ip.
 message SnmpTrap {
   string source_ip = 1;
-  uint32 version = 2;  // 1 = SNMPv1, 2 = SNMPv2c
+  uint32 version = 2;  // 1 = SNMPv1, 2 = SNMPv2c, 3 = reserved (the listener is v2c only), 0 = unknown and rejected
   // snmpTrapOID.0 for v2c; for v1 the RFC 3584 section 3.1 mapping of
   // enterprise/generic_trap/specific_trap.
   string trap_oid = 3;

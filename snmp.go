@@ -375,8 +375,9 @@ func emptySnmpPartial(job *pb.AgentJob) *pb.SnmpResult {
 }
 
 // defaultMaxResultBytes bounds the base64 result payload when the job does
-// not carry max_result_bytes. The server rejects binary payloads over 10 MiB,
-// so the default stays under it.
+// not carry max_result_bytes. The server accepts up to 24 MiB of base64 per
+// channel message and currently leaves max_result_bytes at zero, so 8 MiB is
+// in practice the only value in use, kept as a conservative default.
 const defaultMaxResultBytes = 8 << 20
 
 // maxResultOIDValues matches the server decoder's per-frame map limit.
