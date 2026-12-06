@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/binary"
@@ -95,14 +96,14 @@ func testPools(t *testing.T) *jobPools {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &jobPools{
-		snmp:            newWorkerPool(4),
-		mikrotik:        newWorkerPool(4),
-		ping:            newWorkerPool(4),
-		checks:          newWorkerPool(4),
-		ubnt:            newWorkerPool(2),
-		throughput:      newWorkerPool(1),
-		notices:         make(chan outbound, overloadNoticeQueueSize),
-		targets:         &targetGates{},
+		snmp:       newWorkerPool(4),
+		mikrotik:   newWorkerPool(4),
+		ping:       newWorkerPool(4),
+		checks:     newWorkerPool(4),
+		ubnt:       newWorkerPool(2),
+		throughput: newWorkerPool(1),
+		notices:    make(chan outbound, overloadNoticeQueueSize),
+		targets:    &targetGates{},
 	}
 	p.scheduler = newRecurringScheduler(ctx, realScheduleClock{})
 	p.pingEngine = newPingEngine(ctx)
@@ -515,6 +516,37 @@ func TestHandleMessage(t *testing.T) {
 		}
 	})
 
+	t.Run("update unsigned with pinned release key is refused", func(t *testing.T) {
+		isolateUpdateResultMemory(t)
+		origUpdate, origKey, origExe := doSelfUpdate, releasePublicKey, osExecutable
+		t.Cleanup(func() {
+			doSelfUpdate, releasePublicKey, osExecutable = origUpdate, origKey, origExe
+			currentUpdate.Store(nil)
+		})
+		seed := make([]byte, ed25519.SeedSize)
+		private := ed25519.NewKeyFromSeed(seed)
+		releasePublicKey = base64.StdEncoding.EncodeToString(private.Public().(ed25519.PublicKey))
+		exePath := stageExecutable(t)
+		osExecutable = func() (string, error) { return exePath, nil }
+
+		called := false
+		doSelfUpdate = func(_ context.Context, _, _, _ string) error {
+			called = true
+			return nil
+		}
+		payload, _ := json.Marshal(map[string]string{
+			"url": "https://example.com/agent", "checksum": "abc123", "version": "1.2.3",
+		})
+		_, _ = handleMessage(context.Background(), channelMsg{Topic: "agent:test", Event: "update", Payload: payload}, "agent:test", testPools(t), testQueue())
+
+		if called {
+			t.Fatal("unsigned update reached the downloader despite a pinned key")
+		}
+		res := readUpdateResult()
+		if res == nil || !strings.Contains(res.Error, "no release signature") {
+			t.Fatalf("recorded refusal = %+v, want an unsigned-update error", res)
+		}
+	})
 	t.Run("update error", func(t *testing.T) {
 		origUpdate := doSelfUpdate
 		t.Cleanup(func() {

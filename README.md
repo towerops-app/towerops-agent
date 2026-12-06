@@ -303,9 +303,15 @@ needs no extra Docker capability:
 
 Container deployments update by pulling a new image. Watchtower is the
 supported way to automate that, and the Compose file Towerops generates
-includes it. A containerised agent reports `container: true` in its heartbeat
-so the server can avoid sending binary updates. If one is sent, the agent
-refuses it with a clear `self-update unsupported in this deployment` error.
+includes it. The image tags are:
+
+- `latest`: the newest tagged release;
+- `X.Y.Z`: one pinned release;
+- `edge`: the newest build of `main`, unsupported and not a release.
+
+A containerised agent reports `container: true` in its heartbeat so the
+server can avoid sending binary updates. If one is sent, the agent refuses it
+with a clear `self-update unsupported in this deployment` error.
 
 The server can push an update to a standalone binary: it sends a download URL
 and a SHA-256 digest, and the agent downloads the binary over HTTPS, computes
@@ -314,9 +320,18 @@ checks that the staged file is an executable for the running architecture, keeps
 the previous build next to the binary, swaps the new one in atomically, and
 re-executes. If the new build does not join its channel within 120 seconds, or
 does not reach that point within 3 boots, the previous build is restored.
-This needs write access to the directory holding the binary. Replacing a binary
-that was granted file capabilities with `setcap` removes those capabilities;
-the agent logs a warning when it replaces itself so the loss is visible.
+A read-only binary directory makes the agent refuse the update before
+downloading anything and report that reason on its heartbeat.
+
+Release builds can pin an Ed25519 release public key with the
+`RELEASE_PUBLIC_KEY` build setting. Such a build refuses an update push that
+is unsigned or whose signature does not cover the exact version, URL and
+SHA-256 digest. This keeps an attacker controlling the update channel, or a
+server without the release signing key, from choosing a binary and its
+matching digest. A build without a pinned key keeps the digest-only behavior.
+Replacing a binary that was granted file capabilities with `setcap` removes
+those capabilities; the agent logs a warning when it replaces itself so the
+loss is visible.
 
 The server can also ask an agent to restart, which drops the session and
 reconnects immediately.

@@ -305,10 +305,10 @@ func runAgentWithScheduling(
 // serialize its I/O, the worker pools that execute jobs for it, and the queue
 // their results come back on. Everything it owns is torn down by stop.
 type session struct {
-	ws              *wsConn
-	topic           string
-	hostname        string
-	traps           <-chan *pb.SnmpTrap
+	ws       *wsConn
+	topic    string
+	hostname string
+	traps    <-chan *pb.SnmpTrap
 
 	// ctx is the session I/O context. It is detached from the agent context so
 	// a process shutdown can keep writing spooled results while the session
@@ -436,22 +436,22 @@ func runSessionWithPoller(
 	// text arrays; with them raw protobuf rides kind-zero binary frames.
 	v2Framing := true
 	s := &session{
-		ws:              ws,
-		topic:           "agent:" + agentID,
-		hostname:        hostname,
-		traps:           traps,
-		v2:              v2Framing,
-		ctx:             sessionCtx,
-		cancel:          sessionCancel,
-		writeCh:         make(chan writeRequest, 256),
-		msgCh:           make(chan channelMsg, 100),
-		errCh:           make(chan error, 1),
-		writeErrCh:      make(chan error, 1),
-		abortCh:         make(chan error, 1),
-		readerDone:      make(chan struct{}),
-		writerDone:      make(chan struct{}),
-		results:         results,
-		poller:          poller,
+		ws:         ws,
+		topic:      "agent:" + agentID,
+		hostname:   hostname,
+		traps:      traps,
+		v2:         v2Framing,
+		ctx:        sessionCtx,
+		cancel:     sessionCancel,
+		writeCh:    make(chan writeRequest, 256),
+		msgCh:      make(chan channelMsg, 100),
+		errCh:      make(chan error, 1),
+		writeErrCh: make(chan error, 1),
+		abortCh:    make(chan error, 1),
+		readerDone: make(chan struct{}),
+		writerDone: make(chan struct{}),
+		results:    results,
+		poller:     poller,
 	}
 	s.refCounter.Store(1)
 
@@ -1510,8 +1510,8 @@ func (s *session) heartbeat() *pb.AgentHeartbeat {
 	// The outcome of the last self-update attempt rides every heartbeat so
 	// the fleet page shows what an update did, not just what it was told.
 	if res := readUpdateResult(); res != nil {
-		hb.UpdateTargetVersion = res.TargetVersion
-		hb.UpdateError = res.Error
+		hb.UpdateTargetVersion = updateVersionText(res.TargetVersion)
+		hb.UpdateError = truncateUTF8Bytes(res.Error, maxUpdateErrorBytes)
 		hb.UpdateAttemptedAt = res.AttemptedAt
 	}
 	return hb
@@ -1990,12 +1990,18 @@ func handleMessage(
 
 	case "update":
 		var payload struct {
-			URL      string `json:"url"`
-			Checksum string `json:"checksum"`
-			Version  string `json:"version"`
+			URL       string `json:"url"`
+			Checksum  string `json:"checksum"`
+			Version   string `json:"version"`
+			Signature string `json:"signature"`
 		}
 		if err := json.Unmarshal(msg.Payload, &payload); err != nil || payload.URL == "" || payload.Checksum == "" {
 			slog.Error("invalid update payload")
+			return false, nil
+		}
+		if err := verifyUpdateSignature(payload.Version, payload.URL, payload.Checksum, payload.Signature); err != nil {
+			slog.Error("refusing self-update", "error", err, "version", payload.Version)
+			recordUpdateFailure(payload.Version, err)
 			return false, nil
 		}
 		// The handle registers the update so process shutdown can cancel it
@@ -2010,7 +2016,7 @@ func handleMessage(
 		slog.Info("update requested", "url", sanitizeURL(payload.URL), "version", payload.Version)
 		go func() {
 			if err := doSelfUpdate(update.ctx, payload.URL, payload.Checksum, payload.Version); err != nil {
-				slog.Error("self-update failed", "error", err)
+				slog.Error("self-update failed", "error", updateErrorText(err))
 				recordUpdateFailure(payload.Version, err)
 			}
 			update.finish()
