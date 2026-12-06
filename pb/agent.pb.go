@@ -2108,7 +2108,8 @@ type AgentHeartbeat struct {
 	LocalIps         []string `protobuf:"bytes,7,rep,name=local_ips,json=localIps,proto3" json:"local_ips,omitempty"`
 	InterfaceSubnets []string `protobuf:"bytes,8,rep,name=interface_subnets,json=interfaceSubnets,proto3" json:"interface_subnets,omitempty"`
 	// True when the agent retains recurring jobs and checks and schedules them
-	// locally. Servers may stop resending unchanged credential-bearing lists.
+	// locally. The server sends inventories on join and on change and records
+	// this flag as the agent's scheduling capability.
 	SchedulesJobs bool `protobuf:"varint,9,opt,name=schedules_jobs,json=schedulesJobs,proto3" json:"schedules_jobs,omitempty"`
 	// True when the agent populated local_ips and interface_subnets from its own
 	// interface table. proto3 cannot tell an absent repeated field from an empty

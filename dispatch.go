@@ -166,11 +166,11 @@ func (p *jobPools) applyInventoryRevision(event string, revision uint64) {
 	}
 }
 
-// rejectInventory marks an authoritative inventory frame ("jobs" or
-// "check_jobs") as refused: it arrived during the self-update drain or its
-// payload failed to decode. The next heartbeat reports the name so the
-// server records the refusal instead of silently re-pushing on a schedule
-// it believes landed (issue #2755).
+// rejectInventory marks an authoritative inventory frame ("jobs",
+// "check_jobs" or "inventory_update") as refused: it arrived during the
+// self-update drain or its payload failed to decode. The next heartbeat
+// reports the name so the server records the refusal instead of silently
+// re-pushing on a schedule it believes landed (issue #2755).
 func (p *jobPools) rejectInventory(event string) {
 	if event == "" {
 		return

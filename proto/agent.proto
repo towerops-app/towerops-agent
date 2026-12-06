@@ -333,7 +333,8 @@ message AgentHeartbeat {
   repeated string local_ips = 7;
   repeated string interface_subnets = 8;
   // True when the agent retains recurring jobs and checks and schedules them
-  // locally. Servers may stop resending unchanged credential-bearing lists.
+  // locally. The server sends inventories on join and on change and records
+  // this flag as the agent's scheduling capability.
   bool schedules_jobs = 9;
   // True when the agent populated local_ips and interface_subnets from its own
   // interface table. proto3 cannot tell an absent repeated field from an empty
