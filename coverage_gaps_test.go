@@ -86,11 +86,12 @@ func TestJoinWriteError(t *testing.T) {
 func TestJoinReplyCapabilities(t *testing.T) {
 	ref := "1"
 	s := &session{
-		ctx:   context.Background(),
-		topic: "agent:cov",
-		msgCh: make(chan channelMsg, 1),
-		errCh: make(chan error, 1),
-		v2:    true,
+		ctx:             context.Background(),
+		topic:           "agent:cov",
+		msgCh:           make(chan channelMsg, 1),
+		errCh:           make(chan error, 1),
+		v2:              true,
+		localScheduling: true,
 	}
 	payload, _ := json.Marshal(map[string]any{
 		"status": "ok",

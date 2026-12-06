@@ -585,7 +585,7 @@ func (s *session) join(token string) error {
 	joinPayload, _ := json.Marshal(struct {
 		Token        string   `json:"token"`
 		Capabilities []string `json:"capabilities"`
-	}{Token: token, Capabilities: inventoryCapabilities()})
+	}{Token: token, Capabilities: inventoryCapabilities(s.effectiveLocalScheduling())})
 	joinRef := "1"
 	s.joinRef = joinRef
 	// json.Marshal'd payloads are always valid, so the V2 text encoder cannot
@@ -613,7 +613,11 @@ func (s *session) join(token string) error {
 		// Serializer V2 framing is already negotiated by the dial query. The
 		// confirmed application capabilities only select raw protobuf lanes.
 		s.resultBatches = s.hasCapability(capabilityResultBatch)
-		s.inventoryUpdates = s.hasCapability(capabilityInventoryUpdate)
+		// Legacy scheduling never takes the inventory_update lane even if a
+		// stray reply grants it: the capability was not advertised, and the
+		// run-once behavior exists only on the jobs/check_jobs lane
+		// (issue 208).
+		s.inventoryUpdates = s.hasCapability(capabilityInventoryUpdate) && s.effectiveLocalScheduling()
 		slog.Info("channel joined",
 			"serializer", map[bool]string{true: "v2", false: "v1"}[s.v2],
 			"capabilities", len(capabilities))
@@ -1343,11 +1347,17 @@ func (s *session) sessionErr() error {
 	return errSessionCancelled
 }
 
-func (s *session) heartbeat() *pb.AgentHeartbeat {
-	localScheduling := s.localScheduling
+// effectiveLocalScheduling resolves the scheduling mode the session runs
+// with: the pools own it when present, the session field otherwise.
+func (s *session) effectiveLocalScheduling() bool {
 	if s.pools != nil {
-		localScheduling = s.pools.localScheduling
+		return s.pools.localScheduling
 	}
+	return s.localScheduling
+}
+
+func (s *session) heartbeat() *pb.AgentHeartbeat {
+	localScheduling := s.effectiveLocalScheduling()
 	localIPs, subnets := localVantagePoint()
 	hb := &pb.AgentHeartbeat{
 		Version:             version,
@@ -1368,7 +1378,7 @@ func (s *session) heartbeat() *pb.AgentHeartbeat {
 		// Protocol capabilities mirror the join payload: the server can use
 		// the heartbeat alone for later protocol turns (result acks), while
 		// the join payload covers the initial inventory.
-		Capabilities: inventoryCapabilities(),
+		Capabilities: inventoryCapabilities(localScheduling),
 		// The server only dispatches THROUGHPUT_TEST to agents that advertise
 		// this flag; results arrive on "throughput_test_result".
 		SupportsThroughputTest: true,

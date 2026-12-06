@@ -93,7 +93,7 @@ Flags override their corresponding environment variables.
 | `TOWEROPS_TRAP_BIND` | `--trap-bind` | Local address for the trap listener. Use `::` to receive traps from IPv6-only devices. | `0.0.0.0` |
 | `TOWEROPS_TRAP_PORT` | `--trap-port` | UDP port for the trap listener | `162` |
 | `TOWEROPS_TRAP_COMMUNITY` | `--trap-community` | Only accept traps carrying this community string. Unset accepts any community. | unset |
-| `TOWEROPS_LEGACY_SCHEDULING` | `--legacy-scheduling` | Run refreshed inventories once and advertise `schedules_jobs: false`. Only for rollback servers that still send periodic inventories; it does not restore refreshes on the current server. | `false` |
+| `TOWEROPS_LEGACY_SCHEDULING` | `--legacy-scheduling` | Run refreshed inventories once and advertise `schedules_jobs: false`. The agent also withholds the `inventory_update_v1` capability, so the server falls back to complete `jobs` and `check_jobs` lists. Only for rollback servers that still send periodic inventories; it does not restore refreshes on the current server. | `false` |
 | `TOWEROPS_SNMP_RATE` | `--snmp-rate` | Process-wide SNMP request ceiling in packets/s. Set to at least `devices × packets-per-poll ÷ interval-seconds`, with headroom for retries; `0` is unlimited. | `0` |
 | `TOWEROPS_SNMP_DEVICE_RATE` | `--snmp-device-rate` | Per-device SNMP request limit in packets/s; `0` disables the per-device limit. | `50` |
 | `TOWEROPS_SNMP_CONCURRENCY` | `--snmp-concurrency` | Maximum concurrent SNMP devices. `0` selects `max(100, devices/3)` from the current inventory. | `0` (automatic) |
@@ -181,8 +181,10 @@ Towerops application version alone.
 | Towerops agent | Schedules recurring work locally (`schedules_jobs`, available since 1.5.0) and respects server result limits. |
 
 Use `--legacy-scheduling` only with an older rollback server that still
-periodically pushes work. The flag runs each received list once; it cannot
-restore a removed server refresh loop. Unchanged inventories in normal local
+periodically pushes work. The flag withholds the `inventory_update_v1`
+capability so the inventory arrives as complete `jobs` and `check_jobs`
+lists, and runs each received list once; it cannot restore a removed server
+refresh loop. Unchanged inventories in normal local
 scheduling mode do not reset timers or trigger extra execution.
 
 Messages are Protocol Buffers ([`proto/agent.proto`](proto/agent.proto))

@@ -3325,6 +3325,11 @@ func TestRunSessionLegacySchedulingHeartbeat(t *testing.T) {
 	if heartbeat.SchedulesJobs {
 		t.Fatal("heartbeat schedules_jobs = true in legacy scheduling mode")
 	}
+	for _, c := range heartbeat.Capabilities {
+		if c == "inventory_update_v1" {
+			t.Fatal("legacy scheduling heartbeat advertises inventory_update_v1 (issue 208)")
+		}
+	}
 
 	agtSendEvent(t, conn, topic, "restart", json.RawMessage(`{}`))
 	if err := <-done; !errors.Is(err, errRestartRequested) {
