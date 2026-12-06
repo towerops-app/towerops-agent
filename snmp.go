@@ -1284,7 +1284,12 @@ func snmpValueRawOctets(pdu gosnmp.SnmpPDU) ([]byte, bool) {
 	}
 }
 
-const oidIfPhysAddress = "1.3.6.1.2.1.2.2.1.6"
+const (
+	oidIfPhysAddress                  = "1.3.6.1.2.1.2.2.1.6"
+	oidIPNetToMediaPhysAddress        = "1.3.6.1.2.1.4.22.1.2"
+	oidIPNetToPhysicalPhysAddress     = "1.3.6.1.2.1.4.35.1.4"
+	oidDot1dBaseBridgeAddressInstance = "1.3.6.1.2.1.17.1.1.0"
+)
 
 // snmpValueToString converts a gosnmp PDU value to a string.
 func snmpValueToString(pdu gosnmp.SnmpPDU) string {
@@ -1296,7 +1301,11 @@ func snmpValueToString(pdu gosnmp.SnmpPDU) string {
 		if !ok {
 			return fmt.Sprintf("%v", pdu.Value)
 		}
-		if strings.HasPrefix(canonicalOID(pdu.Name), oidIfPhysAddress+".") {
+		name := canonicalOID(pdu.Name)
+		if strings.HasPrefix(name, oidIfPhysAddress+".") ||
+			strings.HasPrefix(name, oidIPNetToMediaPhysAddress+".") ||
+			strings.HasPrefix(name, oidIPNetToPhysicalPhysAddress+".") ||
+			name == oidDot1dBaseBridgeAddressInstance {
 			return formatHex(b)
 		}
 		if !utf8.Valid(b) {

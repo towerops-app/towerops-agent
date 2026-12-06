@@ -742,6 +742,33 @@ func TestSnmpValueToString(t *testing.T) {
 			want: "48:65:6c:6c:6f:21",
 		},
 		{
+			name: "printable arp physical address",
+			pdu: gosnmp.SnmpPDU{
+				Name:  "." + oidIPNetToMediaPhysAddress + ".1.192.0.2.1",
+				Type:  gosnmp.OctetString,
+				Value: []byte("$ZLABC"),
+			},
+			want: "24:5a:4c:41:42:43",
+		},
+		{
+			name: "printable ndp physical address",
+			pdu: gosnmp.SnmpPDU{
+				Name:  "." + oidIPNetToPhysicalPhysAddress + ".1.2.16",
+				Type:  gosnmp.OctetString,
+				Value: []byte("$ZLABC"),
+			},
+			want: "24:5a:4c:41:42:43",
+		},
+		{
+			name: "printable bridge address",
+			pdu: gosnmp.SnmpPDU{
+				Name:  "." + oidDot1dBaseBridgeAddressInstance,
+				Type:  gosnmp.OctetString,
+				Value: []byte("$ZLABC"),
+			},
+			want: "24:5a:4c:41:42:43",
+		},
+		{
 			name: "delete control byte",
 			pdu:  gosnmp.SnmpPDU{Type: gosnmp.OctetString, Value: []byte{'a', 0x7f}},
 			want: "61:7f",
