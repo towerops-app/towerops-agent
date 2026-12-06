@@ -1129,11 +1129,11 @@ func TestLoopPausesResultSendsAfterRateLimited(t *testing.T) {
 		for {
 			select {
 			case w := <-s.writeCh:
-				var envelope struct {
-					Ref string `json:"ref"`
+				ref := ""
+				if msg, err := decodePhoenixMessage(websocket.MessageText, w.data); err == nil && msg.Ref != nil {
+					ref = *msg.Ref
 				}
-				_ = json.Unmarshal(w.data, &envelope)
-				refs <- frameRef{data: string(w.data), ref: envelope.Ref}
+				refs <- frameRef{data: string(w.data), ref: ref}
 				w.ack <- nil
 			case <-sessionCtx.Done():
 				return

@@ -962,8 +962,8 @@ func TestPendingResultSurvivesSlowWrite(t *testing.T) {
 	}
 	request := <-s.writeCh
 	defer putFrameBuffer(request.buf)
-	var msg channelMsg
-	if err := json.Unmarshal(request.data, &msg); err != nil {
+	msg, err := decodePhoenixMessage(websocket.MessageText, request.data)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -4410,8 +4410,8 @@ func TestSessionLoopSendsRetriedResultBeforeNewerResult(t *testing.T) {
 
 	for _, want := range []string{"older", "newer"} {
 		request := <-writeCh
-		var msg channelMsg
-		if err := json.Unmarshal(request.data, &msg); err != nil {
+		msg, err := decodePhoenixMessage(websocket.MessageText, request.data)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if msg.Event != want {
@@ -4453,8 +4453,8 @@ func TestSessionLoopDrainsSpoolOnAgentShutdown(t *testing.T) {
 
 	select {
 	case request := <-writeCh:
-		var msg channelMsg
-		if err := json.Unmarshal(request.data, &msg); err != nil {
+		msg, err := decodePhoenixMessage(websocket.MessageText, request.data)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if msg.Event != "finished" {
@@ -4544,8 +4544,8 @@ func TestSessionLoopSendsOverloadNoticeOutsideResultSpool(t *testing.T) {
 	go func() { done <- s.loop(agentCtx) }()
 
 	request := <-writeCh
-	var msg channelMsg
-	if err := json.Unmarshal(request.data, &msg); err != nil {
+	msg, err := decodePhoenixMessage(websocket.MessageText, request.data)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if msg.Event != "error" {
@@ -6489,8 +6489,8 @@ func TestSessionLoopRetriesEarlyRejectionWithFullSpool(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("session did not queue the first write")
 	}
-	var frame channelMsg
-	if err := json.Unmarshal(request.data, &frame); err != nil {
+	frame, err := decodePhoenixMessage(websocket.MessageText, request.data)
+	if err != nil {
 		t.Fatal(err)
 	}
 	reply, err := json.Marshal(channelMsg{
