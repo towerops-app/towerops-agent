@@ -404,6 +404,7 @@ func TestPropSnmpResultFramesInvariants(t *testing.T) {
 			t.Fatalf("no frames for %d buckets", len(buckets))
 		}
 		wantTruncated := []string{}
+		wantPartial := partial
 		var wantCompleted []string
 		for _, b := range buckets {
 			size := int64(0)
@@ -413,7 +414,11 @@ func TestPropSnmpResultFramesInvariants(t *testing.T) {
 			if size > maxDecoded {
 				label := b.label
 				if label == "" {
+					// A truncated GET bucket makes the whole job partial:
+					// the dropped scalars are not authoritative absences
+					// (issue 193).
 					label = getBucketTruncatedLabel
+					wantPartial = true
 				}
 				wantTruncated = append(wantTruncated, label)
 			}
@@ -433,7 +438,7 @@ func TestPropSnmpResultFramesInvariants(t *testing.T) {
 			} else if f.Sequence != uint32(i+1) || f.Final != (i == len(frames)-1) {
 				t.Fatalf("frame %d of %d: sequence=%d final=%v", i, len(frames), f.Sequence, f.Final)
 			}
-			if f.Partial != partial || f.JobId != job.JobId || f.DeviceId != job.DeviceId {
+			if f.Partial != wantPartial || f.JobId != job.JobId || f.DeviceId != job.DeviceId {
 				t.Fatalf("frame %d metadata = partial %v job %q device %q", i, f.Partial, f.JobId, f.DeviceId)
 			}
 			if !slices.Equal(f.TruncatedRoots, wantTruncated) && (len(f.TruncatedRoots) != 0 || len(wantTruncated) != 0) {
