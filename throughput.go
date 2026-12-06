@@ -475,6 +475,14 @@ func measureThroughputConn(ctx context.Context, cfg throughputConfig, conn net.C
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if bytesRead == 0 {
+		// A silent endpoint is almost always an iperf3 server: its protocol
+		// waits for a control exchange the fallback never sends. Reporting 0
+		// Mbps as a success hid the missing binary behind a false measurement.
+		return fmt.Errorf("no data received from %s: iperf3 not found on agent PATH, "+
+			"and the built-in TCP fallback only measures endpoints that stream data "+
+			"on connect; install iperf3 on the agent host", conn.RemoteAddr())
+	}
 	elapsed := max(time.Since(started), time.Nanosecond)
 	result.ThroughputMbps = throughputMbps(bytesRead, elapsed)
 	return nil
