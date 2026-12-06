@@ -241,7 +241,6 @@ func capacityTestRig(t *testing.T) (*jobPools, *recurringScheduler, *resultQueue
 		notices:  make(chan outbound, 1),
 		targets:  &targetGates{},
 	}
-	pools.localScheduling = true
 	t.Cleanup(pools.snmp.stop)
 	t.Cleanup(pools.mikrotik.stop)
 	t.Cleanup(pools.ping.stop)
@@ -358,7 +357,7 @@ func TestLegacyCheckJobsFrameKeepsCapacity(t *testing.T) {
 // by either side and misleads readers into looking for a feature that does
 // not exist.
 func TestInventoryCapabilitiesExactlyThree(t *testing.T) {
-	got := inventoryCapabilities(true)
+	got := inventoryCapabilities()
 	want := []string{"inventory_update_v1", "result_batch_v1", "result_ack_v1"}
 	if len(got) != len(want) {
 		t.Fatalf("inventoryCapabilities() = %v, want %v", got, want)
@@ -370,29 +369,6 @@ func TestInventoryCapabilitiesExactlyThree(t *testing.T) {
 	}
 }
 
-// Issue 208: legacy scheduling withholds the inventory_update capability,
-// because only the legacy jobs/check_jobs lane implements run-once.
-func TestInventoryCapabilitiesLegacySchedulingOmitsInventoryUpdate(t *testing.T) {
-	for _, c := range inventoryCapabilities(false) {
-		if c == "inventory_update_v1" {
-			t.Fatal("legacy scheduling advertises inventory_update_v1, which the run-once lane cannot honor")
-		}
-	}
-	found := false
-	for _, c := range inventoryCapabilities(true) {
-		if c == "inventory_update_v1" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatal("local scheduling lost the inventory_update_v1 capability")
-	}
-}
-
-
-// A drain (or any stopAccepting state) must refuse capability inventory
-// frames instead of dropping them in a paused scheduler while reporting
-// them applied (issue 205).
 func TestInventoryUpdateRefusedDuringDrain(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

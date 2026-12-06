@@ -201,7 +201,6 @@ func runAgentWithScheduling(
 	ctx context.Context,
 	wsURL, token string,
 	traps <-chan *pb.SnmpTrap,
-	localScheduling bool,
 ) {
 	results := newResultQueueForAgentBytes(ctx, resultSpoolByteLimit())
 	stopJobSummary := startJobSummaryLogger(ctx)
@@ -237,7 +236,7 @@ func runAgentWithScheduling(
 					return
 				}
 			}
-			poller = newProcessPoller(ctx, results, localScheduling)
+			poller = newProcessPoller(ctx, results)
 		}
 
 		sessionStart := time.Now()
@@ -310,7 +309,6 @@ type session struct {
 	topic           string
 	hostname        string
 	traps           <-chan *pb.SnmpTrap
-	localScheduling bool
 
 	// ctx is the session I/O context. It is detached from the agent context so
 	// a process shutdown can keep writing spooled results while the session
@@ -443,7 +441,6 @@ func runSessionWithPoller(
 		hostname:        hostname,
 		traps:           traps,
 		v2:              v2Framing,
-		localScheduling: poller.pools.localScheduling,
 		ctx:             sessionCtx,
 		cancel:          sessionCancel,
 		writeCh:         make(chan writeRequest, 256),
@@ -623,7 +620,7 @@ func (s *session) join(token string) error {
 	joinPayload, _ := json.Marshal(struct {
 		Token        string   `json:"token"`
 		Capabilities []string `json:"capabilities"`
-	}{Token: token, Capabilities: inventoryCapabilities(s.effectiveLocalScheduling())})
+	}{Token: token, Capabilities: inventoryCapabilities()})
 	joinRef := "1"
 	s.joinRef = joinRef
 	// json.Marshal'd payloads are always valid, so the V2 text encoder cannot
@@ -651,11 +648,7 @@ func (s *session) join(token string) error {
 		// Serializer V2 framing is already negotiated by the dial query. The
 		// confirmed application capabilities only select raw protobuf lanes.
 		s.resultBatches = s.hasCapability(capabilityResultBatch)
-		// Legacy scheduling never takes the inventory_update lane even if a
-		// stray reply grants it: the capability was not advertised, and the
-		// run-once behavior exists only on the jobs/check_jobs lane
-		// (issue 208).
-		s.inventoryUpdates = s.hasCapability(capabilityInventoryUpdate) && s.effectiveLocalScheduling()
+		s.inventoryUpdates = s.hasCapability(capabilityInventoryUpdate)
 		slog.Info("channel joined",
 			"serializer", map[bool]string{true: "v2", false: "v1"}[s.v2],
 			"capabilities", len(capabilities))
@@ -1458,17 +1451,7 @@ func (s *session) sessionErr() error {
 	return errSessionCancelled
 }
 
-// effectiveLocalScheduling resolves the scheduling mode the session runs
-// with: the pools own it when present, the session field otherwise.
-func (s *session) effectiveLocalScheduling() bool {
-	if s.pools != nil {
-		return s.pools.localScheduling
-	}
-	return s.localScheduling
-}
-
 func (s *session) heartbeat() *pb.AgentHeartbeat {
-	localScheduling := s.effectiveLocalScheduling()
 	localIPs, subnets := localVantagePoint()
 	hb := &pb.AgentHeartbeat{
 		Version:             version,
@@ -1477,7 +1460,7 @@ func (s *session) heartbeat() *pb.AgentHeartbeat {
 		Hostname:            s.hostname,
 		IpAddress:           s.ws.LocalIP(),
 		Container:           runningInContainer(),
-		SchedulesJobs:       localScheduling,
+		SchedulesJobs:       true,
 		LocalIps:            localIPs,
 		InterfaceSubnets:    subnets,
 		ReportsVantagePoint: true,
@@ -1489,7 +1472,7 @@ func (s *session) heartbeat() *pb.AgentHeartbeat {
 		// Protocol capabilities mirror the join payload: the server can use
 		// the heartbeat alone for later protocol turns (result acks), while
 		// the join payload covers the initial inventory.
-		Capabilities: inventoryCapabilities(localScheduling),
+		Capabilities: inventoryCapabilities(),
 		// The server only dispatches THROUGHPUT_TEST to agents that advertise
 		// this flag; results arrive on "throughput_test_result".
 		SupportsThroughputTest: true,

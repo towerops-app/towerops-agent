@@ -265,7 +265,7 @@ func runLoadAgent(ctx context.Context, baseURL string, results *resultQueue) err
 
 	for ctx.Err() == nil {
 		if poller == nil || poller.stopped.Load() {
-			poller = newProcessPoller(ctx, results, true)
+			poller = newProcessPoller(ctx, results)
 		}
 		sessionStart := time.Now()
 		err := runSessionWithPoller(ctx, baseURL, "loadtest-token", traps, results, poller)

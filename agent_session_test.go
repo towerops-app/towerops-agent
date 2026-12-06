@@ -21,7 +21,7 @@ import (
 
 // runAgent connects with local recurring scheduling.
 func runAgent(ctx context.Context, wsURL, token string, traps <-chan *pb.SnmpTrap) {
-	runAgentWithScheduling(ctx, wsURL, token, traps, true)
+	runAgentWithScheduling(ctx, wsURL, token, traps)
 }
 
 // runSession runs one WebSocket session with local recurring scheduling and
@@ -36,7 +36,7 @@ func runSessionWithResults(
 	traps <-chan *pb.SnmpTrap,
 	results *resultQueue,
 ) error {
-	poller := newProcessPoller(ctx, results, true)
+	poller := newProcessPoller(ctx, results)
 	defer poller.stop()
 	return runSessionWithPoller(ctx, baseURL, token, traps, results, poller)
 }
@@ -652,7 +652,7 @@ func TestSpoolEmptyCoversDelayedRetry(t *testing.T) {
 func TestConnectedReportsStoppedPoller(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	poller := newProcessPoller(ctx, newResultQueue(4), true)
+	poller := newProcessPoller(ctx, newResultQueue(4))
 	if !poller.connected() {
 		t.Fatal("connected() on a live poller must succeed")
 	}
@@ -671,7 +671,7 @@ func TestConnectedReportsStoppedPoller(t *testing.T) {
 func TestConnectedStopRaceNeverAttachesToStoppedPoller(t *testing.T) {
 	for range 200 {
 		ctx, cancel := context.WithCancel(context.Background())
-		poller := newProcessPoller(ctx, newResultQueue(4), true)
+		poller := newProcessPoller(ctx, newResultQueue(4))
 		attach := make(chan bool, 1)
 		go func() { attach <- poller.connected() }()
 		go poller.stop()
@@ -691,7 +691,7 @@ func TestConnectedStopRaceNeverAttachesToStoppedPoller(t *testing.T) {
 func TestInventoryDecodeOnStoppedPollerFailsSession(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	poller := newProcessPoller(ctx, newResultQueue(4), true)
+	poller := newProcessPoller(ctx, newResultQueue(4))
 	sessCtx, sessCancel := context.WithCancel(ctx)
 	defer sessCancel()
 	s := &session{

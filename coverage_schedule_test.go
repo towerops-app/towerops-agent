@@ -160,7 +160,7 @@ func TestPollerLifecycle(t *testing.T) {
 	defer cancel()
 	results := newResultQueue(8)
 
-	poller := newProcessPoller(ctx, results, false)
+	poller := newProcessPoller(ctx, results)
 	if poller == nil {
 		t.Fatal("poller")
 	}
@@ -212,7 +212,7 @@ func TestPollerMaintenanceTick(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	poller := newProcessPoller(ctx, newResultQueue(8), false)
+	poller := newProcessPoller(ctx, newResultQueue(8))
 	time.Sleep(60 * time.Millisecond) // let the ticker fire at least twice
 	poller.stop()
 	<-poller.stopDone

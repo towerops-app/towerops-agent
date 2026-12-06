@@ -93,7 +93,7 @@ Flags override their corresponding environment variables.
 | `TOWEROPS_TRAP_BIND` | `--trap-bind` | Local address for the trap listener. Use `::` to receive traps from IPv6-only devices. | `0.0.0.0` |
 | `TOWEROPS_TRAP_PORT` | `--trap-port` | UDP port for the trap listener | `162` |
 | `TOWEROPS_TRAP_COMMUNITY` | `--trap-community` | Only accept traps carrying this community string. Unset accepts any community. | unset |
-| `TOWEROPS_LEGACY_SCHEDULING` | `--legacy-scheduling` | Run refreshed inventories once and advertise `schedules_jobs: false`. The agent also withholds the `inventory_update_v1` capability, so the server falls back to complete `jobs` and `check_jobs` lists. Only for rollback servers that still send periodic inventories; it does not restore refreshes on the current server. | `false` |
+| `TOWEROPS_LEGACY_SCHEDULING` | `--legacy-scheduling` | Deprecated: no effect, the agent always schedules locally. Accepted so existing unit files do not fail; will be removed. | `false` |
 | `TOWEROPS_SNMP_RATE` | `--snmp-rate` | Process-wide SNMP request ceiling in packets/s. Set to at least `devices × packets-per-poll ÷ interval-seconds`, with headroom for retries; `0` is unlimited. | `0` |
 | `TOWEROPS_SNMP_DEVICE_RATE` | `--snmp-device-rate` | Per-device SNMP request limit in packets/s; `0` disables the per-device limit. | `50` |
 | `TOWEROPS_SNMP_CONCURRENCY` | `--snmp-concurrency` | Maximum concurrent SNMP devices. `0` selects `max(100, devices/3)` from the current inventory. | `0` (automatic) |
@@ -161,7 +161,7 @@ Towerops server ──WebSocket/TLS──▶ agent ──▶ SNMP / ICMP / Route
 6. The agent sends a heartbeat every 60s carrying version, process uptime,
    architecture, pool load, spool depth/bytes/drops, schedule lag and SNMP
    limiter/timeout metrics, plus a channel keepalive every 25s. Version 1.5.0
-   and later advertise `schedules_jobs` unless `--legacy-scheduling` is set.
+   and later advertise `schedules_jobs`.
    The server drops an agent that goes 5 minutes without a heartbeat.
 7. On a disconnect the process-level scheduler and credential-bearing
    inventory continue for the configured 15-minute grace period. Reconnecting
@@ -184,12 +184,7 @@ Towerops application version alone.
 | Towerops server | Populates recurring `AgentJob.interval_seconds`, pushes complete job/check inventories including empty lists, and clears completion claims when split-result frames are missing. |
 | Towerops agent | Schedules recurring work locally (`schedules_jobs`, available since 1.5.0) and respects server result limits. |
 
-Use `--legacy-scheduling` only with an older rollback server that still
-periodically pushes work. The flag withholds the `inventory_update_v1`
-capability so the inventory arrives as complete `jobs` and `check_jobs`
-lists, and runs each received list once; it cannot restore a removed server
-refresh loop. Unchanged inventories in normal local
-scheduling mode do not reset timers or trigger extra execution.
+`--legacy-scheduling` is accepted for one release and ignored; it will be removed.
 
 Messages are Protocol Buffers ([`proto/agent.proto`](proto/agent.proto))
 carried inside the Phoenix channel envelope.

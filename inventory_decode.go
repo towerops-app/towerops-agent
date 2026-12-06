@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"time"
 
 	"github.com/towerops-app/towerops-agent/pb"
 	"google.golang.org/protobuf/proto"
@@ -144,17 +143,6 @@ func applyJobList(
 		refuseInventory(ctx, pools, out, event)
 		return
 	}
-	if !pools.localScheduling {
-		pools.scheduler.replaceJobs(nil, pools, out)
-		for _, job := range jobList.Jobs {
-			if job != nil {
-				expandJobQueries(job)
-				dispatchJob(ctx, job, pools, out)
-			}
-		}
-		return
-	}
-
 	recurring, oneShot := splitRecurringJobs(jobList.Jobs)
 	slog.Info("received recurring jobs", "count", len(recurring))
 	// A jobs frame containing only ad-hoc work is not an authoritative
@@ -183,15 +171,6 @@ func applyCheckList(
 ) {
 	if pools.stopAccepting.Load() {
 		refuseInventory(ctx, pools, out, event)
-		return
-	}
-	if !pools.localScheduling {
-		pools.scheduler.replaceChecks(nil, pools, out)
-		for _, check := range checkList.Checks {
-			if check != nil {
-				_ = submitCheck(ctx, check, pools, out, func() {}, false, time.Time{})
-			}
-		}
 		return
 	}
 	slog.Info("received recurring checks", "count", len(checkList.Checks))

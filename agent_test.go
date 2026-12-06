@@ -103,7 +103,6 @@ func testPools(t *testing.T) *jobPools {
 		throughput:      newWorkerPool(1),
 		notices:         make(chan outbound, overloadNoticeQueueSize),
 		targets:         &targetGates{},
-		localScheduling: true,
 	}
 	p.scheduler = newRecurringScheduler(ctx, realScheduleClock{})
 	p.pingEngine = newPingEngine(ctx)
@@ -328,53 +327,6 @@ func TestHandleMessage(t *testing.T) {
 		_ = wantResult[*pb.SnmpResult](t, out, "result", 500*time.Millisecond)
 		if len(pools.scheduler.jobs) != 1 {
 			t.Fatalf("ad-hoc one-shot jobs frame changed recurring inventory size to %d", len(pools.scheduler.jobs))
-		}
-	})
-
-	t.Run("explicit legacy scheduling dispatches inventories once without retention", func(t *testing.T) {
-		origDial := snmpDial
-		defer func() { snmpDial = origDial }()
-		snmpDial = func(_ context.Context, job *pb.AgentJob) (snmpQuerier, func(), error) {
-			return &mockSnmpQuerier{
-				getFunc: func(oids []string) (*gosnmp.SnmpPacket, error) {
-					return &gosnmp.SnmpPacket{}, nil
-				},
-			}, func() {}, nil
-		}
-
-		out := testQueue()
-		pools := testPools(t)
-		pools.localScheduling = false
-		payload := makeJobPayload(&pb.AgentJob{
-			JobId:      "poll:device-1",
-			JobType:    pb.JobType_POLL,
-			SnmpDevice: &pb.SnmpDevice{Ip: "10.0.0.1", Port: 161},
-		})
-
-		_, _ = handleMessage(context.Background(), channelMsg{Topic: "agent:test", Event: "jobs", Payload: payload}, "agent:test", pools, out)
-		_ = wantResult[*pb.SnmpResult](t, out, "result", 500*time.Millisecond)
-		if len(pools.scheduler.jobs) != 0 {
-			t.Fatalf("legacy scheduling retained %d jobs", len(pools.scheduler.jobs))
-		}
-		if pools.localScheduling {
-			t.Fatal("legacy scheduling mode changed after a job inventory")
-		}
-
-		modern := makeJobPayload(&pb.AgentJob{
-			JobId:           "poll:device-1",
-			JobType:         pb.JobType_POLL,
-			SnmpDevice:      &pb.SnmpDevice{Ip: "10.0.0.1", Port: 161},
-			IntervalSeconds: 60,
-		})
-		_, _ = handleMessage(context.Background(), channelMsg{
-			Topic: "agent:test", Event: "jobs", Payload: modern,
-		}, "agent:test", pools, out)
-		_ = wantResult[*pb.SnmpResult](t, out, "result", 500*time.Millisecond)
-		if pools.localScheduling {
-			t.Fatal("interval-bearing job changed explicit legacy scheduling mode")
-		}
-		if len(pools.scheduler.jobs) != 0 {
-			t.Fatalf("legacy scheduling retained %d interval-bearing jobs", len(pools.scheduler.jobs))
 		}
 	})
 
@@ -623,53 +575,6 @@ func TestHandleMessage(t *testing.T) {
 		out := testQueue()
 		_, _ = handleMessage(context.Background(), channelMsg{Topic: "agent:test", Event: "check_jobs", Payload: payload}, "agent:test", testPools(t), out)
 		_ = wantResult[*pb.CheckResult](t, out, "check_result", 2*time.Second)
-	})
-
-	t.Run("explicit legacy check scheduling runs inventories once without retention", func(t *testing.T) {
-		checkList := &pb.CheckList{Checks: []*pb.Check{
-			{Id: "legacy-check", CheckType: "unknown"},
-		}}
-		bin, _ := proto.Marshal(checkList)
-		payload, _ := json.Marshal(map[string]string{"binary": base64.StdEncoding.EncodeToString(bin)})
-		pools := testPools(t)
-		pools.localScheduling = false
-		out := testQueue()
-
-		_, _ = handleMessage(context.Background(), channelMsg{
-			Topic: "agent:test", Event: "check_jobs", Payload: payload,
-		}, "agent:test", pools, out)
-
-		result := wantResult[*pb.CheckResult](t, out, "check_result", time.Second)
-		if result.CheckId != "legacy-check" {
-			t.Fatalf("legacy check result ID = %q", result.CheckId)
-		}
-		if len(pools.scheduler.checks) != 0 {
-			t.Fatalf("legacy scheduling retained %d checks", len(pools.scheduler.checks))
-		}
-		if pools.localScheduling {
-			t.Fatal("legacy scheduling mode changed after a check inventory")
-		}
-
-		modernList := &pb.CheckList{Checks: []*pb.Check{{
-			Id: "modern-check", CheckType: "unknown", IntervalSeconds: 60,
-		}}}
-		modernBin, _ := proto.Marshal(modernList)
-		modernPayload, _ := json.Marshal(map[string]string{
-			"binary": base64.StdEncoding.EncodeToString(modernBin),
-		})
-		_, _ = handleMessage(context.Background(), channelMsg{
-			Topic: "agent:test", Event: "check_jobs", Payload: modernPayload,
-		}, "agent:test", pools, out)
-		result = wantResult[*pb.CheckResult](t, out, "check_result", time.Second)
-		if result.CheckId != "modern-check" {
-			t.Fatalf("modern check result ID = %q", result.CheckId)
-		}
-		if pools.localScheduling {
-			t.Fatal("interval-bearing check changed explicit legacy scheduling mode")
-		}
-		if len(pools.scheduler.checks) != 0 {
-			t.Fatalf("legacy scheduling retained %d interval-bearing checks", len(pools.scheduler.checks))
-		}
 	})
 
 	t.Run("check_jobs invalid json", func(t *testing.T) {
@@ -3273,44 +3178,6 @@ func TestRunSessionSendsImmediateHeartbeat(t *testing.T) {
 	}
 }
 
-func TestRunSessionLegacySchedulingHeartbeat(t *testing.T) {
-	ln := agtListen(t)
-	done := make(chan error, 1)
-	go func() {
-		results := newResultQueue(1)
-		func() {
-			poller := newProcessPoller(context.Background(), results, false)
-			defer poller.stop()
-			done <- runSessionWithPoller(
-				context.Background(),
-				agtURL(ln),
-				"token",
-				nil,
-				results,
-				poller,
-			)
-		}()
-	}()
-
-	conn, topic := agtAccept(t, ln)
-	frame := agtWaitEvent(t, agtReadFrames(conn), "heartbeat")
-	var heartbeat pb.AgentHeartbeat
-	agtDecodeBinary(t, frame.Payload, &heartbeat)
-	if heartbeat.SchedulesJobs {
-		t.Fatal("heartbeat schedules_jobs = true in legacy scheduling mode")
-	}
-	for _, c := range heartbeat.Capabilities {
-		if c == "inventory_update_v1" {
-			t.Fatal("legacy scheduling heartbeat advertises inventory_update_v1 (issue 208)")
-		}
-	}
-
-	agtSendEvent(t, conn, topic, "restart", json.RawMessage(`{}`))
-	if err := <-done; !errors.Is(err, errRestartRequested) {
-		t.Fatalf("runSession error = %v, want %v", err, errRestartRequested)
-	}
-}
-
 // A session handed a drained poller must refuse to attach: the drain pause
 // never resumes, so attaching would poll nothing while reporting healthy
 // inventory (issue 205).
@@ -3319,7 +3186,7 @@ func TestRunSessionRefusesDrainedPoller(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		results := newResultQueue(1)
-		poller := newProcessPoller(context.Background(), results, true)
+		poller := newProcessPoller(context.Background(), results)
 		defer poller.stop()
 		poller.drained.Store(true)
 		done <- runSessionWithPoller(

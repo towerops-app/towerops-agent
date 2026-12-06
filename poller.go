@@ -73,7 +73,6 @@ type processPoller struct {
 func newProcessPoller(
 	agentCtx context.Context,
 	results *resultQueue,
-	localScheduling bool,
 ) *processPoller {
 	ctx, cancel := context.WithCancel(agentCtx)
 	notices := make(chan outbound, overloadNoticeQueueSize)
@@ -86,7 +85,6 @@ func newProcessPoller(
 		throughput:      newWorkerPool(1),
 		notices:         notices,
 		targets:         &targetGates{},
-		localScheduling: localScheduling,
 	}
 	scheduler := newRecurringScheduler(ctx, realScheduleClock{})
 	pools.scheduler = scheduler
