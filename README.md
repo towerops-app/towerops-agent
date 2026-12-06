@@ -97,7 +97,7 @@ Flags override their corresponding environment variables.
 | `TOWEROPS_SNMP_RATE` | `--snmp-rate` | Process-wide SNMP request ceiling in packets/s. Set to at least `devices × packets-per-poll ÷ interval-seconds`, with headroom for retries; `0` is unlimited. | `0` |
 | `TOWEROPS_SNMP_DEVICE_RATE` | `--snmp-device-rate` | Per-device SNMP request limit in packets/s; `0` disables the per-device limit. | `50` |
 | `TOWEROPS_SNMP_CONCURRENCY` | `--snmp-concurrency` | Maximum concurrent SNMP devices. `0` selects `max(100, devices/3)` from the current inventory. | `0` (automatic) |
-| `TOWEROPS_PING_CONCURRENCY` | `--ping-concurrency` | Ping admission limit. The shared ICMP engine does not hold a worker while awaiting replies. | `0` (automatic) |
+| `TOWEROPS_PING_CONCURRENCY` | `--ping-concurrency` | Ping admission limit. The shared ICMP engine does not hold a worker while awaiting replies. | `0` (50) |
 | `TOWEROPS_CHECK_CONCURRENCY` | `--check-concurrency` | Concurrent service checks. | `0` (automatic) |
 | `TOWEROPS_MIKROTIK_CONCURRENCY` | `--mikrotik-concurrency` | Concurrent MikroTik jobs. | `0` (automatic) |
 | `TOWEROPS_RESULT_SPOOL_BYTES` | `--result-spool-bytes` | Maximum memory retained by acknowledged-result spooling. | `67108864` (64 MiB) |

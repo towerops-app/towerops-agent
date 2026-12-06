@@ -64,7 +64,7 @@ func runMain(ctx context.Context, args []string) int {
 	snmpRate := fs.Uint("snmp-rate", envUint(0, "TOWEROPS_SNMP_RATE"), "Maximum SNMP request packets per second process-wide (0 disables)")
 	snmpDeviceRate := fs.Uint("snmp-device-rate", envUint(50, "TOWEROPS_SNMP_DEVICE_RATE"), "Maximum SNMP request packets per second per device (0 disables)")
 	snmpConcurrency := fs.Uint("snmp-concurrency", envUint(0, "TOWEROPS_SNMP_CONCURRENCY"), "Concurrent SNMP devices (0 scales with inventory)")
-	pingConcurrency := fs.Uint("ping-concurrency", envUint(0, "TOWEROPS_PING_CONCURRENCY"), "Concurrent ping admissions (0 scales with inventory)")
+	pingConcurrency := fs.Uint("ping-concurrency", envUint(0, "TOWEROPS_PING_CONCURRENCY"), "Concurrent ping admissions (0 selects the default of 50)")
 	checkConcurrency := fs.Uint("check-concurrency", envUint(0, "TOWEROPS_CHECK_CONCURRENCY"), "Concurrent service checks (0 selects automatic default)")
 	mikrotikConcurrency := fs.Uint("mikrotik-concurrency", envUint(0, "TOWEROPS_MIKROTIK_CONCURRENCY"), "Concurrent MikroTik jobs (0 selects automatic default)")
 	resultSpoolBytes := fs.Uint("result-spool-bytes", envUint(64<<20, "TOWEROPS_RESULT_SPOOL_BYTES"), "Maximum result spool size in bytes")

@@ -27,9 +27,12 @@ import (
 // ref, status — must fit in 255 bytes. The application payload is arbitrary
 // bytes and carries no length prefix: it extends to the end of the frame.
 //
-// The agent keeps the `%{binary: base64}` JSON payload shape inside V2 frames
-// for every application payload, so a V2 transport never changes what the
-// channel receives, only how the envelope travels.
+// What the application payload carries depends on capability negotiation
+// (rawBinaryPayload is the switch): once the join reply confirms any
+// capability, payloads are raw protobuf bytes in V2 binary frames, kind
+// zero pushes out and binary pushes in. A server that confirms none keeps
+// the `%{binary: base64}` JSON object shape inside a V2 text array, so a
+// legacy channel receives exactly what it always did.
 
 const (
 	phoenixV2PushKind      byte = 0
