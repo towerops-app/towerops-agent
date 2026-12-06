@@ -27,13 +27,7 @@ const (
 // scheduling withholds inventory_update_v1 because only the jobs/check_jobs
 // lane implements run-once; the server then falls back to those frames
 // (issue 208).
-func inventoryCapabilities(localScheduling bool) []string {
-	if !localScheduling {
-		return []string{
-			capabilityResultBatch,
-			capabilityResultAck,
-		}
-	}
+func inventoryCapabilities() []string {
 	return []string{
 		capabilityInventoryUpdate,
 		capabilityResultBatch,

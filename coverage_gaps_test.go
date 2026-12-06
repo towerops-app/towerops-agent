@@ -91,7 +91,6 @@ func TestJoinReplyCapabilities(t *testing.T) {
 		msgCh:           make(chan channelMsg, 1),
 		errCh:           make(chan error, 1),
 		v2:              true,
-		localScheduling: true,
 	}
 	payload, _ := json.Marshal(map[string]any{
 		"status": "ok",
@@ -580,7 +579,6 @@ func TestInventoryResultAppliesViaPoller(t *testing.T) {
 func TestApplyJobListRemoteScheduling(t *testing.T) {
 	ctx := context.Background()
 	pools := testPools(t)
-	pools.localScheduling = false
 	out := newResultQueueForAgentBytes(ctx, 8<<20)
 	applyJobList(ctx, "jobs", &pb.AgentJobList{Jobs: []*pb.AgentJob{
 		{JobId: "j1", JobType: pb.JobType_PING, SnmpDevice: &pb.SnmpDevice{Ip: "127.0.0.1"}},

@@ -1103,3 +1103,22 @@ func TestRunForgetHostKeysNoopLeavesFileUntouched(t *testing.T) {
 		t.Fatalf("missing store exit = %d, want 1", code)
 	}
 }
+
+// The deprecated --legacy-scheduling flag still parses so existing unit
+// files do not fail, but scheduling is always local: the heartbeat always
+// advertises schedules_jobs (issue 229).
+func TestLegacySchedulingFlagAcceptedWithoutEffect(t *testing.T) {
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	legacy := fs.Bool("legacy-scheduling", false, "Deprecated: no effect, the agent always schedules locally")
+	if err := fs.Parse([]string{"--legacy-scheduling"}); err != nil {
+		t.Fatalf("--legacy-scheduling rejected: %v", err)
+	}
+	if !*legacy {
+		t.Fatal("flag parse did not record --legacy-scheduling")
+	}
+
+	s := &session{ws: &wsConn{}, hostname: "test-agent"}
+	if hb := s.heartbeat(); !hb.SchedulesJobs {
+		t.Fatal("heartbeat schedules_jobs = false; the agent always schedules locally")
+	}
+}

@@ -27,7 +27,6 @@ type jobPools struct {
 	notices         chan outbound
 	scheduler       *recurringScheduler
 	targets         *targetGates
-	localScheduling bool
 	// pingEngine is owned by this poller: it starts in newProcessPoller and
 	// is shut down inside stop(), so a rebuilt poller never shares an engine
 	// with the one still draining.
