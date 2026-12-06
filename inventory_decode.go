@@ -93,7 +93,6 @@ func decodeInventoryRequest(request inventoryDecodeRequest) inventoryDecodeResul
 			// Normalize compact OID columns while the payload is off the
 			// loop; application stays on the loop for scheduler safety.
 			expandInventoryJobs(update.Upserts)
-			expandInventoryChecks(update.UpsertChecks)
 			return inventoryDecodeResult{event: request.event, update: &update, decoded: true}
 		}
 	}

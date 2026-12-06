@@ -85,7 +85,6 @@ type metricsSnapshot struct {
 	SkippedTicks       uint64
 	SilentSkips        uint64
 	ScheduleLagMS      uint64
-	HasScheduleLag     bool
 	ResultDropped      uint64
 	TrapsDropped       uint64
 	TrapsRateLimited   uint64
@@ -118,14 +117,13 @@ func poolLoadSnapshots() []poolLoadSnapshot {
 }
 
 func (m *agentMetrics) snapshot() metricsSnapshot {
-	lag, hasLag := m.scheduleLagP95()
+	lag, _ := m.scheduleLagP95()
 	return metricsSnapshot{
 		SNMPTimeouts:       m.snmpTimeouts.Load(),
 		RateLimitWaitMS:    m.rateLimitWaitNs.Load() / uint64(time.Millisecond),
 		SkippedTicks:       m.skippedTicks.Load(),
 		SilentSkips:        m.silentSkips.Load(),
 		ScheduleLagMS:      lag,
-		HasScheduleLag:     hasLag,
 		ResultDropped:      resultQueueDroppedTotal.Load(),
 		TrapsDropped:       trapDroppedTotal.Load(),
 		TrapsRateLimited:   trapRateLimitedTotal.Load(),
@@ -205,7 +203,7 @@ func startDebugServer(address string, loadsFn func() []poolLoadSnapshot) (func()
 	}
 	server := &http.Server{
 		Handler:           mux,
-		ReadHeaderTimeout: 5000000000,
+		ReadHeaderTimeout: 5 * time.Second,
 	}
 	done := make(chan struct{})
 	go func() {
