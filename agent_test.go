@@ -5918,6 +5918,26 @@ func TestHandleResultReplyEdgeCases(t *testing.T) {
 	default:
 	}
 
+	// A V2 reply carries status outside the payload; malformed response JSON
+	// takes the same ignore path.
+	s.trackPendingFrame("9v2", []outbound{{event: "result", payload: json.RawMessage(`{}`)}}, true)
+	refV2 := "9v2"
+	s.handleResultReply(channelMsg{
+		Topic:   "agent:test",
+		Event:   "phx_reply",
+		Ref:     &refV2,
+		Status:  "error",
+		Payload: json.RawMessage(`{"reason":`),
+	})
+	if len(s.pending) != 0 {
+		t.Fatal("unparseable V2 reply left a pending entry")
+	}
+	select {
+	case <-results.items:
+		t.Fatal("unparseable V2 reply requeued a result")
+	default:
+	}
+
 	// Error status with an empty reason: retried once, reason falls back to
 	// the status string.
 	s.trackPendingFrame("10", []outbound{{event: "result", payload: json.RawMessage(`{}`)}}, true)
