@@ -439,6 +439,22 @@ func TestHandleMessage(t *testing.T) {
 		}
 	})
 
+	t.Run("close_reason token closed is refused", func(t *testing.T) {
+		for _, reason := range []string{"token_disabled", "token_expired"} {
+			out := testQueue()
+			shouldEnd, got := handleMessage(context.Background(), channelMsg{
+				Topic: "agent:test", Event: "close_reason",
+				Payload: json.RawMessage(`{"reason":"` + reason + `"}`),
+			}, "agent:test", testPools(t), out)
+			if !shouldEnd {
+				t.Fatalf("close_reason %s did not end the session", reason)
+			}
+			if !isRefused(got) {
+				t.Errorf("close_reason %s reason %v is not a refusal, want no hot redial loop", reason, got)
+			}
+		}
+	})
+
 	t.Run("close_reason heartbeat timeout reloads", func(t *testing.T) {
 		out := testQueue()
 		shouldEnd, reason := handleMessage(context.Background(), channelMsg{
