@@ -670,3 +670,19 @@ func TestNewPingJobTimeoutBudget(t *testing.T) {
 	}
 	pj.cancel()
 }
+
+func TestPingRoundSizeClampsConfiguredCount(t *testing.T) {
+	for _, tc := range []struct {
+		count uint32
+		want  int
+	}{
+		{count: 1, want: 1},
+		{count: 5, want: 5},
+		{count: 10, want: 10},
+		{count: 11, want: 10},
+	} {
+		if got := pingRoundSize(&pb.AgentJob{PingCount: tc.count}); got != tc.want {
+			t.Errorf("pingRoundSize(%d) = %d, want %d", tc.count, got, tc.want)
+		}
+	}
+}

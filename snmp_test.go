@@ -11,6 +11,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -2036,6 +2037,25 @@ func probeSystemPacket() *gosnmp.SnmpPacket {
 	}
 }
 
+type cancelOnErrCallContext struct {
+	context.Context
+	cancel context.CancelFunc
+	mu     sync.Mutex
+	calls  int
+	target int
+}
+
+func (c *cancelOnErrCallContext) Err() error {
+	c.mu.Lock()
+	c.calls++
+	fire := c.calls == c.target
+	c.mu.Unlock()
+	if fire {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
 func TestExecuteCredentialProbe(t *testing.T) {
 	t.Run("nil probe", func(t *testing.T) {
 		out := newResultQueue(1)
@@ -2186,6 +2206,37 @@ func TestExecuteCredentialProbe(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("probe did not stop after cancellation during delay")
 		}
+		select {
+		case o := <-out.items:
+			t.Fatalf("cancelled probe queued result %q", o.event)
+		default:
+		}
+	})
+
+	t.Run("cancelled during inter-candidate pacing", func(t *testing.T) {
+		orig := snmpDial
+		defer func() { snmpDial = orig }()
+		snmpDial = func(_ context.Context, job *pb.AgentJob) (snmpQuerier, func(), error) {
+			return nil, nil, fmt.Errorf("refused")
+		}
+
+		base, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		// Err is consulted on the first candidate, after its failure, at the
+		// top of the second iteration, and immediately after the pacing wait.
+		// Cancelling on the fourth consultation deterministically exercises the
+		// post-jitter cancellation branch.
+		ctx := &cancelOnErrCallContext{Context: base, cancel: cancel, target: 4}
+		out := newResultQueue(1)
+		executeCredentialProbe(ctx, &pb.AgentJob{
+			JobId: "p-cancel-paced",
+			CredentialProbe: &pb.CredentialProbe{
+				Candidates: []*pb.SnmpDevice{
+					{Ip: "10.0.0.9", Community: "x", Version: "2c"},
+					{Ip: "10.0.0.9", Community: "y", Version: "2c"},
+				},
+			},
+		}, out)
 		select {
 		case o := <-out.items:
 			t.Fatalf("cancelled probe queued result %q", o.event)
