@@ -83,6 +83,10 @@ rather than vulnerabilities:
 
 - The agent trusts the Towerops server it is configured to talk to. It runs
   the polling jobs that server dispatches, by design.
+- By default the agent dials any target the server sends, including private
+  and loopback addresses. Deployments where that is not acceptable, such as
+  shared cloud pollers, can set `--deny-private-targets` to refuse loopback,
+  private, link-local and other non-routable targets.
 - Self-update replaces the agent binary with one downloaded from a URL the
   server supplies, after verifying the SHA-256 digest the server supplies
   alongside it. An operator who does not want that can run the binary from a

@@ -103,6 +103,7 @@ Flags override their corresponding environment variables.
 | `TOWEROPS_RESULT_SPOOL_BYTES` | `--result-spool-bytes` | Maximum memory retained by acknowledged-result spooling. | `67108864` (64 MiB) |
 | `TOWEROPS_DISCONNECT_GRACE` | `--disconnect-grace` | How long polling and credentials survive a WebSocket disconnect. | `15m` |
 | `TOWEROPS_DEBUG_LISTEN` | `--debug-listen` | Loopback address for `/debug/pprof/` and `/metrics`, for example `127.0.0.1:6060`. Empty disables the listener; non-loopback addresses are refused. | empty |
+| `TOWEROPS_DENY_PRIVATE_TARGETS` | `--deny-private-targets` | Refuse check and poll targets on loopback, private, link-local and other non-routable addresses. Intended for shared cloud pollers that must not reach inside their own network. | `false` |
 
 The legacy unprefixed variables `LOG_LEVEL`, `LOG_FORMAT`, `TRAP_ENABLED`,
 `TRAP_PORT` and `TRAP_COMMUNITY` remain accepted when the corresponding
@@ -220,9 +221,12 @@ before the job context's timer publishes its cancellation.
   A singleton `tooBig` is an error, not an absent reading; timeouts remain
   missing measurements rather than absent-value markers.
 - ICMP tries a raw socket, then an unprivileged UDP socket, then `ping(8)`.
-- Standalone self-updates compare SHA-256 digests in constant time, atomically
-  replace the binary, and re-exec the process. Container deployments refuse
-  self-update because their binary comes from the image.
+- Standalone self-updates compare SHA-256 digests in constant time, check
+  that the staged file is an executable for the running architecture,
+  atomically replace the binary, and re-exec the process. A startup guard
+  restores the previous build when the new one does not join its channel in
+  time. Container deployments refuse self-update because their binary comes
+  from the image.
 
 ### Diagnosing SNMP poll failures
 
@@ -304,8 +308,12 @@ so the server can avoid sending binary updates. If one is sent, the agent
 refuses it with a clear `self-update unsupported in this deployment` error.
 
 The server can push an update to a standalone binary: it sends a download URL
-and a SHA-256 digest, and the agent fetches the binary over HTTPS, verifies the
-digest before and after writing it, replaces itself atomically, and re-executes.
+and a SHA-256 digest, and the agent downloads the binary over HTTPS, computes
+the SHA-256 while downloading and compares it with the digest the server sent,
+checks that the staged file is an executable for the running architecture, keeps
+the previous build next to the binary, swaps the new one in atomically, and
+re-executes. If the new build does not join its channel within 120 seconds, or
+does not reach that point within 3 boots, the previous build is restored.
 This needs write access to the directory holding the binary. Replacing a binary
 that was granted file capabilities with `setcap` removes those capabilities;
 the agent logs a warning when it replaces itself so the loss is visible.
