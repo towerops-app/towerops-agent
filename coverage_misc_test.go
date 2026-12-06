@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -52,6 +54,64 @@ func TestAsyncLineWriterWriteAfterClose(t *testing.T) {
 		t.Fatalf("dropped = %d, want 1", got)
 	}
 }
+
+// Issue 209: Flush drains the queued lines without closing the writer, so
+// the lines logged just before a process image swap actually reach the
+// destination and a failed exec leaves logging working.
+func TestAsyncLineWriterFlush(t *testing.T) {
+	var mu sync.Mutex
+	var buf bytes.Buffer
+	sink := newAsyncLineWriter(writerFunc(func(p []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return buf.Write(p)
+	}))
+	defer sink.Close()
+
+	for _, line := range []string{"one\n", "two\n", "three\n"} {
+		_, _ = sink.Write([]byte(line))
+	}
+	sink.Flush(2 * time.Second)
+	mu.Lock()
+	got := buf.String()
+	mu.Unlock()
+	if got != "one\ntwo\nthree\n" {
+		t.Fatalf("after flush buffer = %q", got)
+	}
+
+	// Flush must not close the writer: later lines still flow.
+	_, _ = sink.Write([]byte("four\n"))
+	sink.Flush(2 * time.Second)
+	mu.Lock()
+	got = buf.String()
+	mu.Unlock()
+	if got != "one\ntwo\nthree\nfour\n" {
+		t.Fatalf("after second flush buffer = %q", got)
+	}
+}
+
+func TestAsyncLineWriterFlushTimeout(t *testing.T) {
+	// A pipe with no reader blocks the pump after the first line it writes.
+	r, w := io.Pipe()
+	sink := newAsyncLineWriter(w)
+	// Close the reader before the sink: the pump blocks on the pipe write
+	// and only a reader-side close unblocks it, or Close never returns.
+	defer sink.Close()
+	defer func() { _ = r.Close() }()
+	for range asyncLogQueueLines + 2 {
+		_, _ = sink.Write([]byte("blocked line\n"))
+	}
+	start := time.Now()
+	sink.Flush(300 * time.Millisecond)
+	elapsed := time.Since(start)
+	if elapsed > 2*time.Second {
+		t.Fatalf("flush over a blocked destination took %s", elapsed)
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 func TestJobSummaryLoggerEmitsWindow(t *testing.T) {
 	orig := jobSummaryInterval

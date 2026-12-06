@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"debug/elf"
@@ -12,12 +13,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -743,6 +746,109 @@ func TestSelfUpdateFullHappyPath(t *testing.T) {
 	err := selfUpdateContext(context.Background(), rewriteToHTTPS(srv.URL), checksum, "1.2.3")
 	if err != nil {
 		t.Errorf("expected nil error on full happy path, got: %v", err)
+	}
+}
+
+// Issue 209: the forward update path flushes the async log sink before the
+// exec, or the lines that explain the update never reach stderr.
+func TestSelfUpdateFlushesLogsBeforeExec(t *testing.T) {
+	forceBareBinaryUpdate(t)
+	body := elfUpdateBodyForHost()
+	checksum := fmt.Sprintf("%x", sha256.Sum256(body))
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+
+	origDo := httpDo
+	origExe := osExecutable
+	origRename := osRename
+	origExec := syscallExec
+	defer func() {
+		httpDo = origDo
+		osExecutable = origExe
+		osRename = origRename
+		syscallExec = origExec
+		logFlushHook.Store(nil)
+	}()
+	httpDo = srv.Client().Do
+
+	exePath := stageExecutable(t)
+	osExecutable = func() (string, error) { return exePath, nil }
+	osRename = func(oldpath, newpath string) error {
+		return os.Rename(oldpath, newpath)
+	}
+
+	flushed := make(chan struct{}, 1)
+	flush := func() { flushed <- struct{}{} }
+	logFlushHook.Store(&flush)
+	executed := make(chan struct{}, 1)
+	syscallExec = func(argv0 string, argv []string, envv []string) error {
+		executed <- struct{}{}
+		return nil
+	}
+
+	if err := selfUpdateContext(context.Background(), rewriteToHTTPS(srv.URL), checksum, "1.2.3"); err != nil {
+		t.Fatalf("self update: %v", err)
+	}
+	select {
+	case <-executed:
+	default:
+		t.Fatal("exec never ran")
+	}
+	select {
+	case <-flushed:
+	default:
+		t.Error("log sink was not flushed before the exec")
+	}
+}
+
+// Issue 209: a failed rollback exec exits with its error line actually
+// written, not stuck in the async queue behind the exec.
+func TestRollbackExecFailureErrorLineReachesStderr(t *testing.T) {
+	origExe, origExec, origExit := osExecutable, syscallExec, osExit
+	origLogger := slog.Default()
+	defer func() {
+		osExecutable, syscallExec, osExit = origExe, origExec, origExit
+		slog.SetDefault(origLogger)
+		logFlushHook.Store(nil)
+	}()
+	exePath := stageExecutable(t)
+	if err := os.WriteFile(exePath, []byte("unproven binary"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exePath+".prev", []byte("previous binary"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	osExecutable = func() (string, error) { return exePath, nil }
+	syscallExec = func(string, []string, []string) error { return errors.New("exec format error") }
+	exited := make(chan int, 1)
+	osExit = func(code int) { exited <- code }
+
+	var mu sync.Mutex
+	var buf bytes.Buffer
+	sink := newAsyncLineWriter(writerFunc(func(p []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return buf.Write(p)
+	}))
+	defer sink.Close()
+	slog.SetDefault(slog.New(slog.NewTextHandler(sink, nil)))
+	flush := func() { sink.Flush(2 * time.Second) }
+	logFlushHook.Store(&flush)
+
+	rollbackAndRestart("test rollback")
+	select {
+	case <-exited:
+	case <-time.After(2 * time.Second):
+		t.Fatal("osExit never ran")
+	}
+	mu.Lock()
+	got := buf.String()
+	mu.Unlock()
+	if !strings.Contains(got, "cannot re-execute restored binary after update rollback") {
+		t.Errorf("stderr lacks the rollback exec failure line: %q", got)
 	}
 }
 
