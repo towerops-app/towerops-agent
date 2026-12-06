@@ -498,9 +498,10 @@ func runSessionWithPoller(
 	// result delivery while they decode.
 	s.startInventoryDecoder()
 
-	// C4: a held result whose ack never arrived is resent with its original
-	// sequence after reconnect; the server's cumulative ack deduplicates the
-	// accounting even if the storage layer sees the frame twice.
+	// C4: a held result whose ack never arrived re-enters the spool here and
+	// is renumbered in send order, because sequences are per connection; the
+	// server's cumulative ack deduplicates the accounting even if the
+	// storage layer sees the result twice.
 	s.results.requeueUnacked()
 
 	// Let the self-update path flush the spool before it re-execs. The hook is

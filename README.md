@@ -35,7 +35,7 @@ Operational properties:
 
 - **Outbound only** - one WebSocket over TLS, authenticated with an agent token; no inbound connections unless the trap listener is enabled
 - **Server driven** - assignment, schedule and credential changes take effect without restarting the agent
-- **Automatic reconnection** - exponential backoff with jitter, 1s to 10s
+- **Automatic reconnection** - jittered backoff: 0.5 to 5 s after a healthy session, up to 1 minute after repeated failures, 1 to 5 minutes after a rejected token
 - **Server-triggered update and restart** - see [Updating](#updating)
 - **Trust on first use** - MikroTik TLS certificates are pinned on first contact
 - **Trap forwarding survives reconnects** - the trap listener runs independently
@@ -132,8 +132,9 @@ Towerops server ──WebSocket/TLS──▶ agent ──▶ SNMP / ICMP / Route
 ```
 
 1. The agent connects to `{TOWEROPS_API_URL}/socket/agent/websocket` and joins
-   the `agent:<id>` channel with its token. A rejected token ends the session.
-   Each agent needs its own token: a second agent started with the same token
+   the `agent:<id>` channel with its token. A rejected token (or an HTTP
+   401/403 on the upgrade) ends the session and the agent retries after 1 to
+   5 minutes. Each agent needs its own token: a second agent started with the same token
    makes both log an error and retry every 1 to 5 minutes instead of evicting
    each other in a tight loop.
 2. Current agents advertise inventory and result capabilities in their
@@ -151,7 +152,9 @@ Towerops server ──WebSocket/TLS──▶ agent ──▶ SNMP / ICMP / Route
    of occupying a worker through every remaining request. Interactive overload
    remains visible to the server as an `AgentError`.
 5. Results enter a process-wide spool bounded by bytes and ordered into
-   priority lanes: pings and traps, checks, polls, then discovery.
+   priority lanes: pings, checks, polls and other measurements, one-shot bulk
+   data (discovery), then traps. Traps are last so a trap flood cannot
+   starve polls.
    Small results are batched for 250ms or up to 256 KiB. The agent retains each
    sequence until the server acknowledges persistent storage; a disconnect or
    socket-buffer loss therefore causes a replay rather than silent loss.
@@ -165,8 +168,9 @@ Towerops server ──WebSocket/TLS──▶ agent ──▶ SNMP / ICMP / Route
    resumes result delivery without restarting every schedule. When grace
    expires, credentials are dropped and polling stops until a complete
    authenticated inventory arrives.
-8. Reconnection uses exponential backoff (1s to 10s, plus up to 25% jitter). A
-   session that lasts 30s resets the backoff.
+8. Reconnection backs off with jitter: 0.5 to 5 s once a session has stayed
+   up for 30s, doubling to at most 1 minute after repeated early failures,
+   and 1 to 5 minutes after the server refuses the token.
 
 ### Scheduler rollout compatibility
 
