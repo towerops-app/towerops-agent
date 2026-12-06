@@ -583,9 +583,9 @@ func TestMutationIncrementalRevisionEqualityAndZeroDeviceSizing(t *testing.T) {
 		t.Fatal("incremental update at the already-applied revision was not ignored")
 	}
 
-	before := pools.snmp.workerLimit()
+	before := int(pools.snmp.limit.Load())
 	applySNMPConcurrencySizing(pools, 0)
-	if got := pools.snmp.workerLimit(); got != before {
+	if got := int(pools.snmp.limit.Load()); got != before {
 		t.Fatalf("zero device count resized SNMP pool from %d to %d", before, got)
 	}
 }
@@ -1018,7 +1018,7 @@ func TestMutationZeroDeviceSizingDoesNotResizeFreshPool(t *testing.T) {
 	defer pool.stop()
 	pools := &jobPools{snmp: pool}
 	applySNMPConcurrencySizing(pools, 0)
-	if got := pool.workerLimit(); got != 1 {
+	if got := int(pool.limit.Load()); got != 1 {
 		t.Fatalf("zero device count resized fresh SNMP pool to %d", got)
 	}
 }

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -291,28 +290,13 @@ func TestUnholdMiddle(t *testing.T) {
 	}
 }
 
-func TestReleaseLockedReturnsBuffer(t *testing.T) {
+func TestReleaseCapacityZeroesAccounting(t *testing.T) {
 	q := newResultQueueForAgentBytes(context.Background(), 1<<20)
 	q.byteUsage.Store(8)
 	q.depth.Store(1)
-	q.releaseLocked(outbound{
-		event:        "result",
-		encodedBytes: 8,
-		buf:          bytes.NewBuffer(nil),
-	}, true)
+	q.releaseCapacity(outbound{event: "result", encodedBytes: 8})
 	if q.byteUsage.Load() != 0 || q.depth.Load() != 0 {
 		t.Errorf("release must zero accounting: %d %d", q.byteUsage.Load(), q.depth.Load())
-	}
-}
-
-func TestReleaseCapacity(t *testing.T) {
-	// A released charge returns the pooled buffer to the pool.
-	q := newResultQueueForAgentBytes(context.Background(), 1<<20)
-	q.byteUsage.Store(4)
-	q.depth.Store(1)
-	q.releaseCapacity(outbound{event: "result", encodedBytes: 4, buf: bytes.NewBuffer(nil)}, true)
-	if q.byteUsage.Load() != 0 {
-		t.Error("release must free the charge")
 	}
 }
 

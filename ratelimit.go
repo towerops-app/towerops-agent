@@ -23,15 +23,6 @@ const defaultSNMPDevicePDURate = 50
 // throughput (a 3,000-device inventory needs well over 1,000 packets/s).
 const defaultSNMPPDURate = 0
 
-// snmpRateLimitWait returns the cumulative limiter wait. Reported, never reset.
-func snmpRateLimitWait() time.Duration {
-	return time.Duration(processMetrics.rateLimitWaitNs.Load())
-}
-
-func snmpRateLimitWaitMillis() uint64 {
-	return uint64(snmpRateLimitWait().Milliseconds())
-}
-
 // dispatchJitterMax bounds the random delay applied before a dispatched job
 // starts executing, so a batch push does not start every job in the same
 // instant. Tests may shrink it to keep dispatch synchronous.

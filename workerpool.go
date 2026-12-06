@@ -365,11 +365,6 @@ func (p *workerPool) setWorkerLimit(limit int) {
 	}
 }
 
-// workerLimit reports the configured worker count.
-func (p *workerPool) workerLimit() int {
-	return int(p.limit.Load())
-}
-
 // stats returns the heartbeat load snapshot; see workerPoolStats.
 func (p *workerPool) stats() workerPoolStats {
 	return workerPoolStats{

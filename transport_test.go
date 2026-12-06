@@ -288,8 +288,8 @@ func TestResultBatchEncodingCarriesSequences(t *testing.T) {
 // than silently corrupting the spool budget (issue 5151).
 func TestResultQueueNegativeByteUsageLogs(t *testing.T) {
 	q := newResultQueueForAgentBytes(context.Background(), 1<<20)
-	q.releaseLocked(outbound{sequence: 1, encodedBytes: 5}, false)
-	q.releaseCapacity(outbound{sequence: 2, encodedBytes: 5}, false)
+	q.releaseCapacity(outbound{sequence: 1, encodedBytes: 5})
+	q.releaseCapacity(outbound{sequence: 2, encodedBytes: 5})
 	if got := q.byteUsage.Load(); got != -10 {
 		t.Fatalf("byteUsage = %d, want -10", got)
 	}
@@ -612,7 +612,7 @@ func TestTrapReleaseCapacityUncharges(t *testing.T) {
 		t.Fatal("trap enqueue refused")
 	}
 	got := <-q.items
-	q.releaseCapacity(got, true)
+	q.releaseCapacity(got)
 	if q.trapUsage.Load() != 0 {
 		t.Fatalf("trapUsage = %d after release, want 0", q.trapUsage.Load())
 	}

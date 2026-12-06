@@ -276,9 +276,6 @@ func TestWaitSNMPBucketsReportsWaitMetric(t *testing.T) {
 	if waited < 5*time.Millisecond {
 		t.Fatalf("rate-limit wait metric = %v, want the ~10ms device debt", waited)
 	}
-	if snmpRateLimitWaitMillis() < uint64(waited.Milliseconds()) {
-		t.Fatal("millisecond heartbeat value lost the recorded wait")
-	}
 }
 
 // A degraded GET batch size must recover on clean-batch evidence, staying

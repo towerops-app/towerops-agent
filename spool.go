@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -48,10 +47,6 @@ type outbound struct {
 	lane uint8
 	// encodedBytes is the spool charge: the retained payload length.
 	encodedBytes int
-	// buf owns payload when it was built in a pooled buffer; release returns
-	// it once the server (legacy) or the storage ack (result_batch_v1)
-	// frees the result.
-	buf *bytes.Buffer
 }
 
 // wireSize charges the spool conservatively. A raw protobuf result may be
@@ -157,7 +152,7 @@ func (q *resultQueue) tryEnqueue(result outbound) bool {
 	default:
 		// The ingress channel is small and fixed; treat it as bound
 		// exhaustion rather than blocking a worker.
-		q.releaseCapacity(result, true)
+		q.releaseCapacity(result)
 		return false
 	}
 }
@@ -229,7 +224,7 @@ func (q *resultQueue) enqueueBatch(results []outbound) bool {
 	for _, result := range results {
 		if !q.admit(&result) {
 			for _, taken := range admitted {
-				q.releaseCapacity(taken, false)
+				q.releaseCapacity(taken)
 			}
 			for _, dropped := range results {
 				q.reportDrop("", dropped.event)
@@ -245,7 +240,7 @@ func (q *resultQueue) enqueueBatch(results []outbound) bool {
 		default:
 		}
 		for _, rest := range admitted[i:] {
-			q.releaseCapacity(rest, false)
+			q.releaseCapacity(rest)
 			q.reportDrop("", rest.event)
 		}
 		return false
@@ -302,7 +297,7 @@ func (q *resultQueue) ackThrough(cumulative uint64) uint64 {
 			kept = append(kept, entry)
 			continue
 		}
-		q.releaseLocked(entry, true)
+		q.releaseCapacity(entry)
 		released = max(released, entry.sequence)
 	}
 	copy(q.sent, kept)
@@ -324,7 +319,7 @@ func (q *resultQueue) dropSent(sequence uint64) bool {
 	if !ok {
 		return false
 	}
-	q.releaseLocked(entry, true)
+	q.releaseCapacity(entry)
 	return true
 }
 
@@ -352,32 +347,11 @@ func (q *resultQueue) takeSent(sequence uint64) (outbound, bool) {
 	return outbound{}, false
 }
 
-// releaseLocked frees a held result's capacity. returnBuf hands the pooled
-// payload buffer back to the pool; retry paths must pass false because the
-// same buffer carries the payload back into the spool.
-func (q *resultQueue) releaseLocked(result outbound, returnBuf bool) {
-	if result.event == "trap" {
-		q.trapUsage.Add(-int64(result.encodedBytes))
-	}
-	if remaining := q.byteUsage.Add(-int64(result.encodedBytes)); remaining < 0 {
-		// A negative balance means a result was released twice, which is a
-		// spool accounting bug, not load. The counter is left negative so the
-		// heartbeat reports the corruption rather than hiding it (issue 5151).
-		slog.Error("result spool byte usage went negative",
-			"remaining_bytes", remaining, "sequence", result.sequence)
-	}
-	q.depth.Add(^uint64(0))
-	if returnBuf && result.buf != nil {
-		putFrameBuffer(result.buf)
-	}
-}
-
 // unhold removes one held sequence before its retry re-enters the spool. The
-// charge is released because enqueue re-charges it; the payload buffer is
-// retained: the retry sends the exact same bytes.
+// charge is released because enqueue re-charges it.
 func (q *resultQueue) unhold(sequence uint64) {
 	if entry, ok := q.takeSent(sequence); ok {
-		q.releaseLocked(entry, false)
+		q.releaseCapacity(entry)
 	}
 }
 
@@ -389,10 +363,11 @@ func (q *resultQueue) unring(sequence uint64) {
 	_, _ = q.takeSent(sequence)
 }
 
-// releaseCapacity frees the retained capacity of a result without the sent
-// ring. returnBuf releases the pooled payload buffer only when the payload
-// is not about to retry.
-func (q *resultQueue) releaseCapacity(result outbound, returnBuf bool) {
+// releaseCapacity frees a held result's capacity. A negative balance means
+// a result was released twice, which is a spool accounting bug, not load.
+// The counter is left negative so the heartbeat reports the corruption
+// rather than hiding it (issue 5151).
+func (q *resultQueue) releaseCapacity(result outbound) {
 	if result.event == "trap" {
 		q.trapUsage.Add(-int64(result.encodedBytes))
 	}
@@ -401,9 +376,6 @@ func (q *resultQueue) releaseCapacity(result outbound, returnBuf bool) {
 			"remaining_bytes", remaining, "sequence", result.sequence)
 	}
 	q.depth.Add(^uint64(0))
-	if returnBuf && result.buf != nil {
-		putFrameBuffer(result.buf)
-	}
 }
 
 // ack releases a result the writer acknowledged. The charge normally stays
@@ -413,20 +385,8 @@ func (q *resultQueue) releaseCapacity(result outbound, returnBuf bool) {
 // capacity path, or both run and byteUsage dives negative (issue 5151).
 func (q *resultQueue) ack(result outbound) {
 	if !q.dropSent(result.sequence) {
-		q.releaseCapacity(result, true)
+		q.releaseCapacity(result)
 	}
-}
-
-// retry puts a failed frame's result back at the head of the spool. The lane
-// is the session loop's own deque, so it can never block its only consumer.
-func (q *resultQueue) retry(result outbound) {
-	// The retry goes out after whatever newer work was already framed, so a
-	// kept sequence would land below handled-through and the server would
-	// refuse the whole frame (issue 5148). It renumbers in send order.
-	result.sequence = 0
-	q.retryMu.Lock()
-	q.retries = append(q.retries, result)
-	q.retryMu.Unlock()
 }
 
 // retryBatch returns every result of a failed frame to the retry lane ahead
@@ -505,7 +465,7 @@ func (q *resultQueue) requeueUnacked() {
 	q.sentCount = 0
 	q.sentMu.Unlock()
 	for _, result := range held {
-		q.releaseLocked(result, false)
+		q.releaseCapacity(result)
 		q.enqueue(result)
 	}
 }
@@ -516,7 +476,7 @@ func (q *resultQueue) requeueUnacked() {
 func (q *resultQueue) requeueLanes(lanes *[5][]outbound) {
 	for lane := range lanes {
 		for _, result := range lanes[lane] {
-			q.releaseCapacity(result, false)
+			q.releaseCapacity(result)
 			q.enqueue(result)
 		}
 		lanes[lane] = nil

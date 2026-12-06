@@ -2231,7 +2231,7 @@ func TestResultQueueKeepsRetryAheadOfNewerResults(t *testing.T) {
 		t.Fatal("result queue admitted a result past its byte budget")
 	}
 
-	queue.retry(inFlight)
+	queue.retryBatch([]outbound{inFlight})
 	retried, ok := queue.takeRetry()
 	if !ok || string(retried.payload) != string(first.payload) {
 		t.Fatalf("retried result = %+v, want first result", retried)
@@ -4116,7 +4116,7 @@ func TestSessionLoopRetainsRetryWhenWriterQueueStalls(t *testing.T) {
 	if !results.enqueue(result) {
 		t.Fatal("failed to seed result queue")
 	}
-	results.retry(<-results.items)
+	results.retryBatch([]outbound{<-results.items})
 
 	writeCh := make(chan writeRequest, 1)
 	writeCh <- writeRequest{data: []byte("writer is stalled")}
@@ -4550,7 +4550,7 @@ func TestSessionLoopSendsRetriedResultBeforeNewerResult(t *testing.T) {
 	if !results.enqueue(outbound{event: "newer", payload: json.RawMessage(`{}`)}) {
 		t.Fatal("failed to queue newer result")
 	}
-	results.retry(older)
+	results.retryBatch([]outbound{older})
 
 	agentCtx, stopAgent := context.WithCancel(context.Background())
 	sessionCtx, stopSession := context.WithCancel(context.Background())
