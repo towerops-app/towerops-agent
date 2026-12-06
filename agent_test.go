@@ -661,6 +661,59 @@ func TestHandleMessage(t *testing.T) {
 		_ = wantResult[*pb.SnmpResult](t, out, "result", 500*time.Millisecond)
 	})
 
+	t.Run("discovery_job dropped in drain notifies per job", func(t *testing.T) {
+		pools := testPools(t)
+		pools.stopAccepting.Store(true)
+		out := testQueue()
+		payload := makeJobPayload(&pb.AgentJob{
+			JobId:   "live_poll:device-1:live_poll_reply:abc",
+			JobType: pb.JobType_POLL,
+		})
+		_, _ = handleMessage(context.Background(), channelMsg{
+			Topic: "agent:test", Event: "discovery_job", Payload: payload,
+		}, "agent:test", pools, out)
+		select {
+		case notice := <-pools.notices:
+			if notice.event != "error" {
+				t.Fatalf("notice event = %q, want error", notice.event)
+			}
+			e := decodeQueuedResult[*pb.AgentError](t, notice)
+			if e.JobId != "live_poll:device-1:live_poll_reply:abc" {
+				t.Errorf("notice job id = %q", e.JobId)
+			}
+			if e.DeviceId != "" {
+				t.Errorf("notice device id = %q, want empty so no poll failure is recorded", e.DeviceId)
+			}
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("drained one-shot job produced no notice")
+		}
+		select {
+		case extra := <-pools.notices:
+			t.Errorf("unexpected second notice %q", extra.event)
+		default:
+		}
+	})
+
+	t.Run("discovery_job dropped in shutdown stays silent", func(t *testing.T) {
+		pools := testPools(t)
+		pools.stopAccepting.Store(true)
+		out := testQueue()
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		payload := makeJobPayload(&pb.AgentJob{
+			JobId:   "live_poll:device-1:live_poll_reply:xyz",
+			JobType: pb.JobType_POLL,
+		})
+		_, _ = handleMessage(ctx, channelMsg{
+			Topic: "agent:test", Event: "discovery_job", Payload: payload,
+		}, "agent:test", pools, out)
+		select {
+		case notice := <-pools.notices:
+			t.Errorf("shutdown drop produced a notice %q", notice.event)
+		default:
+		}
+	})
+
 	t.Run("discovery_job invalid payload", func(t *testing.T) {
 		_, _ = handleMessage(
 			context.Background(),

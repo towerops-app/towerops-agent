@@ -1765,6 +1765,22 @@ func handleMessage(
 	case "discovery_job":
 		if pools.stopAccepting.Load() {
 			slog.Info("dropping one-shot jobs during "+intakeStopReason(ctx), "event", msg.Event)
+			if ctx.Err() == nil {
+				// A self-update drain, not a shutdown: every dropped job is
+				// a request the server is timing out on, so name it in a
+				// notice (issue 207). The device id stays empty or the
+				// server records the notice as a polling failure of that
+				// device; the job id alone resolves the waiting request.
+				var jobList pb.AgentJobList
+				if decodeBinaryPayload(msg.Event, msg.Payload, &jobList) {
+					for _, job := range jobList.Jobs {
+						if job != nil {
+							reportJobRejection(ctx, pools.notices, "", job.JobId, job.JobType.String(),
+								"agent draining for self-update; retry "+job.JobType.String()+" job")
+						}
+					}
+				}
+			}
 			return false, nil
 		}
 		var jobList pb.AgentJobList
