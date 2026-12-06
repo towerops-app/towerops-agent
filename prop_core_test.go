@@ -1215,7 +1215,7 @@ func TestPropCoreNextResultFrame(t *testing.T) {
 				break
 			}
 		}
-		if !s.resultBatches || lowest == 0 {
+		if !s.resultBatches {
 			if lowest < 0 {
 				if batch != nil {
 					t.Fatalf("empty lanes produced a frame")
@@ -1224,6 +1224,12 @@ func TestPropCoreNextResultFrame(t *testing.T) {
 			}
 			if len(batch) != 1 || batch[0].lane != uint8(lowest) {
 				t.Fatalf("legacy or outage frame = %d results from lane %d, want the head of lane %d", len(batch), lastLane, lowest)
+			}
+			return
+		}
+		if lowest < 0 {
+			if batch != nil {
+				t.Fatalf("empty lanes produced a frame")
 			}
 			return
 		}
