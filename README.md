@@ -133,6 +133,9 @@ Towerops server ──WebSocket/TLS──▶ agent ──▶ SNMP / ICMP / Route
 
 1. The agent connects to `{TOWEROPS_API_URL}/socket/agent/websocket` and joins
    the `agent:<id>` channel with its token. A rejected token ends the session.
+   Each agent needs its own token: a second agent started with the same token
+   makes both log an error and retry every 1 to 5 minutes instead of evicting
+   each other in a tight loop.
 2. Current agents advertise inventory and result capabilities in their
    heartbeat. The server then sends revisioned per-device updates, with an
    atomic chunked full sync on join or after a rejected revision. Legacy
