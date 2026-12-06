@@ -11,96 +11,6 @@ package towerops.agent;
 
 option go_package = "github.com/towerops-app/towerops-agent/pb";
 
-// Configuration received from the API
-message AgentConfig {
-  string version = 1;
-  uint32 poll_interval_seconds = 2;
-  repeated Device devices = 3;
-  repeated Check checks = 4;  // Service checks (HTTP/TCP/DNS)
-}
-
-message Device {
-  string id = 1;
-  string name = 2;
-  string ip_address = 3;
-  SnmpConfig snmp = 4;
-  uint32 poll_interval_seconds = 5;
-  repeated Sensor sensors = 6;
-  repeated Interface interfaces = 7;
-  bool monitoring_enabled = 8;
-  uint32 check_interval_seconds = 9;
-}
-
-message SnmpConfig {
-  bool enabled = 1;
-  string version = 2;
-  string community = 3;
-  uint32 port = 4;
-  string transport = 5;
-}
-
-message Sensor {
-  string id = 1;
-  string type = 2;
-  string oid = 3;
-  double divisor = 4;
-  string unit = 5;
-  map<string, string> metadata = 6;
-}
-
-message Interface {
-  string id = 1;
-  uint32 if_index = 2;
-  string if_name = 3;
-}
-
-// Metrics submitted to the API
-message MetricBatch {
-  repeated Metric metrics = 1;
-}
-
-message Metric {
-  oneof metric_type {
-    SensorReading sensor_reading = 1;
-    InterfaceStat interface_stat = 2;
-    NeighborDiscovery neighbor_discovery = 3;
-    MonitoringCheck monitoring_check = 4;
-    CheckResult check_result = 5;  // Service check results (HTTP/TCP/DNS)
-  }
-}
-
-message SensorReading {
-  string sensor_id = 1;
-  double value = 2;
-  string status = 3;
-  int64 timestamp = 4; // Unix timestamp in seconds
-}
-
-message InterfaceStat {
-  string interface_id = 1;
-  int64 if_in_octets = 2;
-  int64 if_out_octets = 3;
-  int64 if_in_errors = 4;
-  int64 if_out_errors = 5;
-  int64 if_in_discards = 6;
-  int64 if_out_discards = 7;
-  int64 timestamp = 8; // Unix timestamp in seconds
-}
-
-message NeighborDiscovery {
-  string interface_id = 1;
-  string protocol = 2; // "lldp" or "cdp"
-  string remote_chassis_id = 3;
-  string remote_system_name = 4;
-  string remote_system_description = 5;
-  string remote_platform = 6;
-  string remote_port_id = 7;
-  string remote_port_description = 8;
-  string remote_address = 9;
-  repeated string remote_capabilities = 10;
-  int64 timestamp = 11; // Unix timestamp in seconds
-}
-
 message MonitoringCheck {
   string device_id = 1;
   string status = 2; // "success" or "failure"
@@ -175,17 +85,6 @@ message CheckList {
   // heartbeat so the server can re-push an inventory that never landed
   // (issue #2755). Zero means the server predates revisions.
   uint64 revision = 2;
-}
-
-// Heartbeat metadata
-message HeartbeatMetadata {
-  string version = 1;
-  string hostname = 2;
-  uint64 uptime_seconds = 3;
-}
-
-message HeartbeatResponse {
-  string status = 1;
 }
 
 // WebSocket-specific messages
