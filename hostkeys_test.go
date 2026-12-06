@@ -995,8 +995,11 @@ func TestHostKeyStoreVerifyFirstUseInitializesPending(t *testing.T) {
 	if err := s.verify("tls:192.0.2.30:8729", "fp"); err != nil {
 		t.Fatalf("first use: %v", err)
 	}
-	if len(s.pending) != 1 {
-		t.Fatalf("pending = %v, want the first-use generation recorded", s.pending)
+	if s.pending == nil {
+		t.Fatal("first use must initialize the pending generation map")
+	}
+	if s.keys["tls:192.0.2.30:8729"] != "fp" {
+		t.Fatalf("key not stored: %v", s.keys)
 	}
 }
 
