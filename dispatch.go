@@ -403,12 +403,18 @@ func reportUnsupportedJob(ctx context.Context, notices chan<- outbound, job *pb.
 	)
 }
 
+// poolRejectionMessage is the one wording the server counts as agent
+// saturation; every capacity refusal must build its message here.
+func poolRejectionMessage(jobType string) string {
+	return "worker pool overloaded; retry " + jobType + " job"
+}
+
 func reportPoolRejection(
 	ctx context.Context,
 	notices chan<- outbound,
 	deviceID, jobID, jobType string,
 ) {
-	message := "worker pool overloaded; retry " + jobType + " job"
+	message := poolRejectionMessage(jobType)
 	slog.Warn("job rejected, pool full", "job_id", jobID, "type", jobType)
 	reportJobRejection(ctx, notices, deviceID, jobID, jobType, message)
 }
