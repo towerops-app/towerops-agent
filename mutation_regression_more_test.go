@@ -624,23 +624,6 @@ func TestMutationHostKeyFirstUseSaveFailureDropsExactPendingGeneration(t *testin
 	}
 }
 
-func TestMutationHostKeyMigrationSaveFailureDropsExactPendingGeneration(t *testing.T) {
-	s := newHostKeyStore(t.TempDir() + "/known_hosts.json")
-	host := "ssh:192.0.2.4:22"
-	s.keys[host] = "fp"
-	original := hostKeyCreateTemp
-	t.Cleanup(func() { hostKeyCreateTemp = original })
-	hostKeyCreateTemp = func(string, string) (hostKeyTempFile, error) {
-		return nil, errors.New("disk full")
-	}
-	if err := s.verifyKey(host, "fp", "ssh-ed25519"); err != nil {
-		t.Fatalf("migration save failure should keep the verified legacy entry: %v", err)
-	}
-	if _, present := s.pending[host]; present {
-		t.Fatal("rolled-back migration generation remained pending")
-	}
-}
-
 func TestMutationHostKeyExactlySavedPendingEntryDoesNotSaveAgain(t *testing.T) {
 	s := newHostKeyStore(t.TempDir() + "/known_hosts.json")
 	host := "tls:192.0.2.5:443"
@@ -655,26 +638,6 @@ func TestMutationHostKeyExactlySavedPendingEntryDoesNotSaveAgain(t *testing.T) {
 	}
 	if err := s.verify(host, "fp"); err != nil {
 		t.Fatalf("entry already durable at its exact pending generation saved again: %v", err)
-	}
-}
-
-func TestMutationHostKeyCoveredMigrationFailureDoesNotRollBack(t *testing.T) {
-	s := newHostKeyStore(t.TempDir() + "/known_hosts.json")
-	host := "ssh:192.0.2.6:22"
-	s.keys[host] = "fp"
-	original := hostKeyCreateTemp
-	t.Cleanup(func() { hostKeyCreateTemp = original })
-	hostKeyCreateTemp = func(string, string) (hostKeyTempFile, error) {
-		s.mu.Lock()
-		s.savedGen = s.gen
-		s.mu.Unlock()
-		return nil, errors.New("disk full")
-	}
-	if err := s.verifyKey(host, "fp", "ssh-ed25519"); err != nil {
-		t.Fatalf("covered migration generation returned an error: %v", err)
-	}
-	if got := s.keys[host]; got != "ssh-ed25519 fp" {
-		t.Fatalf("covered migration rolled back to %q", got)
 	}
 }
 
