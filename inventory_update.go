@@ -16,19 +16,19 @@ import (
 
 // Capability tokens advertised in the join payload and on every heartbeat.
 const (
-	capabilityInventoryUpdate   = "inventory_update_v1"
-	capabilityResultBatch       = "result_batch_v1"
-	capabilityResultAck         = "result_ack_v1"
-	capabilityInventoryCapacity = "inventory_capacity"
+	capabilityInventoryUpdate = "inventory_update_v1"
+	capabilityResultBatch     = "result_batch_v1"
+	capabilityResultAck       = "result_ack_v1"
 )
 
-// inventoryCapabilities is the canonical agent capability list.
+// inventoryCapabilities is the canonical agent capability list: exactly the
+// tokens the server implements and confirms. The inventory capacity signal
+// is a plain heartbeat field, not a negotiated feature (issue 186).
 func inventoryCapabilities() []string {
 	return []string{
 		capabilityInventoryUpdate,
 		capabilityResultBatch,
 		capabilityResultAck,
-		capabilityInventoryCapacity,
 	}
 }
 

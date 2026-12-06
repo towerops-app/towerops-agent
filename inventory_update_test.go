@@ -352,3 +352,20 @@ func TestLegacyCheckJobsFrameKeepsCapacity(t *testing.T) {
 		t.Fatalf("capacity moved from %d to %d when the check_jobs frame landed", before, got)
 	}
 }
+
+// Issue 186: the advertised capabilities are exactly the three tokens the
+// server implements and confirms; inventory_capacity was never negotiated
+// by either side and misleads readers into looking for a feature that does
+// not exist.
+func TestInventoryCapabilitiesExactlyThree(t *testing.T) {
+	got := inventoryCapabilities()
+	want := []string{"inventory_update_v1", "result_batch_v1", "result_ack_v1"}
+	if len(got) != len(want) {
+		t.Fatalf("inventoryCapabilities() = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("inventoryCapabilities()[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
