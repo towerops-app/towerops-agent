@@ -30,6 +30,11 @@ const (
 	maxMikrotikResponse  = 16 << 20 // 16 MB aggregate decoded response
 	maxMikrotikWords     = 10000
 	maxMikrotikSentences = 10000
+	// maxMikrotikResultSentences is the server's per-result sentence limit
+	// and must stay equal to it: the server counts sentences per result, so
+	// a job whose commands each fit their own cap can still lose the whole
+	// result unless the combined count is budgeted here (issue 199).
+	maxMikrotikResultSentences = 10000
 	// maxMikrotikFailureLen bounds a rejected command's device message.
 	maxMikrotikFailureLen = 300
 	// mikrotikCommandAttr tags each returned row with the command that
@@ -537,6 +542,20 @@ func executeMikrotikJob(ctx context.Context, job *pb.AgentJob, out *resultQueue)
 			// connection stays usable. readResponse already sanitized resp.err.
 			slog.Warn("mikrotik command rejected", "device", job.DeviceId, "command", cmd.Command, "error", resp.err)
 			failures = append(failures, &pb.MikrotikCommandFailure{Command: cmd.Command, Message: resp.err})
+			continue
+		}
+
+		if len(allSentences)+len(resp.sentences) > maxMikrotikResultSentences {
+			// The server rejects a result over its per-result sentence
+			// limit whole, so an over-budget table must not be appended at
+			// all. Reporting it as a failed command is deliberate: the
+			// server treats a failure as "not collected", while a silently
+			// truncated table would look like a complete roster with rows
+			// missing. Later, smaller commands still run.
+			message := fmt.Sprintf("result exceeds %d sentences", maxMikrotikResultSentences)
+			slog.Warn("mikrotik command rows exceed the per-result sentence budget",
+				"device", job.DeviceId, "command", cmd.Command, "rows", len(resp.sentences))
+			failures = append(failures, &pb.MikrotikCommandFailure{Command: cmd.Command, Message: message})
 			continue
 		}
 

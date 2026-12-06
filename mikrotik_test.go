@@ -2246,3 +2246,61 @@ func TestReadWordReadsLargeWordInChunks(t *testing.T) {
 		t.Fatalf("got %d bytes, want the %d-byte payload", len(got), size)
 	}
 }
+
+// The server counts sentences per result, not per command: two in-cap
+// commands whose rows pass 10,000 combined must not go out as one oversized
+// result. The over-budget command is reported as failed so the server does
+// not mistake a truncated table for a complete roster (issue 199).
+func TestMikrotikResultSentenceBudgetDropsOverBudgetCommand(t *testing.T) {
+	var stream bytes.Buffer
+	rows := func(command string, count int) {
+		for range count {
+			stream.Write(encodeSentence([]string{"!re", "=name=row"}))
+		}
+		stream.Write(encodeSentence([]string{"!done"}))
+	}
+	rows("/dhcp/lease/print", 6000)
+	rows("/ip/arp/print", 6000)
+	rows("/system/identity/print", 10)
+
+	origDial := mikrotikDial
+	mikrotikDial = func(context.Context, string, uint32, string, string, bool) (*mikrotikClient, error) {
+		return &mikrotikClient{conn: &nopCloser{readWriter: &stream}}, nil
+	}
+	t.Cleanup(func() { mikrotikDial = origDial })
+
+	out := testQueue()
+	executeMikrotikJob(context.Background(), &pb.AgentJob{
+		JobId:          "budget",
+		MikrotikDevice: &pb.MikrotikDevice{Ip: "192.0.2.1"},
+		MikrotikCommands: []*pb.MikrotikCommand{
+			{Command: "/dhcp/lease/print"},
+			{Command: "/ip/arp/print"},
+			{Command: "/system/identity/print"},
+		},
+	}, out)
+
+	queued := <-out.items
+	result := decodeQueuedResult[*pb.MikrotikResult](t, queued)
+	if len(result.Sentences) != 6010 {
+		t.Fatalf("sentences = %d, want 6010 (first and third commands only)", len(result.Sentences))
+	}
+	for _, sentence := range result.Sentences[6000:] {
+		if sentence.Attributes[mikrotikCommandAttr] != "/system/identity/print" {
+			t.Fatalf("tail row tagged %q, want the small third command", sentence.Attributes[mikrotikCommandAttr])
+		}
+	}
+	if len(result.CommandFailures) != 1 {
+		t.Fatalf("command failures = %d, want 1", len(result.CommandFailures))
+	}
+	failure := result.CommandFailures[0]
+	if failure.Command != "/ip/arp/print" {
+		t.Errorf("failure names %q, want /ip/arp/print", failure.Command)
+	}
+	if !strings.Contains(failure.Message, "result exceeds") {
+		t.Errorf("failure message = %q, want the sentence budget named", failure.Message)
+	}
+	if result.Error != "" {
+		t.Errorf("result error = %q, want empty: two commands delivered", result.Error)
+	}
+}
