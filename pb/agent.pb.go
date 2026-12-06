@@ -296,870 +296,6 @@ func (DiscoveryPhase) EnumDescriptor() ([]byte, []int) {
 	return file_proto_agent_proto_rawDescGZIP(), []int{4}
 }
 
-// Configuration received from the API
-type AgentConfig struct {
-	state               protoimpl.MessageState `protogen:"open.v1"`
-	Version             string                 `protobuf:"bytes,1,opt,name=version,proto3" json:"version,omitempty"`
-	PollIntervalSeconds uint32                 `protobuf:"varint,2,opt,name=poll_interval_seconds,json=pollIntervalSeconds,proto3" json:"poll_interval_seconds,omitempty"`
-	Devices             []*Device              `protobuf:"bytes,3,rep,name=devices,proto3" json:"devices,omitempty"`
-	Checks              []*Check               `protobuf:"bytes,4,rep,name=checks,proto3" json:"checks,omitempty"` // Service checks (HTTP/TCP/DNS)
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
-}
-
-func (x *AgentConfig) Reset() {
-	*x = AgentConfig{}
-	mi := &file_proto_agent_proto_msgTypes[0]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *AgentConfig) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*AgentConfig) ProtoMessage() {}
-
-func (x *AgentConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[0]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use AgentConfig.ProtoReflect.Descriptor instead.
-func (*AgentConfig) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{0}
-}
-
-func (x *AgentConfig) GetVersion() string {
-	if x != nil {
-		return x.Version
-	}
-	return ""
-}
-
-func (x *AgentConfig) GetPollIntervalSeconds() uint32 {
-	if x != nil {
-		return x.PollIntervalSeconds
-	}
-	return 0
-}
-
-func (x *AgentConfig) GetDevices() []*Device {
-	if x != nil {
-		return x.Devices
-	}
-	return nil
-}
-
-func (x *AgentConfig) GetChecks() []*Check {
-	if x != nil {
-		return x.Checks
-	}
-	return nil
-}
-
-type Device struct {
-	state                protoimpl.MessageState `protogen:"open.v1"`
-	Id                   string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Name                 string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	IpAddress            string                 `protobuf:"bytes,3,opt,name=ip_address,json=ipAddress,proto3" json:"ip_address,omitempty"`
-	Snmp                 *SnmpConfig            `protobuf:"bytes,4,opt,name=snmp,proto3" json:"snmp,omitempty"`
-	PollIntervalSeconds  uint32                 `protobuf:"varint,5,opt,name=poll_interval_seconds,json=pollIntervalSeconds,proto3" json:"poll_interval_seconds,omitempty"`
-	Sensors              []*Sensor              `protobuf:"bytes,6,rep,name=sensors,proto3" json:"sensors,omitempty"`
-	Interfaces           []*Interface           `protobuf:"bytes,7,rep,name=interfaces,proto3" json:"interfaces,omitempty"`
-	MonitoringEnabled    bool                   `protobuf:"varint,8,opt,name=monitoring_enabled,json=monitoringEnabled,proto3" json:"monitoring_enabled,omitempty"`
-	CheckIntervalSeconds uint32                 `protobuf:"varint,9,opt,name=check_interval_seconds,json=checkIntervalSeconds,proto3" json:"check_interval_seconds,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
-}
-
-func (x *Device) Reset() {
-	*x = Device{}
-	mi := &file_proto_agent_proto_msgTypes[1]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *Device) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*Device) ProtoMessage() {}
-
-func (x *Device) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[1]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use Device.ProtoReflect.Descriptor instead.
-func (*Device) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{1}
-}
-
-func (x *Device) GetId() string {
-	if x != nil {
-		return x.Id
-	}
-	return ""
-}
-
-func (x *Device) GetName() string {
-	if x != nil {
-		return x.Name
-	}
-	return ""
-}
-
-func (x *Device) GetIpAddress() string {
-	if x != nil {
-		return x.IpAddress
-	}
-	return ""
-}
-
-func (x *Device) GetSnmp() *SnmpConfig {
-	if x != nil {
-		return x.Snmp
-	}
-	return nil
-}
-
-func (x *Device) GetPollIntervalSeconds() uint32 {
-	if x != nil {
-		return x.PollIntervalSeconds
-	}
-	return 0
-}
-
-func (x *Device) GetSensors() []*Sensor {
-	if x != nil {
-		return x.Sensors
-	}
-	return nil
-}
-
-func (x *Device) GetInterfaces() []*Interface {
-	if x != nil {
-		return x.Interfaces
-	}
-	return nil
-}
-
-func (x *Device) GetMonitoringEnabled() bool {
-	if x != nil {
-		return x.MonitoringEnabled
-	}
-	return false
-}
-
-func (x *Device) GetCheckIntervalSeconds() uint32 {
-	if x != nil {
-		return x.CheckIntervalSeconds
-	}
-	return 0
-}
-
-type SnmpConfig struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Enabled       bool                   `protobuf:"varint,1,opt,name=enabled,proto3" json:"enabled,omitempty"`
-	Version       string                 `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
-	Community     string                 `protobuf:"bytes,3,opt,name=community,proto3" json:"community,omitempty"`
-	Port          uint32                 `protobuf:"varint,4,opt,name=port,proto3" json:"port,omitempty"`
-	Transport     string                 `protobuf:"bytes,5,opt,name=transport,proto3" json:"transport,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SnmpConfig) Reset() {
-	*x = SnmpConfig{}
-	mi := &file_proto_agent_proto_msgTypes[2]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SnmpConfig) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SnmpConfig) ProtoMessage() {}
-
-func (x *SnmpConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[2]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SnmpConfig.ProtoReflect.Descriptor instead.
-func (*SnmpConfig) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{2}
-}
-
-func (x *SnmpConfig) GetEnabled() bool {
-	if x != nil {
-		return x.Enabled
-	}
-	return false
-}
-
-func (x *SnmpConfig) GetVersion() string {
-	if x != nil {
-		return x.Version
-	}
-	return ""
-}
-
-func (x *SnmpConfig) GetCommunity() string {
-	if x != nil {
-		return x.Community
-	}
-	return ""
-}
-
-func (x *SnmpConfig) GetPort() uint32 {
-	if x != nil {
-		return x.Port
-	}
-	return 0
-}
-
-func (x *SnmpConfig) GetTransport() string {
-	if x != nil {
-		return x.Transport
-	}
-	return ""
-}
-
-type Sensor struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Type          string                 `protobuf:"bytes,2,opt,name=type,proto3" json:"type,omitempty"`
-	Oid           string                 `protobuf:"bytes,3,opt,name=oid,proto3" json:"oid,omitempty"`
-	Divisor       float64                `protobuf:"fixed64,4,opt,name=divisor,proto3" json:"divisor,omitempty"`
-	Unit          string                 `protobuf:"bytes,5,opt,name=unit,proto3" json:"unit,omitempty"`
-	Metadata      map[string]string      `protobuf:"bytes,6,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *Sensor) Reset() {
-	*x = Sensor{}
-	mi := &file_proto_agent_proto_msgTypes[3]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *Sensor) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*Sensor) ProtoMessage() {}
-
-func (x *Sensor) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[3]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use Sensor.ProtoReflect.Descriptor instead.
-func (*Sensor) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{3}
-}
-
-func (x *Sensor) GetId() string {
-	if x != nil {
-		return x.Id
-	}
-	return ""
-}
-
-func (x *Sensor) GetType() string {
-	if x != nil {
-		return x.Type
-	}
-	return ""
-}
-
-func (x *Sensor) GetOid() string {
-	if x != nil {
-		return x.Oid
-	}
-	return ""
-}
-
-func (x *Sensor) GetDivisor() float64 {
-	if x != nil {
-		return x.Divisor
-	}
-	return 0
-}
-
-func (x *Sensor) GetUnit() string {
-	if x != nil {
-		return x.Unit
-	}
-	return ""
-}
-
-func (x *Sensor) GetMetadata() map[string]string {
-	if x != nil {
-		return x.Metadata
-	}
-	return nil
-}
-
-type Interface struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	IfIndex       uint32                 `protobuf:"varint,2,opt,name=if_index,json=ifIndex,proto3" json:"if_index,omitempty"`
-	IfName        string                 `protobuf:"bytes,3,opt,name=if_name,json=ifName,proto3" json:"if_name,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *Interface) Reset() {
-	*x = Interface{}
-	mi := &file_proto_agent_proto_msgTypes[4]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *Interface) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*Interface) ProtoMessage() {}
-
-func (x *Interface) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[4]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use Interface.ProtoReflect.Descriptor instead.
-func (*Interface) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{4}
-}
-
-func (x *Interface) GetId() string {
-	if x != nil {
-		return x.Id
-	}
-	return ""
-}
-
-func (x *Interface) GetIfIndex() uint32 {
-	if x != nil {
-		return x.IfIndex
-	}
-	return 0
-}
-
-func (x *Interface) GetIfName() string {
-	if x != nil {
-		return x.IfName
-	}
-	return ""
-}
-
-// Metrics submitted to the API
-type MetricBatch struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Metrics       []*Metric              `protobuf:"bytes,1,rep,name=metrics,proto3" json:"metrics,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *MetricBatch) Reset() {
-	*x = MetricBatch{}
-	mi := &file_proto_agent_proto_msgTypes[5]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *MetricBatch) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*MetricBatch) ProtoMessage() {}
-
-func (x *MetricBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[5]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use MetricBatch.ProtoReflect.Descriptor instead.
-func (*MetricBatch) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{5}
-}
-
-func (x *MetricBatch) GetMetrics() []*Metric {
-	if x != nil {
-		return x.Metrics
-	}
-	return nil
-}
-
-type Metric struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// Types that are valid to be assigned to MetricType:
-	//
-	//	*Metric_SensorReading
-	//	*Metric_InterfaceStat
-	//	*Metric_NeighborDiscovery
-	//	*Metric_MonitoringCheck
-	//	*Metric_CheckResult
-	MetricType    isMetric_MetricType `protobuf_oneof:"metric_type"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *Metric) Reset() {
-	*x = Metric{}
-	mi := &file_proto_agent_proto_msgTypes[6]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *Metric) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*Metric) ProtoMessage() {}
-
-func (x *Metric) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[6]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use Metric.ProtoReflect.Descriptor instead.
-func (*Metric) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{6}
-}
-
-func (x *Metric) GetMetricType() isMetric_MetricType {
-	if x != nil {
-		return x.MetricType
-	}
-	return nil
-}
-
-func (x *Metric) GetSensorReading() *SensorReading {
-	if x != nil {
-		if x, ok := x.MetricType.(*Metric_SensorReading); ok {
-			return x.SensorReading
-		}
-	}
-	return nil
-}
-
-func (x *Metric) GetInterfaceStat() *InterfaceStat {
-	if x != nil {
-		if x, ok := x.MetricType.(*Metric_InterfaceStat); ok {
-			return x.InterfaceStat
-		}
-	}
-	return nil
-}
-
-func (x *Metric) GetNeighborDiscovery() *NeighborDiscovery {
-	if x != nil {
-		if x, ok := x.MetricType.(*Metric_NeighborDiscovery); ok {
-			return x.NeighborDiscovery
-		}
-	}
-	return nil
-}
-
-func (x *Metric) GetMonitoringCheck() *MonitoringCheck {
-	if x != nil {
-		if x, ok := x.MetricType.(*Metric_MonitoringCheck); ok {
-			return x.MonitoringCheck
-		}
-	}
-	return nil
-}
-
-func (x *Metric) GetCheckResult() *CheckResult {
-	if x != nil {
-		if x, ok := x.MetricType.(*Metric_CheckResult); ok {
-			return x.CheckResult
-		}
-	}
-	return nil
-}
-
-type isMetric_MetricType interface {
-	isMetric_MetricType()
-}
-
-type Metric_SensorReading struct {
-	SensorReading *SensorReading `protobuf:"bytes,1,opt,name=sensor_reading,json=sensorReading,proto3,oneof"`
-}
-
-type Metric_InterfaceStat struct {
-	InterfaceStat *InterfaceStat `protobuf:"bytes,2,opt,name=interface_stat,json=interfaceStat,proto3,oneof"`
-}
-
-type Metric_NeighborDiscovery struct {
-	NeighborDiscovery *NeighborDiscovery `protobuf:"bytes,3,opt,name=neighbor_discovery,json=neighborDiscovery,proto3,oneof"`
-}
-
-type Metric_MonitoringCheck struct {
-	MonitoringCheck *MonitoringCheck `protobuf:"bytes,4,opt,name=monitoring_check,json=monitoringCheck,proto3,oneof"`
-}
-
-type Metric_CheckResult struct {
-	CheckResult *CheckResult `protobuf:"bytes,5,opt,name=check_result,json=checkResult,proto3,oneof"` // Service check results (HTTP/TCP/DNS)
-}
-
-func (*Metric_SensorReading) isMetric_MetricType() {}
-
-func (*Metric_InterfaceStat) isMetric_MetricType() {}
-
-func (*Metric_NeighborDiscovery) isMetric_MetricType() {}
-
-func (*Metric_MonitoringCheck) isMetric_MetricType() {}
-
-func (*Metric_CheckResult) isMetric_MetricType() {}
-
-type SensorReading struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	SensorId      string                 `protobuf:"bytes,1,opt,name=sensor_id,json=sensorId,proto3" json:"sensor_id,omitempty"`
-	Value         float64                `protobuf:"fixed64,2,opt,name=value,proto3" json:"value,omitempty"`
-	Status        string                 `protobuf:"bytes,3,opt,name=status,proto3" json:"status,omitempty"`
-	Timestamp     int64                  `protobuf:"varint,4,opt,name=timestamp,proto3" json:"timestamp,omitempty"` // Unix timestamp in seconds
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SensorReading) Reset() {
-	*x = SensorReading{}
-	mi := &file_proto_agent_proto_msgTypes[7]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SensorReading) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SensorReading) ProtoMessage() {}
-
-func (x *SensorReading) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[7]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SensorReading.ProtoReflect.Descriptor instead.
-func (*SensorReading) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{7}
-}
-
-func (x *SensorReading) GetSensorId() string {
-	if x != nil {
-		return x.SensorId
-	}
-	return ""
-}
-
-func (x *SensorReading) GetValue() float64 {
-	if x != nil {
-		return x.Value
-	}
-	return 0
-}
-
-func (x *SensorReading) GetStatus() string {
-	if x != nil {
-		return x.Status
-	}
-	return ""
-}
-
-func (x *SensorReading) GetTimestamp() int64 {
-	if x != nil {
-		return x.Timestamp
-	}
-	return 0
-}
-
-type InterfaceStat struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	InterfaceId   string                 `protobuf:"bytes,1,opt,name=interface_id,json=interfaceId,proto3" json:"interface_id,omitempty"`
-	IfInOctets    int64                  `protobuf:"varint,2,opt,name=if_in_octets,json=ifInOctets,proto3" json:"if_in_octets,omitempty"`
-	IfOutOctets   int64                  `protobuf:"varint,3,opt,name=if_out_octets,json=ifOutOctets,proto3" json:"if_out_octets,omitempty"`
-	IfInErrors    int64                  `protobuf:"varint,4,opt,name=if_in_errors,json=ifInErrors,proto3" json:"if_in_errors,omitempty"`
-	IfOutErrors   int64                  `protobuf:"varint,5,opt,name=if_out_errors,json=ifOutErrors,proto3" json:"if_out_errors,omitempty"`
-	IfInDiscards  int64                  `protobuf:"varint,6,opt,name=if_in_discards,json=ifInDiscards,proto3" json:"if_in_discards,omitempty"`
-	IfOutDiscards int64                  `protobuf:"varint,7,opt,name=if_out_discards,json=ifOutDiscards,proto3" json:"if_out_discards,omitempty"`
-	Timestamp     int64                  `protobuf:"varint,8,opt,name=timestamp,proto3" json:"timestamp,omitempty"` // Unix timestamp in seconds
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *InterfaceStat) Reset() {
-	*x = InterfaceStat{}
-	mi := &file_proto_agent_proto_msgTypes[8]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *InterfaceStat) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*InterfaceStat) ProtoMessage() {}
-
-func (x *InterfaceStat) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[8]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use InterfaceStat.ProtoReflect.Descriptor instead.
-func (*InterfaceStat) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{8}
-}
-
-func (x *InterfaceStat) GetInterfaceId() string {
-	if x != nil {
-		return x.InterfaceId
-	}
-	return ""
-}
-
-func (x *InterfaceStat) GetIfInOctets() int64 {
-	if x != nil {
-		return x.IfInOctets
-	}
-	return 0
-}
-
-func (x *InterfaceStat) GetIfOutOctets() int64 {
-	if x != nil {
-		return x.IfOutOctets
-	}
-	return 0
-}
-
-func (x *InterfaceStat) GetIfInErrors() int64 {
-	if x != nil {
-		return x.IfInErrors
-	}
-	return 0
-}
-
-func (x *InterfaceStat) GetIfOutErrors() int64 {
-	if x != nil {
-		return x.IfOutErrors
-	}
-	return 0
-}
-
-func (x *InterfaceStat) GetIfInDiscards() int64 {
-	if x != nil {
-		return x.IfInDiscards
-	}
-	return 0
-}
-
-func (x *InterfaceStat) GetIfOutDiscards() int64 {
-	if x != nil {
-		return x.IfOutDiscards
-	}
-	return 0
-}
-
-func (x *InterfaceStat) GetTimestamp() int64 {
-	if x != nil {
-		return x.Timestamp
-	}
-	return 0
-}
-
-type NeighborDiscovery struct {
-	state                   protoimpl.MessageState `protogen:"open.v1"`
-	InterfaceId             string                 `protobuf:"bytes,1,opt,name=interface_id,json=interfaceId,proto3" json:"interface_id,omitempty"`
-	Protocol                string                 `protobuf:"bytes,2,opt,name=protocol,proto3" json:"protocol,omitempty"` // "lldp" or "cdp"
-	RemoteChassisId         string                 `protobuf:"bytes,3,opt,name=remote_chassis_id,json=remoteChassisId,proto3" json:"remote_chassis_id,omitempty"`
-	RemoteSystemName        string                 `protobuf:"bytes,4,opt,name=remote_system_name,json=remoteSystemName,proto3" json:"remote_system_name,omitempty"`
-	RemoteSystemDescription string                 `protobuf:"bytes,5,opt,name=remote_system_description,json=remoteSystemDescription,proto3" json:"remote_system_description,omitempty"`
-	RemotePlatform          string                 `protobuf:"bytes,6,opt,name=remote_platform,json=remotePlatform,proto3" json:"remote_platform,omitempty"`
-	RemotePortId            string                 `protobuf:"bytes,7,opt,name=remote_port_id,json=remotePortId,proto3" json:"remote_port_id,omitempty"`
-	RemotePortDescription   string                 `protobuf:"bytes,8,opt,name=remote_port_description,json=remotePortDescription,proto3" json:"remote_port_description,omitempty"`
-	RemoteAddress           string                 `protobuf:"bytes,9,opt,name=remote_address,json=remoteAddress,proto3" json:"remote_address,omitempty"`
-	RemoteCapabilities      []string               `protobuf:"bytes,10,rep,name=remote_capabilities,json=remoteCapabilities,proto3" json:"remote_capabilities,omitempty"`
-	Timestamp               int64                  `protobuf:"varint,11,opt,name=timestamp,proto3" json:"timestamp,omitempty"` // Unix timestamp in seconds
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
-}
-
-func (x *NeighborDiscovery) Reset() {
-	*x = NeighborDiscovery{}
-	mi := &file_proto_agent_proto_msgTypes[9]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *NeighborDiscovery) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*NeighborDiscovery) ProtoMessage() {}
-
-func (x *NeighborDiscovery) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[9]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use NeighborDiscovery.ProtoReflect.Descriptor instead.
-func (*NeighborDiscovery) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{9}
-}
-
-func (x *NeighborDiscovery) GetInterfaceId() string {
-	if x != nil {
-		return x.InterfaceId
-	}
-	return ""
-}
-
-func (x *NeighborDiscovery) GetProtocol() string {
-	if x != nil {
-		return x.Protocol
-	}
-	return ""
-}
-
-func (x *NeighborDiscovery) GetRemoteChassisId() string {
-	if x != nil {
-		return x.RemoteChassisId
-	}
-	return ""
-}
-
-func (x *NeighborDiscovery) GetRemoteSystemName() string {
-	if x != nil {
-		return x.RemoteSystemName
-	}
-	return ""
-}
-
-func (x *NeighborDiscovery) GetRemoteSystemDescription() string {
-	if x != nil {
-		return x.RemoteSystemDescription
-	}
-	return ""
-}
-
-func (x *NeighborDiscovery) GetRemotePlatform() string {
-	if x != nil {
-		return x.RemotePlatform
-	}
-	return ""
-}
-
-func (x *NeighborDiscovery) GetRemotePortId() string {
-	if x != nil {
-		return x.RemotePortId
-	}
-	return ""
-}
-
-func (x *NeighborDiscovery) GetRemotePortDescription() string {
-	if x != nil {
-		return x.RemotePortDescription
-	}
-	return ""
-}
-
-func (x *NeighborDiscovery) GetRemoteAddress() string {
-	if x != nil {
-		return x.RemoteAddress
-	}
-	return ""
-}
-
-func (x *NeighborDiscovery) GetRemoteCapabilities() []string {
-	if x != nil {
-		return x.RemoteCapabilities
-	}
-	return nil
-}
-
-func (x *NeighborDiscovery) GetTimestamp() int64 {
-	if x != nil {
-		return x.Timestamp
-	}
-	return 0
-}
-
 type MonitoringCheck struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	DeviceId       string                 `protobuf:"bytes,1,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
@@ -1175,7 +311,7 @@ type MonitoringCheck struct {
 
 func (x *MonitoringCheck) Reset() {
 	*x = MonitoringCheck{}
-	mi := &file_proto_agent_proto_msgTypes[10]
+	mi := &file_proto_agent_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1187,7 +323,7 @@ func (x *MonitoringCheck) String() string {
 func (*MonitoringCheck) ProtoMessage() {}
 
 func (x *MonitoringCheck) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[10]
+	mi := &file_proto_agent_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1200,7 +336,7 @@ func (x *MonitoringCheck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MonitoringCheck.ProtoReflect.Descriptor instead.
 func (*MonitoringCheck) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{10}
+	return file_proto_agent_proto_rawDescGZIP(), []int{0}
 }
 
 func (x *MonitoringCheck) GetDeviceId() string {
@@ -1259,7 +395,7 @@ type Check struct {
 
 func (x *Check) Reset() {
 	*x = Check{}
-	mi := &file_proto_agent_proto_msgTypes[11]
+	mi := &file_proto_agent_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1271,7 +407,7 @@ func (x *Check) String() string {
 func (*Check) ProtoMessage() {}
 
 func (x *Check) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[11]
+	mi := &file_proto_agent_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1284,7 +420,7 @@ func (x *Check) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Check.ProtoReflect.Descriptor instead.
 func (*Check) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{11}
+	return file_proto_agent_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *Check) GetId() string {
@@ -1402,7 +538,7 @@ type HttpCheckConfig struct {
 
 func (x *HttpCheckConfig) Reset() {
 	*x = HttpCheckConfig{}
-	mi := &file_proto_agent_proto_msgTypes[12]
+	mi := &file_proto_agent_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1414,7 +550,7 @@ func (x *HttpCheckConfig) String() string {
 func (*HttpCheckConfig) ProtoMessage() {}
 
 func (x *HttpCheckConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[12]
+	mi := &file_proto_agent_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1427,7 +563,7 @@ func (x *HttpCheckConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HttpCheckConfig.ProtoReflect.Descriptor instead.
 func (*HttpCheckConfig) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{12}
+	return file_proto_agent_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *HttpCheckConfig) GetUrl() string {
@@ -1498,7 +634,7 @@ type TcpCheckConfig struct {
 
 func (x *TcpCheckConfig) Reset() {
 	*x = TcpCheckConfig{}
-	mi := &file_proto_agent_proto_msgTypes[13]
+	mi := &file_proto_agent_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1510,7 +646,7 @@ func (x *TcpCheckConfig) String() string {
 func (*TcpCheckConfig) ProtoMessage() {}
 
 func (x *TcpCheckConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[13]
+	mi := &file_proto_agent_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1523,7 +659,7 @@ func (x *TcpCheckConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TcpCheckConfig.ProtoReflect.Descriptor instead.
 func (*TcpCheckConfig) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{13}
+	return file_proto_agent_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *TcpCheckConfig) GetHost() string {
@@ -1566,7 +702,7 @@ type DnsCheckConfig struct {
 
 func (x *DnsCheckConfig) Reset() {
 	*x = DnsCheckConfig{}
-	mi := &file_proto_agent_proto_msgTypes[14]
+	mi := &file_proto_agent_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1578,7 +714,7 @@ func (x *DnsCheckConfig) String() string {
 func (*DnsCheckConfig) ProtoMessage() {}
 
 func (x *DnsCheckConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[14]
+	mi := &file_proto_agent_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1591,7 +727,7 @@ func (x *DnsCheckConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DnsCheckConfig.ProtoReflect.Descriptor instead.
 func (*DnsCheckConfig) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{14}
+	return file_proto_agent_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *DnsCheckConfig) GetHostname() string {
@@ -1634,7 +770,7 @@ type SslCheckConfig struct {
 
 func (x *SslCheckConfig) Reset() {
 	*x = SslCheckConfig{}
-	mi := &file_proto_agent_proto_msgTypes[15]
+	mi := &file_proto_agent_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1646,7 +782,7 @@ func (x *SslCheckConfig) String() string {
 func (*SslCheckConfig) ProtoMessage() {}
 
 func (x *SslCheckConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[15]
+	mi := &file_proto_agent_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1659,7 +795,7 @@ func (x *SslCheckConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SslCheckConfig.ProtoReflect.Descriptor instead.
 func (*SslCheckConfig) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{15}
+	return file_proto_agent_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *SslCheckConfig) GetHost() string {
@@ -1703,7 +839,7 @@ type CheckResult struct {
 
 func (x *CheckResult) Reset() {
 	*x = CheckResult{}
-	mi := &file_proto_agent_proto_msgTypes[16]
+	mi := &file_proto_agent_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1715,7 +851,7 @@ func (x *CheckResult) String() string {
 func (*CheckResult) ProtoMessage() {}
 
 func (x *CheckResult) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[16]
+	mi := &file_proto_agent_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1728,7 +864,7 @@ func (x *CheckResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckResult.ProtoReflect.Descriptor instead.
 func (*CheckResult) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{16}
+	return file_proto_agent_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *CheckResult) GetCheckId() string {
@@ -1780,7 +916,7 @@ type CheckList struct {
 
 func (x *CheckList) Reset() {
 	*x = CheckList{}
-	mi := &file_proto_agent_proto_msgTypes[17]
+	mi := &file_proto_agent_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1792,7 +928,7 @@ func (x *CheckList) String() string {
 func (*CheckList) ProtoMessage() {}
 
 func (x *CheckList) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[17]
+	mi := &file_proto_agent_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1805,7 +941,7 @@ func (x *CheckList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckList.ProtoReflect.Descriptor instead.
 func (*CheckList) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{17}
+	return file_proto_agent_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *CheckList) GetChecks() []*Check {
@@ -1820,111 +956,6 @@ func (x *CheckList) GetRevision() uint64 {
 		return x.Revision
 	}
 	return 0
-}
-
-// Heartbeat metadata
-type HeartbeatMetadata struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Version       string                 `protobuf:"bytes,1,opt,name=version,proto3" json:"version,omitempty"`
-	Hostname      string                 `protobuf:"bytes,2,opt,name=hostname,proto3" json:"hostname,omitempty"`
-	UptimeSeconds uint64                 `protobuf:"varint,3,opt,name=uptime_seconds,json=uptimeSeconds,proto3" json:"uptime_seconds,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *HeartbeatMetadata) Reset() {
-	*x = HeartbeatMetadata{}
-	mi := &file_proto_agent_proto_msgTypes[18]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *HeartbeatMetadata) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*HeartbeatMetadata) ProtoMessage() {}
-
-func (x *HeartbeatMetadata) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[18]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use HeartbeatMetadata.ProtoReflect.Descriptor instead.
-func (*HeartbeatMetadata) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{18}
-}
-
-func (x *HeartbeatMetadata) GetVersion() string {
-	if x != nil {
-		return x.Version
-	}
-	return ""
-}
-
-func (x *HeartbeatMetadata) GetHostname() string {
-	if x != nil {
-		return x.Hostname
-	}
-	return ""
-}
-
-func (x *HeartbeatMetadata) GetUptimeSeconds() uint64 {
-	if x != nil {
-		return x.UptimeSeconds
-	}
-	return 0
-}
-
-type HeartbeatResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Status        string                 `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *HeartbeatResponse) Reset() {
-	*x = HeartbeatResponse{}
-	mi := &file_proto_agent_proto_msgTypes[19]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *HeartbeatResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*HeartbeatResponse) ProtoMessage() {}
-
-func (x *HeartbeatResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[19]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use HeartbeatResponse.ProtoReflect.Descriptor instead.
-func (*HeartbeatResponse) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{19}
-}
-
-func (x *HeartbeatResponse) GetStatus() string {
-	if x != nil {
-		return x.Status
-	}
-	return ""
 }
 
 type ThroughputTestJob struct {
@@ -1943,7 +974,7 @@ type ThroughputTestJob struct {
 
 func (x *ThroughputTestJob) Reset() {
 	*x = ThroughputTestJob{}
-	mi := &file_proto_agent_proto_msgTypes[20]
+	mi := &file_proto_agent_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1955,7 +986,7 @@ func (x *ThroughputTestJob) String() string {
 func (*ThroughputTestJob) ProtoMessage() {}
 
 func (x *ThroughputTestJob) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[20]
+	mi := &file_proto_agent_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1968,7 +999,7 @@ func (x *ThroughputTestJob) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ThroughputTestJob.ProtoReflect.Descriptor instead.
 func (*ThroughputTestJob) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{20}
+	return file_proto_agent_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ThroughputTestJob) GetTarget() string {
@@ -2047,7 +1078,7 @@ type ThroughputTestResult struct {
 
 func (x *ThroughputTestResult) Reset() {
 	*x = ThroughputTestResult{}
-	mi := &file_proto_agent_proto_msgTypes[21]
+	mi := &file_proto_agent_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2059,7 +1090,7 @@ func (x *ThroughputTestResult) String() string {
 func (*ThroughputTestResult) ProtoMessage() {}
 
 func (x *ThroughputTestResult) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[21]
+	mi := &file_proto_agent_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2072,7 +1103,7 @@ func (x *ThroughputTestResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ThroughputTestResult.ProtoReflect.Descriptor instead.
 func (*ThroughputTestResult) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{21}
+	return file_proto_agent_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ThroughputTestResult) GetDeviceId() string {
@@ -2173,7 +1204,7 @@ type AgentJobList struct {
 
 func (x *AgentJobList) Reset() {
 	*x = AgentJobList{}
-	mi := &file_proto_agent_proto_msgTypes[22]
+	mi := &file_proto_agent_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2185,7 +1216,7 @@ func (x *AgentJobList) String() string {
 func (*AgentJobList) ProtoMessage() {}
 
 func (x *AgentJobList) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[22]
+	mi := &file_proto_agent_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2198,7 +1229,7 @@ func (x *AgentJobList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentJobList.ProtoReflect.Descriptor instead.
 func (*AgentJobList) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{22}
+	return file_proto_agent_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *AgentJobList) GetJobs() []*AgentJob {
@@ -2235,7 +1266,7 @@ type AgentInventoryUpdate struct {
 
 func (x *AgentInventoryUpdate) Reset() {
 	*x = AgentInventoryUpdate{}
-	mi := &file_proto_agent_proto_msgTypes[23]
+	mi := &file_proto_agent_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2247,7 +1278,7 @@ func (x *AgentInventoryUpdate) String() string {
 func (*AgentInventoryUpdate) ProtoMessage() {}
 
 func (x *AgentInventoryUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[23]
+	mi := &file_proto_agent_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2260,7 +1291,7 @@ func (x *AgentInventoryUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentInventoryUpdate.ProtoReflect.Descriptor instead.
 func (*AgentInventoryUpdate) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{23}
+	return file_proto_agent_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *AgentInventoryUpdate) GetRevision() uint64 {
@@ -2333,7 +1364,7 @@ type AgentResultEnvelope struct {
 
 func (x *AgentResultEnvelope) Reset() {
 	*x = AgentResultEnvelope{}
-	mi := &file_proto_agent_proto_msgTypes[24]
+	mi := &file_proto_agent_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2345,7 +1376,7 @@ func (x *AgentResultEnvelope) String() string {
 func (*AgentResultEnvelope) ProtoMessage() {}
 
 func (x *AgentResultEnvelope) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[24]
+	mi := &file_proto_agent_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2358,7 +1389,7 @@ func (x *AgentResultEnvelope) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentResultEnvelope.ProtoReflect.Descriptor instead.
 func (*AgentResultEnvelope) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{24}
+	return file_proto_agent_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *AgentResultEnvelope) GetEvent() string {
@@ -2391,7 +1422,7 @@ type AgentResultBatch struct {
 
 func (x *AgentResultBatch) Reset() {
 	*x = AgentResultBatch{}
-	mi := &file_proto_agent_proto_msgTypes[25]
+	mi := &file_proto_agent_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2403,7 +1434,7 @@ func (x *AgentResultBatch) String() string {
 func (*AgentResultBatch) ProtoMessage() {}
 
 func (x *AgentResultBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[25]
+	mi := &file_proto_agent_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2416,7 +1447,7 @@ func (x *AgentResultBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentResultBatch.ProtoReflect.Descriptor instead.
 func (*AgentResultBatch) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{25}
+	return file_proto_agent_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *AgentResultBatch) GetResults() []*AgentResultEnvelope {
@@ -2436,7 +1467,7 @@ type AgentResultAck struct {
 
 func (x *AgentResultAck) Reset() {
 	*x = AgentResultAck{}
-	mi := &file_proto_agent_proto_msgTypes[26]
+	mi := &file_proto_agent_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2448,7 +1479,7 @@ func (x *AgentResultAck) String() string {
 func (*AgentResultAck) ProtoMessage() {}
 
 func (x *AgentResultAck) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[26]
+	mi := &file_proto_agent_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2461,7 +1492,7 @@ func (x *AgentResultAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentResultAck.ProtoReflect.Descriptor instead.
 func (*AgentResultAck) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{26}
+	return file_proto_agent_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *AgentResultAck) GetCumulativeSequence() uint64 {
@@ -2502,7 +1533,7 @@ type AgentJob struct {
 
 func (x *AgentJob) Reset() {
 	*x = AgentJob{}
-	mi := &file_proto_agent_proto_msgTypes[27]
+	mi := &file_proto_agent_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2514,7 +1545,7 @@ func (x *AgentJob) String() string {
 func (*AgentJob) ProtoMessage() {}
 
 func (x *AgentJob) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[27]
+	mi := &file_proto_agent_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2527,7 +1558,7 @@ func (x *AgentJob) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentJob.ProtoReflect.Descriptor instead.
 func (*AgentJob) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{27}
+	return file_proto_agent_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *AgentJob) GetJobId() string {
@@ -2676,7 +1707,7 @@ type SnmpDevice struct {
 
 func (x *SnmpDevice) Reset() {
 	*x = SnmpDevice{}
-	mi := &file_proto_agent_proto_msgTypes[28]
+	mi := &file_proto_agent_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2688,7 +1719,7 @@ func (x *SnmpDevice) String() string {
 func (*SnmpDevice) ProtoMessage() {}
 
 func (x *SnmpDevice) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[28]
+	mi := &file_proto_agent_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2701,7 +1732,7 @@ func (x *SnmpDevice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SnmpDevice.ProtoReflect.Descriptor instead.
 func (*SnmpDevice) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{28}
+	return file_proto_agent_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *SnmpDevice) GetIp() string {
@@ -2796,7 +1827,7 @@ type SnmpQuery struct {
 
 func (x *SnmpQuery) Reset() {
 	*x = SnmpQuery{}
-	mi := &file_proto_agent_proto_msgTypes[29]
+	mi := &file_proto_agent_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2808,7 +1839,7 @@ func (x *SnmpQuery) String() string {
 func (*SnmpQuery) ProtoMessage() {}
 
 func (x *SnmpQuery) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[29]
+	mi := &file_proto_agent_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2821,7 +1852,7 @@ func (x *SnmpQuery) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SnmpQuery.ProtoReflect.Descriptor instead.
 func (*SnmpQuery) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{29}
+	return file_proto_agent_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *SnmpQuery) GetQueryType() QueryType {
@@ -2900,7 +1931,7 @@ type SnmpResult struct {
 
 func (x *SnmpResult) Reset() {
 	*x = SnmpResult{}
-	mi := &file_proto_agent_proto_msgTypes[30]
+	mi := &file_proto_agent_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2912,7 +1943,7 @@ func (x *SnmpResult) String() string {
 func (*SnmpResult) ProtoMessage() {}
 
 func (x *SnmpResult) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[30]
+	mi := &file_proto_agent_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2925,7 +1956,7 @@ func (x *SnmpResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SnmpResult.ProtoReflect.Descriptor instead.
 func (*SnmpResult) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{30}
+	return file_proto_agent_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *SnmpResult) GetDeviceId() string {
@@ -3097,7 +2128,7 @@ type AgentHeartbeat struct {
 
 func (x *AgentHeartbeat) Reset() {
 	*x = AgentHeartbeat{}
-	mi := &file_proto_agent_proto_msgTypes[31]
+	mi := &file_proto_agent_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3109,7 +2140,7 @@ func (x *AgentHeartbeat) String() string {
 func (*AgentHeartbeat) ProtoMessage() {}
 
 func (x *AgentHeartbeat) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[31]
+	mi := &file_proto_agent_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3122,7 +2153,7 @@ func (x *AgentHeartbeat) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentHeartbeat.ProtoReflect.Descriptor instead.
 func (*AgentHeartbeat) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{31}
+	return file_proto_agent_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *AgentHeartbeat) GetVersion() string {
@@ -3346,7 +2377,7 @@ type PoolLoad struct {
 
 func (x *PoolLoad) Reset() {
 	*x = PoolLoad{}
-	mi := &file_proto_agent_proto_msgTypes[32]
+	mi := &file_proto_agent_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3358,7 +2389,7 @@ func (x *PoolLoad) String() string {
 func (*PoolLoad) ProtoMessage() {}
 
 func (x *PoolLoad) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[32]
+	mi := &file_proto_agent_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3371,7 +2402,7 @@ func (x *PoolLoad) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PoolLoad.ProtoReflect.Descriptor instead.
 func (*PoolLoad) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{32}
+	return file_proto_agent_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *PoolLoad) GetName() string {
@@ -3412,7 +2443,7 @@ type AgentError struct {
 
 func (x *AgentError) Reset() {
 	*x = AgentError{}
-	mi := &file_proto_agent_proto_msgTypes[33]
+	mi := &file_proto_agent_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3424,7 +2455,7 @@ func (x *AgentError) String() string {
 func (*AgentError) ProtoMessage() {}
 
 func (x *AgentError) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[33]
+	mi := &file_proto_agent_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3437,7 +2468,7 @@ func (x *AgentError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentError.ProtoReflect.Descriptor instead.
 func (*AgentError) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{33}
+	return file_proto_agent_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *AgentError) GetDeviceId() string {
@@ -3490,7 +2521,7 @@ type CredentialTestResult struct {
 
 func (x *CredentialTestResult) Reset() {
 	*x = CredentialTestResult{}
-	mi := &file_proto_agent_proto_msgTypes[34]
+	mi := &file_proto_agent_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3502,7 +2533,7 @@ func (x *CredentialTestResult) String() string {
 func (*CredentialTestResult) ProtoMessage() {}
 
 func (x *CredentialTestResult) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[34]
+	mi := &file_proto_agent_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3515,7 +2546,7 @@ func (x *CredentialTestResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CredentialTestResult.ProtoReflect.Descriptor instead.
 func (*CredentialTestResult) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{34}
+	return file_proto_agent_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *CredentialTestResult) GetTestId() string {
@@ -3588,7 +2619,7 @@ type CredentialProbe struct {
 
 func (x *CredentialProbe) Reset() {
 	*x = CredentialProbe{}
-	mi := &file_proto_agent_proto_msgTypes[35]
+	mi := &file_proto_agent_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3600,7 +2631,7 @@ func (x *CredentialProbe) String() string {
 func (*CredentialProbe) ProtoMessage() {}
 
 func (x *CredentialProbe) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[35]
+	mi := &file_proto_agent_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3613,7 +2644,7 @@ func (x *CredentialProbe) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CredentialProbe.ProtoReflect.Descriptor instead.
 func (*CredentialProbe) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{35}
+	return file_proto_agent_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *CredentialProbe) GetCandidates() []*SnmpDevice {
@@ -3667,7 +2698,7 @@ type CredentialProbeResult struct {
 
 func (x *CredentialProbeResult) Reset() {
 	*x = CredentialProbeResult{}
-	mi := &file_proto_agent_proto_msgTypes[36]
+	mi := &file_proto_agent_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3679,7 +2710,7 @@ func (x *CredentialProbeResult) String() string {
 func (*CredentialProbeResult) ProtoMessage() {}
 
 func (x *CredentialProbeResult) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[36]
+	mi := &file_proto_agent_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3692,7 +2723,7 @@ func (x *CredentialProbeResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CredentialProbeResult.ProtoReflect.Descriptor instead.
 func (*CredentialProbeResult) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{36}
+	return file_proto_agent_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *CredentialProbeResult) GetProbeId() string {
@@ -3765,7 +2796,7 @@ type MikrotikDevice struct {
 
 func (x *MikrotikDevice) Reset() {
 	*x = MikrotikDevice{}
-	mi := &file_proto_agent_proto_msgTypes[37]
+	mi := &file_proto_agent_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3777,7 +2808,7 @@ func (x *MikrotikDevice) String() string {
 func (*MikrotikDevice) ProtoMessage() {}
 
 func (x *MikrotikDevice) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[37]
+	mi := &file_proto_agent_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3790,7 +2821,7 @@ func (x *MikrotikDevice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MikrotikDevice.ProtoReflect.Descriptor instead.
 func (*MikrotikDevice) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{37}
+	return file_proto_agent_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *MikrotikDevice) GetIp() string {
@@ -3848,7 +2879,7 @@ type MikrotikCommand struct {
 
 func (x *MikrotikCommand) Reset() {
 	*x = MikrotikCommand{}
-	mi := &file_proto_agent_proto_msgTypes[38]
+	mi := &file_proto_agent_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3860,7 +2891,7 @@ func (x *MikrotikCommand) String() string {
 func (*MikrotikCommand) ProtoMessage() {}
 
 func (x *MikrotikCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[38]
+	mi := &file_proto_agent_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3873,7 +2904,7 @@ func (x *MikrotikCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MikrotikCommand.ProtoReflect.Descriptor instead.
 func (*MikrotikCommand) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{38}
+	return file_proto_agent_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *MikrotikCommand) GetCommand() string {
@@ -3913,7 +2944,7 @@ type MikrotikResult struct {
 
 func (x *MikrotikResult) Reset() {
 	*x = MikrotikResult{}
-	mi := &file_proto_agent_proto_msgTypes[39]
+	mi := &file_proto_agent_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3925,7 +2956,7 @@ func (x *MikrotikResult) String() string {
 func (*MikrotikResult) ProtoMessage() {}
 
 func (x *MikrotikResult) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[39]
+	mi := &file_proto_agent_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3938,7 +2969,7 @@ func (x *MikrotikResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MikrotikResult.ProtoReflect.Descriptor instead.
 func (*MikrotikResult) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{39}
+	return file_proto_agent_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *MikrotikResult) GetDeviceId() string {
@@ -3992,7 +3023,7 @@ type MikrotikSentence struct {
 
 func (x *MikrotikSentence) Reset() {
 	*x = MikrotikSentence{}
-	mi := &file_proto_agent_proto_msgTypes[40]
+	mi := &file_proto_agent_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4004,7 +3035,7 @@ func (x *MikrotikSentence) String() string {
 func (*MikrotikSentence) ProtoMessage() {}
 
 func (x *MikrotikSentence) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[40]
+	mi := &file_proto_agent_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4017,7 +3048,7 @@ func (x *MikrotikSentence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MikrotikSentence.ProtoReflect.Descriptor instead.
 func (*MikrotikSentence) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{40}
+	return file_proto_agent_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *MikrotikSentence) GetAttributes() map[string]string {
@@ -4037,7 +3068,7 @@ type MikrotikCommandFailure struct {
 
 func (x *MikrotikCommandFailure) Reset() {
 	*x = MikrotikCommandFailure{}
-	mi := &file_proto_agent_proto_msgTypes[41]
+	mi := &file_proto_agent_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4049,7 +3080,7 @@ func (x *MikrotikCommandFailure) String() string {
 func (*MikrotikCommandFailure) ProtoMessage() {}
 
 func (x *MikrotikCommandFailure) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[41]
+	mi := &file_proto_agent_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4062,7 +3093,7 @@ func (x *MikrotikCommandFailure) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MikrotikCommandFailure.ProtoReflect.Descriptor instead.
 func (*MikrotikCommandFailure) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{41}
+	return file_proto_agent_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *MikrotikCommandFailure) GetCommand() string {
@@ -4107,7 +3138,7 @@ type SnmpTrap struct {
 
 func (x *SnmpTrap) Reset() {
 	*x = SnmpTrap{}
-	mi := &file_proto_agent_proto_msgTypes[42]
+	mi := &file_proto_agent_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4119,7 +3150,7 @@ func (x *SnmpTrap) String() string {
 func (*SnmpTrap) ProtoMessage() {}
 
 func (x *SnmpTrap) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[42]
+	mi := &file_proto_agent_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4132,7 +3163,7 @@ func (x *SnmpTrap) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SnmpTrap.ProtoReflect.Descriptor instead.
 func (*SnmpTrap) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{42}
+	return file_proto_agent_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *SnmpTrap) GetSourceIp() string {
@@ -4221,7 +3252,7 @@ type UbntDiscoveryJob struct {
 
 func (x *UbntDiscoveryJob) Reset() {
 	*x = UbntDiscoveryJob{}
-	mi := &file_proto_agent_proto_msgTypes[43]
+	mi := &file_proto_agent_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4233,7 +3264,7 @@ func (x *UbntDiscoveryJob) String() string {
 func (*UbntDiscoveryJob) ProtoMessage() {}
 
 func (x *UbntDiscoveryJob) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[43]
+	mi := &file_proto_agent_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4246,7 +3277,7 @@ func (x *UbntDiscoveryJob) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UbntDiscoveryJob.ProtoReflect.Descriptor instead.
 func (*UbntDiscoveryJob) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{43}
+	return file_proto_agent_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *UbntDiscoveryJob) GetTarget() string {
@@ -4293,7 +3324,7 @@ type UbntDiscoveryPeer struct {
 
 func (x *UbntDiscoveryPeer) Reset() {
 	*x = UbntDiscoveryPeer{}
-	mi := &file_proto_agent_proto_msgTypes[44]
+	mi := &file_proto_agent_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4305,7 +3336,7 @@ func (x *UbntDiscoveryPeer) String() string {
 func (*UbntDiscoveryPeer) ProtoMessage() {}
 
 func (x *UbntDiscoveryPeer) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[44]
+	mi := &file_proto_agent_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4318,7 +3349,7 @@ func (x *UbntDiscoveryPeer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UbntDiscoveryPeer.ProtoReflect.Descriptor instead.
 func (*UbntDiscoveryPeer) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{44}
+	return file_proto_agent_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *UbntDiscoveryPeer) GetSourceIp() string {
@@ -4376,7 +3407,7 @@ type UbntDiscoveryResult struct {
 
 func (x *UbntDiscoveryResult) Reset() {
 	*x = UbntDiscoveryResult{}
-	mi := &file_proto_agent_proto_msgTypes[45]
+	mi := &file_proto_agent_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4388,7 +3419,7 @@ func (x *UbntDiscoveryResult) String() string {
 func (*UbntDiscoveryResult) ProtoMessage() {}
 
 func (x *UbntDiscoveryResult) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[45]
+	mi := &file_proto_agent_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4401,7 +3432,7 @@ func (x *UbntDiscoveryResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UbntDiscoveryResult.ProtoReflect.Descriptor instead.
 func (*UbntDiscoveryResult) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{45}
+	return file_proto_agent_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *UbntDiscoveryResult) GetProbeId() string {
@@ -4443,84 +3474,7 @@ var File_proto_agent_proto protoreflect.FileDescriptor
 
 const file_proto_agent_proto_rawDesc = "" +
 	"\n" +
-	"\x11proto/agent.proto\x12\x0etowerops.agent\"\xbc\x01\n" +
-	"\vAgentConfig\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\tR\aversion\x122\n" +
-	"\x15poll_interval_seconds\x18\x02 \x01(\rR\x13pollIntervalSeconds\x120\n" +
-	"\adevices\x18\x03 \x03(\v2\x16.towerops.agent.DeviceR\adevices\x12-\n" +
-	"\x06checks\x18\x04 \x03(\v2\x15.towerops.agent.CheckR\x06checks\"\x81\x03\n" +
-	"\x06Device\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1d\n" +
-	"\n" +
-	"ip_address\x18\x03 \x01(\tR\tipAddress\x12.\n" +
-	"\x04snmp\x18\x04 \x01(\v2\x1a.towerops.agent.SnmpConfigR\x04snmp\x122\n" +
-	"\x15poll_interval_seconds\x18\x05 \x01(\rR\x13pollIntervalSeconds\x120\n" +
-	"\asensors\x18\x06 \x03(\v2\x16.towerops.agent.SensorR\asensors\x129\n" +
-	"\n" +
-	"interfaces\x18\a \x03(\v2\x19.towerops.agent.InterfaceR\n" +
-	"interfaces\x12-\n" +
-	"\x12monitoring_enabled\x18\b \x01(\bR\x11monitoringEnabled\x124\n" +
-	"\x16check_interval_seconds\x18\t \x01(\rR\x14checkIntervalSeconds\"\x90\x01\n" +
-	"\n" +
-	"SnmpConfig\x12\x18\n" +
-	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x18\n" +
-	"\aversion\x18\x02 \x01(\tR\aversion\x12\x1c\n" +
-	"\tcommunity\x18\x03 \x01(\tR\tcommunity\x12\x12\n" +
-	"\x04port\x18\x04 \x01(\rR\x04port\x12\x1c\n" +
-	"\ttransport\x18\x05 \x01(\tR\ttransport\"\xeb\x01\n" +
-	"\x06Sensor\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
-	"\x04type\x18\x02 \x01(\tR\x04type\x12\x10\n" +
-	"\x03oid\x18\x03 \x01(\tR\x03oid\x12\x18\n" +
-	"\adivisor\x18\x04 \x01(\x01R\adivisor\x12\x12\n" +
-	"\x04unit\x18\x05 \x01(\tR\x04unit\x12@\n" +
-	"\bmetadata\x18\x06 \x03(\v2$.towerops.agent.Sensor.MetadataEntryR\bmetadata\x1a;\n" +
-	"\rMetadataEntry\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"O\n" +
-	"\tInterface\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12\x19\n" +
-	"\bif_index\x18\x02 \x01(\rR\aifIndex\x12\x17\n" +
-	"\aif_name\x18\x03 \x01(\tR\x06ifName\"?\n" +
-	"\vMetricBatch\x120\n" +
-	"\ametrics\x18\x01 \x03(\v2\x16.towerops.agent.MetricR\ametrics\"\x8b\x03\n" +
-	"\x06Metric\x12F\n" +
-	"\x0esensor_reading\x18\x01 \x01(\v2\x1d.towerops.agent.SensorReadingH\x00R\rsensorReading\x12F\n" +
-	"\x0einterface_stat\x18\x02 \x01(\v2\x1d.towerops.agent.InterfaceStatH\x00R\rinterfaceStat\x12R\n" +
-	"\x12neighbor_discovery\x18\x03 \x01(\v2!.towerops.agent.NeighborDiscoveryH\x00R\x11neighborDiscovery\x12L\n" +
-	"\x10monitoring_check\x18\x04 \x01(\v2\x1f.towerops.agent.MonitoringCheckH\x00R\x0fmonitoringCheck\x12@\n" +
-	"\fcheck_result\x18\x05 \x01(\v2\x1b.towerops.agent.CheckResultH\x00R\vcheckResultB\r\n" +
-	"\vmetric_type\"x\n" +
-	"\rSensorReading\x12\x1b\n" +
-	"\tsensor_id\x18\x01 \x01(\tR\bsensorId\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\x01R\x05value\x12\x16\n" +
-	"\x06status\x18\x03 \x01(\tR\x06status\x12\x1c\n" +
-	"\ttimestamp\x18\x04 \x01(\x03R\ttimestamp\"\xaa\x02\n" +
-	"\rInterfaceStat\x12!\n" +
-	"\finterface_id\x18\x01 \x01(\tR\vinterfaceId\x12 \n" +
-	"\fif_in_octets\x18\x02 \x01(\x03R\n" +
-	"ifInOctets\x12\"\n" +
-	"\rif_out_octets\x18\x03 \x01(\x03R\vifOutOctets\x12 \n" +
-	"\fif_in_errors\x18\x04 \x01(\x03R\n" +
-	"ifInErrors\x12\"\n" +
-	"\rif_out_errors\x18\x05 \x01(\x03R\vifOutErrors\x12$\n" +
-	"\x0eif_in_discards\x18\x06 \x01(\x03R\fifInDiscards\x12&\n" +
-	"\x0fif_out_discards\x18\a \x01(\x03R\rifOutDiscards\x12\x1c\n" +
-	"\ttimestamp\x18\b \x01(\x03R\ttimestamp\"\xe5\x03\n" +
-	"\x11NeighborDiscovery\x12!\n" +
-	"\finterface_id\x18\x01 \x01(\tR\vinterfaceId\x12\x1a\n" +
-	"\bprotocol\x18\x02 \x01(\tR\bprotocol\x12*\n" +
-	"\x11remote_chassis_id\x18\x03 \x01(\tR\x0fremoteChassisId\x12,\n" +
-	"\x12remote_system_name\x18\x04 \x01(\tR\x10remoteSystemName\x12:\n" +
-	"\x19remote_system_description\x18\x05 \x01(\tR\x17remoteSystemDescription\x12'\n" +
-	"\x0fremote_platform\x18\x06 \x01(\tR\x0eremotePlatform\x12$\n" +
-	"\x0eremote_port_id\x18\a \x01(\tR\fremotePortId\x126\n" +
-	"\x17remote_port_description\x18\b \x01(\tR\x15remotePortDescription\x12%\n" +
-	"\x0eremote_address\x18\t \x01(\tR\rremoteAddress\x12/\n" +
-	"\x13remote_capabilities\x18\n" +
-	" \x03(\tR\x12remoteCapabilities\x12\x1c\n" +
-	"\ttimestamp\x18\v \x01(\x03R\ttimestamp\"\xbe\x01\n" +
+	"\x11proto/agent.proto\x12\x0etowerops.agent\"\xbe\x01\n" +
 	"\x0fMonitoringCheck\x12\x1b\n" +
 	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12(\n" +
@@ -4576,13 +3530,7 @@ const file_proto_agent_proto_rawDesc = "" +
 	"\ttimestamp\x18\x05 \x01(\x03R\ttimestamp\"V\n" +
 	"\tCheckList\x12-\n" +
 	"\x06checks\x18\x01 \x03(\v2\x15.towerops.agent.CheckR\x06checks\x12\x1a\n" +
-	"\brevision\x18\x02 \x01(\x04R\brevision\"p\n" +
-	"\x11HeartbeatMetadata\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\tR\aversion\x12\x1a\n" +
-	"\bhostname\x18\x02 \x01(\tR\bhostname\x12%\n" +
-	"\x0euptime_seconds\x18\x03 \x01(\x04R\ruptimeSeconds\"+\n" +
-	"\x11HeartbeatResponse\x12\x16\n" +
-	"\x06status\x18\x01 \x01(\tR\x06status\"\xed\x02\n" +
+	"\brevision\x18\x02 \x01(\x04R\brevision\"\xed\x02\n" +
 	"\x11ThroughputTestJob\x12\x16\n" +
 	"\x06target\x18\x01 \x01(\tR\x06target\x12\x12\n" +
 	"\x04port\x18\x02 \x01(\rR\x04port\x12>\n" +
@@ -4876,119 +3824,94 @@ func file_proto_agent_proto_rawDescGZIP() []byte {
 }
 
 var file_proto_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_proto_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 52)
+var file_proto_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 39)
 var file_proto_agent_proto_goTypes = []any{
 	(JobType)(0),                   // 0: towerops.agent.JobType
 	(ThroughputProtocol)(0),        // 1: towerops.agent.ThroughputProtocol
 	(ThroughputDirection)(0),       // 2: towerops.agent.ThroughputDirection
 	(QueryType)(0),                 // 3: towerops.agent.QueryType
 	(DiscoveryPhase)(0),            // 4: towerops.agent.DiscoveryPhase
-	(*AgentConfig)(nil),            // 5: towerops.agent.AgentConfig
-	(*Device)(nil),                 // 6: towerops.agent.Device
-	(*SnmpConfig)(nil),             // 7: towerops.agent.SnmpConfig
-	(*Sensor)(nil),                 // 8: towerops.agent.Sensor
-	(*Interface)(nil),              // 9: towerops.agent.Interface
-	(*MetricBatch)(nil),            // 10: towerops.agent.MetricBatch
-	(*Metric)(nil),                 // 11: towerops.agent.Metric
-	(*SensorReading)(nil),          // 12: towerops.agent.SensorReading
-	(*InterfaceStat)(nil),          // 13: towerops.agent.InterfaceStat
-	(*NeighborDiscovery)(nil),      // 14: towerops.agent.NeighborDiscovery
-	(*MonitoringCheck)(nil),        // 15: towerops.agent.MonitoringCheck
-	(*Check)(nil),                  // 16: towerops.agent.Check
-	(*HttpCheckConfig)(nil),        // 17: towerops.agent.HttpCheckConfig
-	(*TcpCheckConfig)(nil),         // 18: towerops.agent.TcpCheckConfig
-	(*DnsCheckConfig)(nil),         // 19: towerops.agent.DnsCheckConfig
-	(*SslCheckConfig)(nil),         // 20: towerops.agent.SslCheckConfig
-	(*CheckResult)(nil),            // 21: towerops.agent.CheckResult
-	(*CheckList)(nil),              // 22: towerops.agent.CheckList
-	(*HeartbeatMetadata)(nil),      // 23: towerops.agent.HeartbeatMetadata
-	(*HeartbeatResponse)(nil),      // 24: towerops.agent.HeartbeatResponse
-	(*ThroughputTestJob)(nil),      // 25: towerops.agent.ThroughputTestJob
-	(*ThroughputTestResult)(nil),   // 26: towerops.agent.ThroughputTestResult
-	(*AgentJobList)(nil),           // 27: towerops.agent.AgentJobList
-	(*AgentInventoryUpdate)(nil),   // 28: towerops.agent.AgentInventoryUpdate
-	(*AgentResultEnvelope)(nil),    // 29: towerops.agent.AgentResultEnvelope
-	(*AgentResultBatch)(nil),       // 30: towerops.agent.AgentResultBatch
-	(*AgentResultAck)(nil),         // 31: towerops.agent.AgentResultAck
-	(*AgentJob)(nil),               // 32: towerops.agent.AgentJob
-	(*SnmpDevice)(nil),             // 33: towerops.agent.SnmpDevice
-	(*SnmpQuery)(nil),              // 34: towerops.agent.SnmpQuery
-	(*SnmpResult)(nil),             // 35: towerops.agent.SnmpResult
-	(*AgentHeartbeat)(nil),         // 36: towerops.agent.AgentHeartbeat
-	(*PoolLoad)(nil),               // 37: towerops.agent.PoolLoad
-	(*AgentError)(nil),             // 38: towerops.agent.AgentError
-	(*CredentialTestResult)(nil),   // 39: towerops.agent.CredentialTestResult
-	(*CredentialProbe)(nil),        // 40: towerops.agent.CredentialProbe
-	(*CredentialProbeResult)(nil),  // 41: towerops.agent.CredentialProbeResult
-	(*MikrotikDevice)(nil),         // 42: towerops.agent.MikrotikDevice
-	(*MikrotikCommand)(nil),        // 43: towerops.agent.MikrotikCommand
-	(*MikrotikResult)(nil),         // 44: towerops.agent.MikrotikResult
-	(*MikrotikSentence)(nil),       // 45: towerops.agent.MikrotikSentence
-	(*MikrotikCommandFailure)(nil), // 46: towerops.agent.MikrotikCommandFailure
-	(*SnmpTrap)(nil),               // 47: towerops.agent.SnmpTrap
-	(*UbntDiscoveryJob)(nil),       // 48: towerops.agent.UbntDiscoveryJob
-	(*UbntDiscoveryPeer)(nil),      // 49: towerops.agent.UbntDiscoveryPeer
-	(*UbntDiscoveryResult)(nil),    // 50: towerops.agent.UbntDiscoveryResult
-	nil,                            // 51: towerops.agent.Sensor.MetadataEntry
-	nil,                            // 52: towerops.agent.HttpCheckConfig.HeadersEntry
-	nil,                            // 53: towerops.agent.SnmpResult.OidValuesEntry
-	nil,                            // 54: towerops.agent.MikrotikCommand.ArgsEntry
-	nil,                            // 55: towerops.agent.MikrotikSentence.AttributesEntry
-	nil,                            // 56: towerops.agent.SnmpTrap.VarbindsEntry
+	(*MonitoringCheck)(nil),        // 5: towerops.agent.MonitoringCheck
+	(*Check)(nil),                  // 6: towerops.agent.Check
+	(*HttpCheckConfig)(nil),        // 7: towerops.agent.HttpCheckConfig
+	(*TcpCheckConfig)(nil),         // 8: towerops.agent.TcpCheckConfig
+	(*DnsCheckConfig)(nil),         // 9: towerops.agent.DnsCheckConfig
+	(*SslCheckConfig)(nil),         // 10: towerops.agent.SslCheckConfig
+	(*CheckResult)(nil),            // 11: towerops.agent.CheckResult
+	(*CheckList)(nil),              // 12: towerops.agent.CheckList
+	(*ThroughputTestJob)(nil),      // 13: towerops.agent.ThroughputTestJob
+	(*ThroughputTestResult)(nil),   // 14: towerops.agent.ThroughputTestResult
+	(*AgentJobList)(nil),           // 15: towerops.agent.AgentJobList
+	(*AgentInventoryUpdate)(nil),   // 16: towerops.agent.AgentInventoryUpdate
+	(*AgentResultEnvelope)(nil),    // 17: towerops.agent.AgentResultEnvelope
+	(*AgentResultBatch)(nil),       // 18: towerops.agent.AgentResultBatch
+	(*AgentResultAck)(nil),         // 19: towerops.agent.AgentResultAck
+	(*AgentJob)(nil),               // 20: towerops.agent.AgentJob
+	(*SnmpDevice)(nil),             // 21: towerops.agent.SnmpDevice
+	(*SnmpQuery)(nil),              // 22: towerops.agent.SnmpQuery
+	(*SnmpResult)(nil),             // 23: towerops.agent.SnmpResult
+	(*AgentHeartbeat)(nil),         // 24: towerops.agent.AgentHeartbeat
+	(*PoolLoad)(nil),               // 25: towerops.agent.PoolLoad
+	(*AgentError)(nil),             // 26: towerops.agent.AgentError
+	(*CredentialTestResult)(nil),   // 27: towerops.agent.CredentialTestResult
+	(*CredentialProbe)(nil),        // 28: towerops.agent.CredentialProbe
+	(*CredentialProbeResult)(nil),  // 29: towerops.agent.CredentialProbeResult
+	(*MikrotikDevice)(nil),         // 30: towerops.agent.MikrotikDevice
+	(*MikrotikCommand)(nil),        // 31: towerops.agent.MikrotikCommand
+	(*MikrotikResult)(nil),         // 32: towerops.agent.MikrotikResult
+	(*MikrotikSentence)(nil),       // 33: towerops.agent.MikrotikSentence
+	(*MikrotikCommandFailure)(nil), // 34: towerops.agent.MikrotikCommandFailure
+	(*SnmpTrap)(nil),               // 35: towerops.agent.SnmpTrap
+	(*UbntDiscoveryJob)(nil),       // 36: towerops.agent.UbntDiscoveryJob
+	(*UbntDiscoveryPeer)(nil),      // 37: towerops.agent.UbntDiscoveryPeer
+	(*UbntDiscoveryResult)(nil),    // 38: towerops.agent.UbntDiscoveryResult
+	nil,                            // 39: towerops.agent.HttpCheckConfig.HeadersEntry
+	nil,                            // 40: towerops.agent.SnmpResult.OidValuesEntry
+	nil,                            // 41: towerops.agent.MikrotikCommand.ArgsEntry
+	nil,                            // 42: towerops.agent.MikrotikSentence.AttributesEntry
+	nil,                            // 43: towerops.agent.SnmpTrap.VarbindsEntry
 }
 var file_proto_agent_proto_depIdxs = []int32{
-	6,  // 0: towerops.agent.AgentConfig.devices:type_name -> towerops.agent.Device
-	16, // 1: towerops.agent.AgentConfig.checks:type_name -> towerops.agent.Check
-	7,  // 2: towerops.agent.Device.snmp:type_name -> towerops.agent.SnmpConfig
-	8,  // 3: towerops.agent.Device.sensors:type_name -> towerops.agent.Sensor
-	9,  // 4: towerops.agent.Device.interfaces:type_name -> towerops.agent.Interface
-	51, // 5: towerops.agent.Sensor.metadata:type_name -> towerops.agent.Sensor.MetadataEntry
-	11, // 6: towerops.agent.MetricBatch.metrics:type_name -> towerops.agent.Metric
-	12, // 7: towerops.agent.Metric.sensor_reading:type_name -> towerops.agent.SensorReading
-	13, // 8: towerops.agent.Metric.interface_stat:type_name -> towerops.agent.InterfaceStat
-	14, // 9: towerops.agent.Metric.neighbor_discovery:type_name -> towerops.agent.NeighborDiscovery
-	15, // 10: towerops.agent.Metric.monitoring_check:type_name -> towerops.agent.MonitoringCheck
-	21, // 11: towerops.agent.Metric.check_result:type_name -> towerops.agent.CheckResult
-	17, // 12: towerops.agent.Check.http:type_name -> towerops.agent.HttpCheckConfig
-	18, // 13: towerops.agent.Check.tcp:type_name -> towerops.agent.TcpCheckConfig
-	19, // 14: towerops.agent.Check.dns:type_name -> towerops.agent.DnsCheckConfig
-	20, // 15: towerops.agent.Check.ssl:type_name -> towerops.agent.SslCheckConfig
-	52, // 16: towerops.agent.HttpCheckConfig.headers:type_name -> towerops.agent.HttpCheckConfig.HeadersEntry
-	16, // 17: towerops.agent.CheckList.checks:type_name -> towerops.agent.Check
-	1,  // 18: towerops.agent.ThroughputTestJob.protocol:type_name -> towerops.agent.ThroughputProtocol
-	2,  // 19: towerops.agent.ThroughputTestJob.direction:type_name -> towerops.agent.ThroughputDirection
-	1,  // 20: towerops.agent.ThroughputTestResult.protocol:type_name -> towerops.agent.ThroughputProtocol
-	2,  // 21: towerops.agent.ThroughputTestResult.direction:type_name -> towerops.agent.ThroughputDirection
-	32, // 22: towerops.agent.AgentJobList.jobs:type_name -> towerops.agent.AgentJob
-	32, // 23: towerops.agent.AgentInventoryUpdate.upserts:type_name -> towerops.agent.AgentJob
-	16, // 24: towerops.agent.AgentInventoryUpdate.upsert_checks:type_name -> towerops.agent.Check
-	29, // 25: towerops.agent.AgentResultBatch.results:type_name -> towerops.agent.AgentResultEnvelope
-	0,  // 26: towerops.agent.AgentJob.job_type:type_name -> towerops.agent.JobType
-	33, // 27: towerops.agent.AgentJob.snmp_device:type_name -> towerops.agent.SnmpDevice
-	34, // 28: towerops.agent.AgentJob.queries:type_name -> towerops.agent.SnmpQuery
-	42, // 29: towerops.agent.AgentJob.mikrotik_device:type_name -> towerops.agent.MikrotikDevice
-	43, // 30: towerops.agent.AgentJob.mikrotik_commands:type_name -> towerops.agent.MikrotikCommand
-	4,  // 31: towerops.agent.AgentJob.discovery_phase:type_name -> towerops.agent.DiscoveryPhase
-	40, // 32: towerops.agent.AgentJob.credential_probe:type_name -> towerops.agent.CredentialProbe
-	25, // 33: towerops.agent.AgentJob.throughput_test:type_name -> towerops.agent.ThroughputTestJob
-	48, // 34: towerops.agent.AgentJob.ubnt_discovery:type_name -> towerops.agent.UbntDiscoveryJob
-	3,  // 35: towerops.agent.SnmpQuery.query_type:type_name -> towerops.agent.QueryType
-	0,  // 36: towerops.agent.SnmpResult.job_type:type_name -> towerops.agent.JobType
-	53, // 37: towerops.agent.SnmpResult.oid_values:type_name -> towerops.agent.SnmpResult.OidValuesEntry
-	4,  // 38: towerops.agent.SnmpResult.discovery_phase:type_name -> towerops.agent.DiscoveryPhase
-	37, // 39: towerops.agent.AgentHeartbeat.pools:type_name -> towerops.agent.PoolLoad
-	33, // 40: towerops.agent.CredentialProbe.candidates:type_name -> towerops.agent.SnmpDevice
-	54, // 41: towerops.agent.MikrotikCommand.args:type_name -> towerops.agent.MikrotikCommand.ArgsEntry
-	45, // 42: towerops.agent.MikrotikResult.sentences:type_name -> towerops.agent.MikrotikSentence
-	46, // 43: towerops.agent.MikrotikResult.command_failures:type_name -> towerops.agent.MikrotikCommandFailure
-	55, // 44: towerops.agent.MikrotikSentence.attributes:type_name -> towerops.agent.MikrotikSentence.AttributesEntry
-	56, // 45: towerops.agent.SnmpTrap.varbinds:type_name -> towerops.agent.SnmpTrap.VarbindsEntry
-	49, // 46: towerops.agent.UbntDiscoveryResult.peers:type_name -> towerops.agent.UbntDiscoveryPeer
-	47, // [47:47] is the sub-list for method output_type
-	47, // [47:47] is the sub-list for method input_type
-	47, // [47:47] is the sub-list for extension type_name
-	47, // [47:47] is the sub-list for extension extendee
-	0,  // [0:47] is the sub-list for field type_name
+	7,  // 0: towerops.agent.Check.http:type_name -> towerops.agent.HttpCheckConfig
+	8,  // 1: towerops.agent.Check.tcp:type_name -> towerops.agent.TcpCheckConfig
+	9,  // 2: towerops.agent.Check.dns:type_name -> towerops.agent.DnsCheckConfig
+	10, // 3: towerops.agent.Check.ssl:type_name -> towerops.agent.SslCheckConfig
+	39, // 4: towerops.agent.HttpCheckConfig.headers:type_name -> towerops.agent.HttpCheckConfig.HeadersEntry
+	6,  // 5: towerops.agent.CheckList.checks:type_name -> towerops.agent.Check
+	1,  // 6: towerops.agent.ThroughputTestJob.protocol:type_name -> towerops.agent.ThroughputProtocol
+	2,  // 7: towerops.agent.ThroughputTestJob.direction:type_name -> towerops.agent.ThroughputDirection
+	1,  // 8: towerops.agent.ThroughputTestResult.protocol:type_name -> towerops.agent.ThroughputProtocol
+	2,  // 9: towerops.agent.ThroughputTestResult.direction:type_name -> towerops.agent.ThroughputDirection
+	20, // 10: towerops.agent.AgentJobList.jobs:type_name -> towerops.agent.AgentJob
+	20, // 11: towerops.agent.AgentInventoryUpdate.upserts:type_name -> towerops.agent.AgentJob
+	6,  // 12: towerops.agent.AgentInventoryUpdate.upsert_checks:type_name -> towerops.agent.Check
+	17, // 13: towerops.agent.AgentResultBatch.results:type_name -> towerops.agent.AgentResultEnvelope
+	0,  // 14: towerops.agent.AgentJob.job_type:type_name -> towerops.agent.JobType
+	21, // 15: towerops.agent.AgentJob.snmp_device:type_name -> towerops.agent.SnmpDevice
+	22, // 16: towerops.agent.AgentJob.queries:type_name -> towerops.agent.SnmpQuery
+	30, // 17: towerops.agent.AgentJob.mikrotik_device:type_name -> towerops.agent.MikrotikDevice
+	31, // 18: towerops.agent.AgentJob.mikrotik_commands:type_name -> towerops.agent.MikrotikCommand
+	4,  // 19: towerops.agent.AgentJob.discovery_phase:type_name -> towerops.agent.DiscoveryPhase
+	28, // 20: towerops.agent.AgentJob.credential_probe:type_name -> towerops.agent.CredentialProbe
+	13, // 21: towerops.agent.AgentJob.throughput_test:type_name -> towerops.agent.ThroughputTestJob
+	36, // 22: towerops.agent.AgentJob.ubnt_discovery:type_name -> towerops.agent.UbntDiscoveryJob
+	3,  // 23: towerops.agent.SnmpQuery.query_type:type_name -> towerops.agent.QueryType
+	0,  // 24: towerops.agent.SnmpResult.job_type:type_name -> towerops.agent.JobType
+	40, // 25: towerops.agent.SnmpResult.oid_values:type_name -> towerops.agent.SnmpResult.OidValuesEntry
+	4,  // 26: towerops.agent.SnmpResult.discovery_phase:type_name -> towerops.agent.DiscoveryPhase
+	25, // 27: towerops.agent.AgentHeartbeat.pools:type_name -> towerops.agent.PoolLoad
+	21, // 28: towerops.agent.CredentialProbe.candidates:type_name -> towerops.agent.SnmpDevice
+	41, // 29: towerops.agent.MikrotikCommand.args:type_name -> towerops.agent.MikrotikCommand.ArgsEntry
+	33, // 30: towerops.agent.MikrotikResult.sentences:type_name -> towerops.agent.MikrotikSentence
+	34, // 31: towerops.agent.MikrotikResult.command_failures:type_name -> towerops.agent.MikrotikCommandFailure
+	42, // 32: towerops.agent.MikrotikSentence.attributes:type_name -> towerops.agent.MikrotikSentence.AttributesEntry
+	43, // 33: towerops.agent.SnmpTrap.varbinds:type_name -> towerops.agent.SnmpTrap.VarbindsEntry
+	37, // 34: towerops.agent.UbntDiscoveryResult.peers:type_name -> towerops.agent.UbntDiscoveryPeer
+	35, // [35:35] is the sub-list for method output_type
+	35, // [35:35] is the sub-list for method input_type
+	35, // [35:35] is the sub-list for extension type_name
+	35, // [35:35] is the sub-list for extension extendee
+	0,  // [0:35] is the sub-list for field type_name
 }
 
 func init() { file_proto_agent_proto_init() }
@@ -4996,14 +3919,7 @@ func file_proto_agent_proto_init() {
 	if File_proto_agent_proto != nil {
 		return
 	}
-	file_proto_agent_proto_msgTypes[6].OneofWrappers = []any{
-		(*Metric_SensorReading)(nil),
-		(*Metric_InterfaceStat)(nil),
-		(*Metric_NeighborDiscovery)(nil),
-		(*Metric_MonitoringCheck)(nil),
-		(*Metric_CheckResult)(nil),
-	}
-	file_proto_agent_proto_msgTypes[11].OneofWrappers = []any{
+	file_proto_agent_proto_msgTypes[1].OneofWrappers = []any{
 		(*Check_Http)(nil),
 		(*Check_Tcp)(nil),
 		(*Check_Dns)(nil),
@@ -5015,7 +3931,7 @@ func file_proto_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_agent_proto_rawDesc), len(file_proto_agent_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   52,
+			NumMessages:   39,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
