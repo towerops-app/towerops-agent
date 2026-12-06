@@ -3198,6 +3198,34 @@ func TestRunSessionSendsImmediateHeartbeat(t *testing.T) {
 	}
 }
 
+// A session handed a drained poller must refuse to attach: the drain pause
+// never resumes, so attaching would poll nothing while reporting healthy
+// inventory (issue 205).
+func TestRunSessionRefusesDrainedPoller(t *testing.T) {
+	ln := agtListen(t)
+	done := make(chan error, 1)
+	go func() {
+		results := newResultQueue(1)
+		poller := newProcessPoller(context.Background(), results)
+		defer poller.stop()
+		poller.drained.Store(true)
+		done <- runSessionWithPoller(
+			context.Background(),
+			agtURL(ln),
+			"token",
+			nil,
+			results,
+			poller,
+		)
+	}()
+
+	conn, _ := agtAccept(t, ln)
+	_ = conn.Close()
+	if err := <-done; !errors.Is(err, errSelfUpdateAborted) {
+		t.Fatalf("runSession error = %v, want %v", err, errSelfUpdateAborted)
+	}
+}
+
 func TestRunSessionHeartbeats(t *testing.T) {
 	origHB := heartbeatInterval
 	origCHB := channelHeartbeatInterval
