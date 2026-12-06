@@ -6,8 +6,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"debug/elf"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -16,13 +18,16 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"pgregory.net/rapid"
 )
@@ -481,11 +486,8 @@ func TestSelfUpdateCreateTempError(t *testing.T) {
 	httpDo = srv.Client().Do
 
 	err := selfUpdateContext(context.Background(), rewriteToHTTPS(srv.URL), checksum, "1.2.3")
-	if err == nil {
-		t.Error("expected create temp error")
-	}
-	if !strings.Contains(err.Error(), "create temp") {
-		t.Errorf("expected 'create temp' in error, got: %v", err)
+	if !errors.Is(err, errSelfUpdateReadOnlyDir) {
+		t.Errorf("expected read-only-directory refusal, got: %v", err)
 	}
 }
 
@@ -1038,13 +1040,14 @@ func (b *tpTTrackingBody) Close() error {
 func TestSelfUpdateHeaderTimeoutClosesLateResponseBody(t *testing.T) {
 	forceBareBinaryUpdate(t)
 	origDo := httpDo
+	origExe := osExecutable
 	origTimeout := selfUpdateTimeout
-	origCreate := osCreateTemp
 	t.Cleanup(func() {
 		httpDo = origDo
+		osExecutable = origExe
 		selfUpdateTimeout = origTimeout
-		osCreateTemp = origCreate
 	})
+	osExecutable = func() (string, error) { return stageExecutable(t), nil }
 
 	body := &tpTTrackingBody{Reader: strings.NewReader("late payload"), closed: make(chan struct{})}
 	httpDo = func(req *http.Request) (*http.Response, error) {
@@ -1054,10 +1057,6 @@ func TestSelfUpdateHeaderTimeoutClosesLateResponseBody(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Body: body}, nil
 	}
 	selfUpdateTimeout = 10 * time.Millisecond
-	osCreateTemp = func(string, string) (updateTempFile, error) {
-		t.Error("osCreateTemp called after the header timeout")
-		return nil, errors.New("unexpected temp file")
-	}
 
 	err := selfUpdateContext(context.Background(), "https://example.com/agent", strings.Repeat("0", 64), "1.2.3")
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -1073,11 +1072,12 @@ func TestSelfUpdateHeaderTimeoutClosesLateResponseBody(t *testing.T) {
 func TestSelfUpdateDownloadErrorReportsCancellationCause(t *testing.T) {
 	forceBareBinaryUpdate(t)
 	origDo := httpDo
-	origCreate := osCreateTemp
+	origExe := osExecutable
 	t.Cleanup(func() {
 		httpDo = origDo
-		osCreateTemp = origCreate
+		osExecutable = origExe
 	})
+	osExecutable = func() (string, error) { return stageExecutable(t), nil }
 
 	cause := errors.New("caller shut down the agent")
 	ctx, cancel := context.WithCancelCause(context.Background())
@@ -1085,10 +1085,6 @@ func TestSelfUpdateDownloadErrorReportsCancellationCause(t *testing.T) {
 
 	transportErr := errors.New("transport gave up")
 	httpDo = func(*http.Request) (*http.Response, error) { return nil, transportErr }
-	osCreateTemp = func(string, string) (updateTempFile, error) {
-		t.Error("osCreateTemp called after a failed download")
-		return nil, errors.New("unexpected temp file")
-	}
 
 	err := selfUpdateContext(ctx, "https://example.com/agent", strings.Repeat("0", 64), "1.2.3")
 	if !errors.Is(err, cause) {
@@ -2732,4 +2728,179 @@ func TestRunMainCountsEarlyFailureAgainstPendingUpdate(t *testing.T) {
 	if err := json.Unmarshal(data, &stored); err != nil || stored.Attempts != 1 {
 		t.Fatalf("marker attempts = %+v, err %v; want 1 recorded attempt", stored, err)
 	}
+}
+
+func isolateUpdateResultMemory(t *testing.T) {
+	t.Helper()
+	previous := lastUpdateResult.Load()
+	lastUpdateResult.Store(nil)
+	t.Cleanup(func() { lastUpdateResult.Store(previous) })
+}
+
+func TestRecordUpdateFailureBoundsAndSanitizesOutcome(t *testing.T) {
+	isolateUpdateResultMemory(t)
+	origExe := osExecutable
+	t.Cleanup(func() { osExecutable = origExe })
+	exePath := stageExecutable(t)
+	osExecutable = func() (string, error) { return exePath, nil }
+
+	rawURL := "https://cdn.example/asset?sig=" + strings.Repeat("a", 2000)
+	downloadErr := fmt.Errorf("download: %w", &url.Error{
+		Op:  "Get",
+		URL: rawURL,
+		Err: errors.New("dial tcp: no such host"),
+	})
+	longVersion := strings.Repeat("v", 300)
+	recordUpdateFailure(longVersion, downloadErr)
+
+	res := readUpdateResult()
+	if res == nil {
+		t.Fatal("failure outcome was not recorded")
+	}
+	if len(res.Error) > maxUpdateErrorBytes || !utf8.ValidString(res.Error) {
+		t.Errorf("stored error length/validity = %d/%t", len(res.Error), utf8.ValidString(res.Error))
+	}
+	if !strings.Contains(res.Error, "cdn.example/asset") {
+		t.Errorf("stored error lost the download endpoint: %q", res.Error)
+	}
+	if strings.Contains(res.Error, "sig=aaa") {
+		t.Errorf("stored error leaks the signed query: %q", res.Error)
+	}
+	if len(res.TargetVersion) != maxUpdateTargetVersionBytes {
+		t.Errorf("target version length = %d, want %d", len(res.TargetVersion), maxUpdateTargetVersionBytes)
+	}
+}
+
+func TestTruncateUTF8BytesPreservesRuneBoundary(t *testing.T) {
+	got := truncateUTF8Bytes("x"+strings.Repeat("é", 600), maxUpdateErrorBytes)
+	if len(got) > maxUpdateErrorBytes || !utf8.ValidString(got) {
+		t.Fatalf("truncated length/validity = %d/%t", len(got), utf8.ValidString(got))
+	}
+}
+
+func TestUpdateResultSurvivesUnwritableOutcomeFile(t *testing.T) {
+	isolateUpdateResultMemory(t)
+	origPath := updateResultPath
+	t.Cleanup(func() { updateResultPath = origPath })
+	missing := filepath.Join(t.TempDir(), "missing", "agent.update-result")
+	updateResultPath = func() (string, error) { return missing, nil }
+
+	recordUpdateFailure("1.2.3", errors.New("boom"))
+	res := readUpdateResult()
+	if res == nil || res.TargetVersion != "1.2.3" || res.Error != "boom" || res.AttemptedAt == 0 {
+		t.Fatalf("in-memory outcome = %+v, want the failed attempt", res)
+	}
+}
+
+func TestSelfUpdateReadOnlyDirectoryFailsBeforeDownload(t *testing.T) {
+	forceBareBinaryUpdate(t)
+	isolateUpdateResultMemory(t)
+	origExe, origCreate, origDo := osExecutable, osCreateTemp, httpDo
+	t.Cleanup(func() { osExecutable, osCreateTemp, httpDo = origExe, origCreate, origDo })
+
+	exePath := stageExecutable(t)
+	osExecutable = func() (string, error) { return exePath, nil }
+	osCreateTemp = func(string, string) (updateTempFile, error) { return nil, syscall.EROFS }
+	called := false
+	httpDo = func(*http.Request) (*http.Response, error) {
+		called = true
+		return nil, errors.New("unexpected download")
+	}
+
+	err := selfUpdateContext(context.Background(), "https://example.com/agent", strings.Repeat("0", 64), "1.2.3")
+	if !errors.Is(err, errSelfUpdateReadOnlyDir) {
+		t.Fatalf("selfUpdateContext error = %v, want %v", err, errSelfUpdateReadOnlyDir)
+	}
+	if called {
+		t.Fatal("read-only directory refusal still made an HTTP request")
+	}
+}
+
+func TestHeartbeatBoundsPreexistingUpdateOutcome(t *testing.T) {
+	isolateUpdateResultMemory(t)
+	origExe := osExecutable
+	t.Cleanup(func() { osExecutable = origExe })
+	exePath := stageExecutable(t)
+	osExecutable = func() (string, error) { return exePath, nil }
+	outcome := updateResult{
+		TargetVersion: strings.Repeat("v", 300),
+		Error:         strings.Repeat("e", 1200),
+		AttemptedAt:   42,
+	}
+	if err := os.WriteFile(exePath+".update-result", mustJSON(outcome), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	hb := (&session{ws: &wsConn{}, hostname: "test-agent"}).heartbeat()
+	if len(hb.UpdateTargetVersion) > maxUpdateTargetVersionBytes {
+		t.Errorf("heartbeat target version length = %d", len(hb.UpdateTargetVersion))
+	}
+	if len(hb.UpdateError) > maxUpdateErrorBytes || !utf8.ValidString(hb.UpdateError) {
+		t.Errorf("heartbeat error length/validity = %d/%t", len(hb.UpdateError), utf8.ValidString(hb.UpdateError))
+	}
+	if hb.UpdateAttemptedAt != 42 {
+		t.Errorf("heartbeat attempted_at = %d, want 42", hb.UpdateAttemptedAt)
+	}
+}
+
+func TestVerifyUpdateSignature(t *testing.T) {
+	origKey := releasePublicKey
+	t.Cleanup(func() { releasePublicKey = origKey })
+
+	seed := make([]byte, ed25519.SeedSize)
+	for i := range seed {
+		seed[i] = byte(i)
+	}
+	private := ed25519.NewKeyFromSeed(seed)
+	public := private.Public().(ed25519.PublicKey)
+	releasePublicKey = base64.StdEncoding.EncodeToString(public)
+	version := "1.2.3"
+	downloadURL := "https://releases.example/agent"
+	checksum := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	message := []byte(version + "\n" + downloadURL + "\n" + checksum)
+	signature := base64.StdEncoding.EncodeToString(ed25519.Sign(private, message))
+
+	if err := verifyUpdateSignature(version, downloadURL, checksum, signature); err != nil {
+		t.Fatalf("valid signature rejected: %v", err)
+	}
+	const expectedVector = "8uHfFTk0+zT/6wAghLNGp/kdiDLHtBuoX5V30UO28+8rDc3Yihp5peyGzJUDRmMQdeVZeEUkLox5ka8ziEZxAg=="
+	if signature != expectedVector {
+		t.Fatalf("signature vector = %q, want %q", signature, expectedVector)
+	}
+	if err := verifyUpdateSignature(version, downloadURL, checksum, ""); !errors.Is(err, errUpdateUnsigned) {
+		t.Errorf("missing signature error = %v, want %v", err, errUpdateUnsigned)
+	}
+	if err := verifyUpdateSignature(version, downloadURL+"2", checksum, signature); !errors.Is(err, errUpdateBadSignature) {
+		t.Errorf("wrong-URL signature error = %v, want %v", err, errUpdateBadSignature)
+	}
+	if err := verifyUpdateSignature(version, downloadURL, checksum, "not-base64"); !errors.Is(err, errUpdateBadSignature) {
+		t.Errorf("malformed signature error = %v, want %v", err, errUpdateBadSignature)
+	}
+
+	releasePublicKey = "bad-key"
+	if err := verifyUpdateSignature(version, downloadURL, checksum, signature); !errors.Is(err, errReleaseKeyInvalid) {
+		t.Errorf("invalid pinned key error = %v, want %v", err, errReleaseKeyInvalid)
+	}
+	releasePublicKey = ""
+	if err := verifyUpdateSignature(version, downloadURL, checksum, ""); err != nil {
+		t.Errorf("unpinned build rejected unsigned update: %v", err)
+	}
+}
+
+func TestWarnInvalidReleaseKeyLogsStartupRefusal(t *testing.T) {
+	logs := agtCaptureLogs(t)
+	origKey := releasePublicKey
+	t.Cleanup(func() { releasePublicKey = origKey })
+
+	releasePublicKey = "bad-key"
+	warnInvalidReleaseKey()
+
+	logs.mu.Lock()
+	defer logs.mu.Unlock()
+	for _, line := range logs.lines {
+		if strings.Contains(line, "pinned release public key is invalid") {
+			return
+		}
+	}
+	t.Fatalf("invalid pinned key warning missing from %v", logs.lines)
 }

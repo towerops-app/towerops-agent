@@ -174,6 +174,7 @@ func runMain(ctx context.Context, args []string) int {
 	}
 
 	slog.Info("towerops agent starting", "version", version, "built", buildDate)
+	warnInvalidReleaseKey()
 
 	var stopDebug func()
 	if settings := agentRuntimeSettings(); settings.DebugListen != "" {

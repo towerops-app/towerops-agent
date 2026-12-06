@@ -1495,8 +1495,8 @@ func (s *session) heartbeat() *pb.AgentHeartbeat {
 	// The outcome of the last self-update attempt rides every heartbeat so
 	// the fleet page shows what an update did, not just what it was told.
 	if res := readUpdateResult(); res != nil {
-		hb.UpdateTargetVersion = res.TargetVersion
-		hb.UpdateError = res.Error
+		hb.UpdateTargetVersion = updateVersionText(res.TargetVersion)
+		hb.UpdateError = truncateUTF8Bytes(res.Error, maxUpdateErrorBytes)
 		hb.UpdateAttemptedAt = res.AttemptedAt
 	}
 	return hb
@@ -1975,12 +1975,18 @@ func handleMessage(
 
 	case "update":
 		var payload struct {
-			URL      string `json:"url"`
-			Checksum string `json:"checksum"`
-			Version  string `json:"version"`
+			URL       string `json:"url"`
+			Checksum  string `json:"checksum"`
+			Version   string `json:"version"`
+			Signature string `json:"signature"`
 		}
 		if err := json.Unmarshal(msg.Payload, &payload); err != nil || payload.URL == "" || payload.Checksum == "" {
 			slog.Error("invalid update payload")
+			return false, nil
+		}
+		if err := verifyUpdateSignature(payload.Version, payload.URL, payload.Checksum, payload.Signature); err != nil {
+			slog.Error("refusing self-update", "error", err, "version", payload.Version)
+			recordUpdateFailure(payload.Version, err)
 			return false, nil
 		}
 		// The handle registers the update so process shutdown can cancel it
@@ -1995,7 +2001,7 @@ func handleMessage(
 		slog.Info("update requested", "url", sanitizeURL(payload.URL), "version", payload.Version)
 		go func() {
 			if err := doSelfUpdate(update.ctx, payload.URL, payload.Checksum, payload.Version); err != nil {
-				slog.Error("self-update failed", "error", err)
+				slog.Error("self-update failed", "error", updateErrorText(err))
 				recordUpdateFailure(payload.Version, err)
 			}
 			update.finish()

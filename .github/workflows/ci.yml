@@ -192,14 +192,15 @@ jobs:
           provenance: false
           build-args: |
             VERSION=${{ needs.version.outputs.version }}
+            RELEASE_PUBLIC_KEY=${{ vars.RELEASE_PUBLIC_KEY }}
           cache-from: type=gha,scope=${{ matrix.arch }}
           cache-to: type=gha,scope=${{ matrix.arch }},mode=max
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.version.outputs.tag }}-${{ matrix.arch }}
 
       # Runs before the binary is extracted and before the manifest job, so a
-      # vulnerable build never gets promoted to the :latest tag or attached to
-      # a GitHub Release.
+      # vulnerable build never gets promoted to a moving release tag or
+      # attached to a GitHub Release.
       - name: Scan image for vulnerabilities
         id: scan
         uses: anchore/scan-action@v7
@@ -276,9 +277,15 @@ jobs:
             ${IMAGE}:${TAG}-amd64 \
             ${IMAGE}:${TAG}-arm64
 
-          docker buildx imagetools create -t ${IMAGE}:latest \
-            ${IMAGE}:${TAG}-amd64 \
-            ${IMAGE}:${TAG}-arm64
+          if [[ "${{ needs.version.outputs.is_tag }}" == "true" ]]; then
+            docker buildx imagetools create -t ${IMAGE}:latest \
+              ${IMAGE}:${TAG}-amd64 \
+              ${IMAGE}:${TAG}-arm64
+          else
+            docker buildx imagetools create -t ${IMAGE}:edge \
+              ${IMAGE}:${TAG}-amd64 \
+              ${IMAGE}:${TAG}-arm64
+          fi
 
           docker buildx imagetools create -t ${IMAGE}:sha-${SHORT_SHA} \
             ${IMAGE}:${TAG}-amd64 \
@@ -289,7 +296,11 @@ jobs:
           echo "### Released version: ${{ needs.version.outputs.version }}" >> $GITHUB_STEP_SUMMARY
           echo "Multi-architecture build (amd64, arm64) - built in parallel" >> $GITHUB_STEP_SUMMARY
           echo "Tags pushed to GHCR:" >> $GITHUB_STEP_SUMMARY
-          echo "- \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest\`" >> $GITHUB_STEP_SUMMARY
+          if [[ "${{ needs.version.outputs.is_tag }}" == "true" ]]; then
+            echo "- \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest\`" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "- \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:edge\`" >> $GITHUB_STEP_SUMMARY
+          fi
           echo "- \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.version.outputs.tag }}\`" >> $GITHUB_STEP_SUMMARY
           echo "- \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ needs.version.outputs.short_sha }}\`" >> $GITHUB_STEP_SUMMARY
 
