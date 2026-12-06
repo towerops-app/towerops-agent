@@ -520,9 +520,9 @@ func TestMutationInventoryFootprintCountsJobsAndChecks(t *testing.T) {
 	pools.scheduler = scheduler
 	defer scheduler.cancelAll()
 
-	before := inventoryAvgDeviceBytes.Load()
-	inventoryAvgDeviceBytes.Store(123456789)
-	t.Cleanup(func() { inventoryAvgDeviceBytes.Store(before) })
+	before := inventoryFootprintCurrent.Load()
+	inventoryFootprintCurrent.Store(&inventoryFootprint{devices: 1, encodedBytes: 1, boundBytes: 1})
+	t.Cleanup(func() { inventoryFootprintCurrent.Store(before) })
 	update := &pb.AgentInventoryUpdate{
 		Revision: 1, FullSync: true, ChunkIndex: 1, ChunkCount: 1,
 		Upserts:      []*pb.AgentJob{{JobId: "job", IntervalSeconds: 60}},
@@ -530,8 +530,17 @@ func TestMutationInventoryFootprintCountsJobsAndChecks(t *testing.T) {
 		RemoveJobIds: []string{"padding"},
 	}
 	applyInventoryUpdate(pools, scheduler, update, results)
-	if inventoryAvgDeviceBytes.Load() == 123456789 {
+	footprint := inventoryFootprintCurrent.Load()
+	if footprint == nil || footprint.encodedBytes == 1 {
 		t.Fatal("job plus check inventory footprint was not recorded")
+	}
+	// Jobs and checks both count toward the encoded bytes; the device count
+	// falls back to the job count when no job carries a device id.
+	if footprint.devices != 1 {
+		t.Fatalf("footprint devices = %d, want 1", footprint.devices)
+	}
+	if footprint.boundBytes != maxInventoryAssemblyBytes {
+		t.Fatalf("footprint bound = %d, want the assembly bound", footprint.boundBytes)
 	}
 }
 
@@ -977,9 +986,10 @@ func TestMutationIncrementalFootprintAndUnversionedUpdate(t *testing.T) {
 	pools.scheduler = scheduler
 	defer scheduler.cancelAll()
 
-	before := inventoryAvgDeviceBytes.Load()
-	inventoryAvgDeviceBytes.Store(123456789)
-	t.Cleanup(func() { inventoryAvgDeviceBytes.Store(before) })
+	before := inventoryFootprintCurrent.Load()
+	sentinel := &inventoryFootprint{devices: 7, encodedBytes: 7000, boundBytes: 64 << 20}
+	inventoryFootprintCurrent.Store(sentinel)
+	t.Cleanup(func() { inventoryFootprintCurrent.Store(before) })
 	update := &pb.AgentInventoryUpdate{
 		Revision:     0,
 		Upserts:      []*pb.AgentJob{{JobId: "job", IntervalSeconds: 60}},
@@ -990,8 +1000,11 @@ func TestMutationIncrementalFootprintAndUnversionedUpdate(t *testing.T) {
 	if _, present := scheduler.jobs["job"]; !present {
 		t.Fatal("unversioned incremental update was ignored as stale")
 	}
-	if inventoryAvgDeviceBytes.Load() == 123456789 {
-		t.Fatal("incremental job plus check inventory footprint was not recorded")
+	// An incremental update must not recompute the footprint: a delta's
+	// size divided by the schedule size says nothing about what one device
+	// costs (issue 196).
+	if inventoryFootprintCurrent.Load() != sentinel {
+		t.Fatal("incremental update recomputed the inventory footprint")
 	}
 }
 

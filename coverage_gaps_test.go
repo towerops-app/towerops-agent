@@ -737,9 +737,11 @@ func TestJobSummaryZeroTick(t *testing.T) {
 }
 
 func TestNoteInventoryFootprintPerDeviceFloor(t *testing.T) {
-	noteInventoryFootprint(4, 2) // 2/4 = 0 → floored to 1
-	if got := inventoryAvgDeviceBytes.Load(); got != 1 {
-		t.Errorf("per-device floor = %d", got)
+	orig := inventoryFootprintCurrent.Load()
+	t.Cleanup(func() { inventoryFootprintCurrent.Store(orig) })
+	noteInventoryFootprint(4, 2, maxDecodedJobPayloadBytes) // 2/4 = 0, floored to 1
+	if got := inventoryCapacityDevices(); got != uint64(maxDecodedJobPayloadBytes) {
+		t.Errorf("capacity with per-device floor = %d, want the full bound", got)
 	}
 }
 

@@ -81,27 +81,31 @@ func TestJobSummaryLoggerEmitsWindow(t *testing.T) {
 }
 
 func TestRecordInventoryDeviceBytesGuards(t *testing.T) {
-	orig := inventoryAvgDeviceBytes.Swap(0)
-	t.Cleanup(func() { inventoryAvgDeviceBytes.Store(orig) })
+	orig := inventoryFootprintCurrent.Load()
+	t.Cleanup(func() { inventoryFootprintCurrent.Store(orig) })
 
-	noteInventoryFootprint(0, 100)
-	noteInventoryFootprint(4, 0)
-	if got := inventoryAvgDeviceBytes.Load(); got != 0 {
-		t.Fatalf("guards must not store, got %d", got)
+	inventoryFootprintCurrent.Store(nil)
+	noteInventoryFootprint(0, 100, maxDecodedJobPayloadBytes)
+	noteInventoryFootprint(4, 0, maxDecodedJobPayloadBytes)
+	noteInventoryFootprint(4, 80, 0)
+	if inventoryFootprintCurrent.Load() != nil {
+		t.Fatal("guards must not store a footprint")
 	}
-	noteInventoryFootprint(4, 80)
-	if got := inventoryAvgDeviceBytes.Load(); got != 20 {
-		t.Fatalf("avg = %d, want 20", got)
+	noteInventoryFootprint(4, 80, maxDecodedJobPayloadBytes)
+	footprint := inventoryFootprintCurrent.Load()
+	if footprint == nil || footprint.encodedBytes != 80 || footprint.devices != 4 {
+		t.Fatalf("footprint = %+v, want 4 devices over 80 bytes", footprint)
 	}
 }
 
 func TestInventoryCapacityDevicesFallback(t *testing.T) {
-	orig := inventoryAvgDeviceBytes.Swap(0)
-	t.Cleanup(func() { inventoryAvgDeviceBytes.Store(orig) })
+	orig := inventoryFootprintCurrent.Load()
+	t.Cleanup(func() { inventoryFootprintCurrent.Store(orig) })
+	inventoryFootprintCurrent.Store(nil)
 	if got := inventoryCapacityDevices(); got != uint64(maxDecodedJobPayloadBytes)/estimatedInventoryDeviceBytes {
 		t.Errorf("capacity = %d", got)
 	}
-	inventoryAvgDeviceBytes.Store(100)
+	noteInventoryFootprint(10, 1000, maxDecodedJobPayloadBytes)
 	if got := inventoryCapacityDevices(); got != uint64(maxDecodedJobPayloadBytes)/100 {
 		t.Errorf("capacity = %d", got)
 	}

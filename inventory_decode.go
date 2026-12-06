@@ -156,7 +156,7 @@ func applyJobList(
 		expandInventoryJobs(recurring)
 		pools.scheduler.replaceJobs(recurring, pools, out)
 		pools.applyInventoryRevision(event, jobList.Revision)
-		noteInventoryFootprint(len(recurring), proto.Size(jobList))
+		noteInventoryFootprint(distinctJobDevices(recurring), proto.Size(jobList), maxDecodedJobPayloadBytes)
 	}
 	for _, job := range oneShot {
 		expandJobQueries(job)
@@ -189,5 +189,7 @@ func applyCheckList(
 	slog.Info("received recurring checks", "count", len(checkList.Checks))
 	pools.scheduler.replaceChecks(checkList.Checks, pools, out)
 	pools.applyInventoryRevision(event, checkList.Revision)
-	noteInventoryFootprint(len(checkList.Checks), proto.Size(checkList))
+	// No footprint update: the checks frame is not the inventory's device
+	// cost, and overwriting the jobs frame's figure with bytes-per-check
+	// corrupted the capacity report (issue 196).
 }

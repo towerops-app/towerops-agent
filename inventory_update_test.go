@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
@@ -142,13 +143,10 @@ func TestInventoryIncrementalUpsertPreservesUnchanged(t *testing.T) {
 }
 
 func TestInventoryCapacityUsesMeasuredFootprint(t *testing.T) {
-	before := inventoryAvgDeviceBytes.Load()
-	defer inventoryAvgDeviceBytes.Store(before)
-	noteInventoryFootprint(10, 1000)
-	if got := inventoryAvgDeviceBytes.Load(); got != 100 {
-		t.Fatalf("measured per-device bytes = %d, want 100", got)
-	}
-	want := uint64(maxDecodedJobPayloadBytes) / 100
+	before := inventoryFootprintCurrent.Load()
+	defer inventoryFootprintCurrent.Store(before)
+	noteInventoryFootprint(10, 1000, maxInventoryAssemblyBytes)
+	want := uint64(maxInventoryAssemblyBytes) / 100
 	if got := inventoryCapacityDevices(); got != want {
 		t.Fatalf("capacity = %d, want %d", got, want)
 	}
@@ -226,5 +224,131 @@ drained:
 	}
 	if got := pools.appliedRevision.Load(); got != 10 {
 		t.Fatalf("applied revision = %d, want 10", got)
+	}
+}
+
+// capacityTestRig builds the pools/scheduler pair the inventory apply paths
+// need, with worker pools stopped on cleanup.
+func capacityTestRig(t *testing.T) (*jobPools, *recurringScheduler, *resultQueue) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	pools := &jobPools{
+		snmp:     newWorkerPool(1),
+		mikrotik: newWorkerPool(1),
+		ping:     newWorkerPool(1),
+		checks:   newWorkerPool(1),
+		notices:  make(chan outbound, 1),
+		targets:  &targetGates{},
+	}
+	pools.localScheduling = true
+	t.Cleanup(pools.snmp.stop)
+	t.Cleanup(pools.mikrotik.stop)
+	t.Cleanup(pools.ping.stop)
+	t.Cleanup(pools.checks.stop)
+	results := newResultQueueForAgentBytes(ctx, 8<<20)
+	scheduler := newRecurringScheduler(ctx, realScheduleClock{})
+	pools.scheduler = scheduler
+	t.Cleanup(scheduler.cancelAll)
+	return pools, scheduler, results
+}
+
+// capacityTestSync builds a single-chunk full sync of n devices with
+// jobsPerDevice recurring jobs each.
+func capacityTestSync(revision uint64, devices int, jobsPerDevice int) *pb.AgentInventoryUpdate {
+	update := &pb.AgentInventoryUpdate{
+		Revision: revision, FullSync: true, ChunkIndex: 1, ChunkCount: 1,
+	}
+	for device := range devices {
+		deviceID := "device-" + strconv.Itoa(device)
+		for job := range jobsPerDevice {
+			update.Upserts = append(update.Upserts, &pb.AgentJob{
+				JobId:           deviceID + "-job-" + strconv.Itoa(job),
+				DeviceId:        deviceID,
+				IntervalSeconds: 300,
+			})
+		}
+	}
+	return update
+}
+
+// Issue 196: an incremental update must leave the capacity computed from the
+// last full sync unchanged; dividing the delta by the schedule size jumped
+// the value by orders of magnitude.
+func TestInventoryCapacityStableAcrossIncrementals(t *testing.T) {
+	orig := inventoryFootprintCurrent.Load()
+	t.Cleanup(func() { inventoryFootprintCurrent.Store(orig) })
+	inventoryFootprintCurrent.Store(nil)
+
+	pools, scheduler, results := capacityTestRig(t)
+	applyInventoryUpdate(pools, scheduler, capacityTestSync(1, 100, 3), results)
+	before := inventoryCapacityDevices()
+
+	applyInventoryUpdate(pools, scheduler, &pb.AgentInventoryUpdate{
+		Revision: 2,
+		Upserts:  []*pb.AgentJob{{JobId: "device-0-job-0", DeviceId: "device-0", IntervalSeconds: 300}},
+	}, results)
+
+	if got := inventoryCapacityDevices(); got != before {
+		t.Fatalf("capacity moved from %d to %d across an incremental update", before, got)
+	}
+}
+
+// Issue 196/222: the reported value is the lane's byte bound divided by the
+// encoded bytes per distinct device, not per schedule entry.
+func TestInventoryCapacityMatchesFullSyncFootprint(t *testing.T) {
+	orig := inventoryFootprintCurrent.Load()
+	t.Cleanup(func() { inventoryFootprintCurrent.Store(orig) })
+	inventoryFootprintCurrent.Store(nil)
+
+	pools, scheduler, results := capacityTestRig(t)
+	applyInventoryUpdate(pools, scheduler, capacityTestSync(1, 100, 3), results)
+
+	footprint := inventoryFootprintCurrent.Load()
+	if footprint == nil {
+		t.Fatal("full sync recorded no footprint")
+	}
+	if footprint.devices != 100 {
+		t.Fatalf("footprint devices = %d, want 100 distinct devices, not 300 jobs", footprint.devices)
+	}
+	if footprint.boundBytes != maxInventoryAssemblyBytes {
+		t.Fatalf("footprint bound = %d, want the assembly bound", footprint.boundBytes)
+	}
+	perDevice := uint64(footprint.encodedBytes) / 100
+	want := uint64(maxInventoryAssemblyBytes) / perDevice
+	if got := inventoryCapacityDevices(); got != want {
+		t.Fatalf("capacity = %d, want %d", got, want)
+	}
+}
+
+// Issue 196: on the legacy lane a check_jobs frame must not overwrite the
+// per-device figure the jobs frame recorded.
+func TestLegacyCheckJobsFrameKeepsCapacity(t *testing.T) {
+	orig := inventoryFootprintCurrent.Load()
+	t.Cleanup(func() { inventoryFootprintCurrent.Store(orig) })
+	inventoryFootprintCurrent.Store(nil)
+
+	pools, _, results := capacityTestRig(t)
+	ctx := context.Background()
+	jobList := &pb.AgentJobList{
+		Revision: 1,
+		Jobs: []*pb.AgentJob{
+			{JobId: "device-0-poll", DeviceId: "device-0", IntervalSeconds: 300},
+			{JobId: "device-1-poll", DeviceId: "device-1", IntervalSeconds: 300},
+		},
+	}
+	applyJobList(ctx, "jobs", jobList, pools, results)
+	before := inventoryCapacityDevices()
+	if inventoryFootprintCurrent.Load() == nil {
+		t.Fatal("jobs frame recorded no footprint")
+	}
+
+	applyCheckList(ctx, "check_jobs", &pb.CheckList{
+		Revision: 1,
+		Checks:   []*pb.Check{{Id: "check-0", IntervalSeconds: 60}},
+	}, pools, results)
+
+	if got := inventoryCapacityDevices(); got != before {
+		t.Fatalf("capacity moved from %d to %d when the check_jobs frame landed", before, got)
 	}
 }
