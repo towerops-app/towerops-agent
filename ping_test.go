@@ -1904,3 +1904,32 @@ func TestParsePingSeriesRTTBoundaries(t *testing.T) {
 		t.Fatalf("end of line: replies=%d rtt=%v err=%v", replies, meanRTT, err)
 	}
 }
+
+// packetConnWithoutFD hides the embedded connection's SyscallConn, like the
+// unprivileged *icmp.PacketConn.
+type packetConnWithoutFD struct{ net.PacketConn }
+
+func TestSetSocketReadBuffer(t *testing.T) {
+	open, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen udp4: %v", err)
+	}
+	t.Cleanup(func() { _ = open.Close() })
+	closed, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen udp4: %v", err)
+	}
+	if err := closed.Close(); err != nil {
+		t.Fatalf("close udp4: %v", err)
+	}
+
+	if err := setSocketReadBuffer(open, 1<<20); err != nil {
+		t.Errorf("open socket: %v", err)
+	}
+	if err := setSocketReadBuffer(packetConnWithoutFD{open}, 1<<20); !errors.Is(err, errSocketNotConfigurable) {
+		t.Errorf("fd-less socket error = %v, want errSocketNotConfigurable", err)
+	}
+	if err := setSocketReadBuffer(closed, 1<<20); err == nil || !strings.Contains(err.Error(), "raw socket") {
+		t.Errorf("closed socket error = %v, want a raw socket failure", err)
+	}
+}

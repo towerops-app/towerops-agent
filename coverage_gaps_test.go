@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"strings"
 	"sync"
@@ -1063,4 +1065,116 @@ func TestExecuteSnmpJobLimitedGetTimeout(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("no result")
 	}
+}
+
+// A session cancelled while its result frame waits for the writer reports
+// the session error and leaves the frame unsent. The encoder seam cancels
+// the session after the entry check, so enqueueWrite sees the cancellation.
+func TestQueueResultFrameCancelledDuringEnqueue(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	orig := resultBatchEncoder
+	resultBatchEncoder = func(results []outbound) *pb.AgentResultBatch {
+		cancel()
+		return orig(results)
+	}
+	t.Cleanup(func() { resultBatchEncoder = orig })
+
+	writeCh := make(chan writeRequest) // unbuffered and unread
+	s := &session{
+		ctx: ctx, resultBatches: true, topic: "agent:test",
+		results: newResultQueueForAgentBytes(ctx, 1<<20),
+		writeCh: writeCh,
+	}
+
+	w, err := s.queueResultFrame([]outbound{{event: "result", protoPayload: []byte("x")}}, "result", true)
+	if w != nil || !errors.Is(err, errSessionCancelled) {
+		t.Fatalf("queueResultFrame = %v, %v; want nil, errSessionCancelled", w, err)
+	}
+	if len(writeCh) != 0 {
+		t.Fatal("cancelled frame reached the writer")
+	}
+}
+
+func TestRetryResultsEmptyLeavesRetryLaneEmpty(t *testing.T) {
+	s := &session{results: newResultQueue(4)}
+	s.retryResults(nil)
+	if _, ok := s.results.takeRetry(); ok {
+		t.Fatal("empty retry put a result on the retry lane")
+	}
+}
+
+// The decoder stops when the session ends while its result queue is full,
+// instead of blocking forever on a loop that no longer reads results.
+func TestInventoryDecoderStopsWhenResultsBackUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		s := &session{ctx: ctx}
+		s.startInventoryDecoder()
+		for range inventoryDecodeQueueDepth + 1 {
+			s.inventoryWork <- inventoryDecodeRequest{event: "jobs"}
+		}
+		synctest.Wait()
+		if got := len(s.inventoryResult); got != inventoryDecodeQueueDepth {
+			t.Fatalf("buffered results = %d, want %d", got, inventoryDecodeQueueDepth)
+		}
+		if got := len(s.inventoryWork); got != 0 {
+			t.Fatalf("queued work = %d, want 0 while the decoder holds the last request", got)
+		}
+		// synctest.Test fails if the decoder goroutine outlives the bubble.
+		cancel()
+	})
+}
+
+// A summary window with no job activity logs nothing.
+func TestJobSummaryLoggerSkipsIdleWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var buf bytes.Buffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+		t.Cleanup(func() { slog.SetDefault(prev) })
+		jobSummary.run.Store(0)
+		jobSummary.failed.Store(0)
+		jobSummary.partial.Store(0)
+		jobSummary.dropped.Store(0)
+
+		stop := startJobSummaryLogger(context.Background())
+		time.Sleep(jobSummaryInterval)
+		synctest.Wait()
+		stop()
+
+		if strings.Contains(buf.String(), "job summary") {
+			t.Fatalf("idle window logged a summary: %s", buf.String())
+		}
+	})
+}
+
+// Each maintenance tick drops reachability hints older than their max age.
+func TestSNMPMaintenanceTickExpiresReachability(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const device = "dev-maintenance-tick"
+		reachabilityMu.Lock()
+		reachByDevice[device] = deviceReachability{reachable: true, at: time.Now()}
+		reachabilityMu.Unlock()
+		t.Cleanup(func() {
+			reachabilityMu.Lock()
+			delete(reachByDevice, device)
+			reachabilityMu.Unlock()
+		})
+
+		ctx, cancel := context.WithCancel(context.Background())
+		p := &processPoller{workCtx: ctx, maintainDone: make(chan struct{})}
+		p.startSNMPMaintenance()
+		time.Sleep(snmpPingHintMaxAge + snmpSessionMaintenanceInterval)
+		synctest.Wait()
+
+		reachabilityMu.RLock()
+		_, kept := reachByDevice[device]
+		reachabilityMu.RUnlock()
+		if kept {
+			t.Error("stale reachability hint survived a maintenance tick")
+		}
+		cancel()
+		<-p.maintainDone
+	})
 }

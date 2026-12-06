@@ -78,29 +78,32 @@ var listenICMPRaw = net.ListenPacket
 // underlying socket supports it. Unsupported platforms and permission errors
 // are logged and ignored: the socket is still usable.
 func applySocketReadBuffer(pc net.PacketConn, bytes int, label string) {
-	type syscaller interface {
-		SyscallConn() (syscall.RawConn, error)
+	if err := setSocketReadBuffer(pc, bytes); err != nil {
+		slog.Debug("socket read buffer not set", "socket", label, "error", err, "bytes", bytes)
 	}
-	sc, ok := pc.(syscaller)
+}
+
+// errSocketNotConfigurable marks a packet connection that does not expose
+// its file descriptor, such as the unprivileged *icmp.PacketConn.
+var errSocketNotConfigurable = errors.New("socket does not expose its file descriptor")
+
+// setSocketReadBuffer applies SO_RCVBUF through the connection's raw fd.
+func setSocketReadBuffer(pc net.PacketConn, bytes int) error {
+	sc, ok := pc.(syscall.Conn)
 	if !ok {
-		slog.Debug("socket read buffer not configurable", "socket", label)
-		return
-	}
-	raw, err := sc.SyscallConn()
-	if err != nil {
-		slog.Debug("socket syscall conn unavailable", "socket", label, "error", err)
-		return
+		return errSocketNotConfigurable
 	}
 	var sockErr error
-	if ctlErr := raw.Control(func(fd uintptr) {
-		sockErr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, bytes)
-	}); ctlErr != nil {
-		slog.Debug("socket control failed", "socket", label, "error", ctlErr)
-		return
+	raw, err := sc.SyscallConn()
+	if err == nil {
+		err = raw.Control(func(fd uintptr) {
+			sockErr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, bytes)
+		})
 	}
-	if sockErr != nil {
-		slog.Debug("socket read buffer set failed", "socket", label, "error", sockErr, "bytes", bytes)
+	if err != nil {
+		return fmt.Errorf("raw socket: %w", err)
 	}
+	return sockErr
 }
 
 var icmpMarshal = func(m *icmp.Message) ([]byte, error) { return m.Marshal(nil) }
