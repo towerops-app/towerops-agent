@@ -95,14 +95,14 @@ func testPools(t *testing.T) *jobPools {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &jobPools{
-		snmp:            newWorkerPool(4),
-		mikrotik:        newWorkerPool(4),
-		ping:            newWorkerPool(4),
-		checks:          newWorkerPool(4),
-		ubnt:            newWorkerPool(2),
-		throughput:      newWorkerPool(1),
-		notices:         make(chan outbound, overloadNoticeQueueSize),
-		targets:         &targetGates{},
+		snmp:       newWorkerPool(4),
+		mikrotik:   newWorkerPool(4),
+		ping:       newWorkerPool(4),
+		checks:     newWorkerPool(4),
+		ubnt:       newWorkerPool(2),
+		throughput: newWorkerPool(1),
+		notices:    make(chan outbound, overloadNoticeQueueSize),
+		targets:    &targetGates{},
 	}
 	p.scheduler = newRecurringScheduler(ctx, realScheduleClock{})
 	p.pingEngine = newPingEngine(ctx)
@@ -6513,8 +6513,8 @@ func TestSessionLoopRetriesEarlyRejectionWithFullSpool(t *testing.T) {
 
 	select {
 	case retry := <-writeCh:
-		var retriedFrame channelMsg
-		if err := json.Unmarshal(retry.data, &retriedFrame); err != nil {
+		retriedFrame, err := decodePhoenixMessage(websocket.MessageText, retry.data)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if retriedFrame.Event != "result" || *retriedFrame.Ref == *frame.Ref {
