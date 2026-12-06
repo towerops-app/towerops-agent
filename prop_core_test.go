@@ -1870,7 +1870,7 @@ func TestPropCoreFormatMetricsLines(t *testing.T) {
 		snapshot := metricsSnapshot{InventoryCapacity: rapid.OneOf(rapid.Just(uint64(0)), rapid.Uint64()).Draw(t, "capacity")}
 		page := formatMetrics(snapshot, pools)
 		lines := strings.Split(strings.TrimSuffix(page, "\n"), "\n")
-		want := 13 + 2*len(pools)
+		want := 14 + 2*len(pools)
 		if snapshot.InventoryCapacity > 0 {
 			want++
 		}

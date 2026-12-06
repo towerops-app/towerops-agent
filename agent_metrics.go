@@ -23,6 +23,7 @@ type agentMetrics struct {
 	snmpTimeouts    atomic.Uint64
 	rateLimitWaitNs atomic.Uint64
 	skippedTicks    atomic.Uint64
+	silentSkips     atomic.Uint64
 	// pingExecFallback flips to 1 the first time a ping job lands on the
 	// exec path because no ICMP socket could be opened.
 	pingExecFallback atomic.Uint64
@@ -82,6 +83,7 @@ type metricsSnapshot struct {
 	SNMPTimeouts       uint64
 	RateLimitWaitMS    uint64
 	SkippedTicks       uint64
+	SilentSkips        uint64
 	ScheduleLagMS      uint64
 	HasScheduleLag     bool
 	ResultDropped      uint64
@@ -121,6 +123,7 @@ func (m *agentMetrics) snapshot() metricsSnapshot {
 		SNMPTimeouts:       m.snmpTimeouts.Load(),
 		RateLimitWaitMS:    m.rateLimitWaitNs.Load() / uint64(time.Millisecond),
 		SkippedTicks:       m.skippedTicks.Load(),
+		SilentSkips:        m.silentSkips.Load(),
 		ScheduleLagMS:      lag,
 		HasScheduleLag:     hasLag,
 		ResultDropped:      resultQueueDroppedTotal.Load(),
@@ -138,6 +141,7 @@ func formatMetrics(snapshot metricsSnapshot, poolLoads []poolLoadSnapshot) strin
 	fmt.Fprintf(&b, "snmp_timeouts %d\n", snapshot.SNMPTimeouts)
 	fmt.Fprintf(&b, "rate_limit_wait_ms %d\n", snapshot.RateLimitWaitMS)
 	fmt.Fprintf(&b, "skipped_ticks %d\n", snapshot.SkippedTicks)
+	fmt.Fprintf(&b, "silent_polls_skipped %d\n", snapshot.SilentSkips)
 	fmt.Fprintf(&b, "schedule_lag_ms_p95 %d\n", snapshot.ScheduleLagMS)
 	fmt.Fprintf(&b, "results_dropped %d\n", snapshot.ResultDropped)
 	fmt.Fprintf(&b, "traps_dropped %d\n", snapshot.TrapsDropped)

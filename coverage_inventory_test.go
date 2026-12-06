@@ -396,7 +396,7 @@ func TestApplyCheckDeltaGuards(t *testing.T) {
 	if entry == nil {
 		t.Fatal("check was not scheduled")
 	}
-	if !entry.spec.submit(ctx, func() {}) {
+	if !entry.spec.submit(ctx, time.Time{}, func() {}) {
 		t.Error("check submit refused by an idle pool")
 	}
 

@@ -100,7 +100,7 @@ func testScheduleSpec(id, value string, interval time.Duration, runs chan<- sche
 		id:       id,
 		interval: interval,
 		payload:  &pb.Check{Id: id, CheckType: value},
-		submit: func(ctx context.Context, done func()) bool {
+		submit: func(ctx context.Context, planned time.Time, done func()) bool {
 			if ctx.Err() != nil {
 				return false
 			}
@@ -439,7 +439,7 @@ func TestRecurringSchedulerWaitsForPoolCapacity(t *testing.T) {
 		id:       "job-1",
 		interval: 29 * time.Second,
 		payload:  &pb.AgentJob{JobId: "job-1"},
-		submit: func(ctx context.Context, done func()) bool {
+		submit: func(ctx context.Context, planned time.Time, done func()) bool {
 			return pool.submitWait(ctx, func() {
 				close(started)
 				done()
@@ -502,7 +502,7 @@ func TestRecurringSchedulerRetriesAfterRejectedSubmission(t *testing.T) {
 	go func() {
 		continued <- scheduler.runOnce(context.Background(), scheduleSpec{
 			interval: time.Hour,
-			submit: func(context.Context, func()) bool {
+			submit: func(context.Context, time.Time, func()) bool {
 				return false
 			},
 		})
@@ -521,7 +521,7 @@ func TestRecurringSchedulerRejectedSubmissionStopsOnCancellation(t *testing.T) {
 	scheduler := newRecurringScheduler(context.Background(), realScheduleClock{})
 	if scheduler.runOnce(ctx, scheduleSpec{
 		interval: time.Hour,
-		submit: func(context.Context, func()) bool {
+		submit: func(context.Context, time.Time, func()) bool {
 			return false
 		},
 	}) {

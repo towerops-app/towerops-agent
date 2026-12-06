@@ -757,7 +757,7 @@ func mutationScheduleSpec(id string, payload *pb.AgentJob) scheduleSpec {
 		id:       id,
 		interval: time.Minute,
 		payload:  payload,
-		submit:   func(context.Context, func()) bool { return false },
+		submit:   func(context.Context, time.Time, func()) bool { return false },
 	}
 }
 

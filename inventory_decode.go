@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"time"
 
 	"github.com/towerops-app/towerops-agent/pb"
 	"google.golang.org/protobuf/proto"
@@ -188,7 +189,7 @@ func applyCheckList(
 		pools.scheduler.replaceChecks(nil, pools, out)
 		for _, check := range checkList.Checks {
 			if check != nil {
-				_ = submitCheck(ctx, check, pools, out, func() {}, false)
+				_ = submitCheck(ctx, check, pools, out, func() {}, false, time.Time{})
 			}
 		}
 		return
