@@ -155,6 +155,29 @@ func TestHandleResultReplyDelaysOverloadedRetry(t *testing.T) {
 	}
 }
 
+// When every pending entry is a spooled frame awaiting the cumulative ack,
+// eviction cannot make progress and the cap overflows by one instead of
+// spinning or dropping an unacked result.
+func TestTrackPendingFrameBreaksWhenNothingEvictable(t *testing.T) {
+	results := newResultQueue(4)
+	s := &session{
+		results:            results,
+		serverCapabilities: map[string]struct{}{capabilityResultAck: {}},
+		pending:            make(map[string]pendingResult),
+	}
+	for i := 0; i < maxPendingResults; i++ {
+		ref := strconv.Itoa(i + 1)
+		s.pending[ref] = pendingResult{seq: uint64(i + 1), spooled: true}
+	}
+	s.trackPendingFrame("over", []outbound{{event: "result", payload: json.RawMessage(`{}`)}}, false)
+	if len(s.pending) != maxPendingResults+1 {
+		t.Fatalf("pending len = %d, want %d", len(s.pending), maxPendingResults+1)
+	}
+	if _, ok := s.pending["1"]; !ok {
+		t.Error("spooled entries must survive eviction")
+	}
+}
+
 // The delayed retry reports a full spool instead of blocking or panicking.
 func TestDelayedRetryDroppedWhenSpoolFull(t *testing.T) {
 	logs := agtCaptureLogs(t)

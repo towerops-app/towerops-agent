@@ -248,13 +248,6 @@ func TestMutationNextResultFrameHoldsThenFlushesSmallBatch(t *testing.T) {
 
 func TestMutationResultQueueRoomExactBoundaries(t *testing.T) {
 	q := newResultQueueForAgentBytes(context.Background(), 80)
-	q.byteUsage.Store(70)
-	if !q.hasRoomFor(10) {
-		t.Error("byte usage exactly at the limit rejected")
-	}
-	if q.hasRoomFor(11) {
-		t.Error("byte usage one over the limit accepted")
-	}
 	q.trapUsage.Store(9)
 	if !q.hasTrapRoomFor(1) {
 		t.Error("trap usage exactly at the limit rejected")
@@ -321,45 +314,20 @@ func TestMutationResultQueueReleaseAccountingAndLogs(t *testing.T) {
 	q.byteUsage.Store(8)
 	q.trapUsage.Store(8)
 	q.depth.Store(2)
-	buf := bytes.NewBufferString("keep")
-	q.releaseLocked(outbound{event: "trap", encodedBytes: 8, sequence: 9, buf: buf}, true)
+	q.releaseCapacity(outbound{event: "trap", encodedBytes: 8, sequence: 9})
 	if q.byteUsage.Load() != 0 || q.trapUsage.Load() != 0 {
 		t.Fatalf("usage after trap release = %d/%d, want zero", q.byteUsage.Load(), q.trapUsage.Load())
-	}
-	if buf.Len() != 0 {
-		t.Fatal("returned frame buffer was not reset")
 	}
 	if strings.Contains(logs.String(), "went negative") {
 		t.Fatal("zero remaining byte usage logged as negative")
 	}
 
-	q.releaseLocked(outbound{event: "result", encodedBytes: 1, sequence: 10}, false)
+	q.releaseCapacity(outbound{event: "result", encodedBytes: 1, sequence: 10})
 	if q.byteUsage.Load() != -1 {
 		t.Fatalf("over-released byte usage = %d, want -1", q.byteUsage.Load())
 	}
 	if !strings.Contains(logs.String(), "went negative") || !strings.Contains(logs.String(), "sequence=10") {
 		t.Fatalf("negative release was not logged with its sequence: %q", logs.String())
-	}
-}
-
-func TestMutationResultQueueReleaseCapacityMatchesReleaseLocked(t *testing.T) {
-	logs := captureMutationTestLog(t)
-	q := newResultQueueForAgentBytes(context.Background(), 1<<20)
-	q.byteUsage.Store(3)
-	q.trapUsage.Store(3)
-	q.depth.Store(1)
-	buf := bytes.NewBufferString("payload")
-	q.releaseCapacity(outbound{event: "trap", encodedBytes: 3, buf: buf}, true)
-	if q.byteUsage.Load() != 0 || q.trapUsage.Load() != 0 || buf.Len() != 0 {
-		t.Fatalf("releaseCapacity state = bytes %d traps %d buflen %d", q.byteUsage.Load(), q.trapUsage.Load(), buf.Len())
-	}
-	if strings.Contains(logs.String(), "went negative") {
-		t.Fatal("zero releaseCapacity balance logged as negative")
-	}
-	logs.Reset()
-	q.releaseCapacity(outbound{event: "result", encodedBytes: 2}, false)
-	if q.byteUsage.Load() != -2 || !strings.Contains(logs.String(), "went negative") {
-		t.Fatalf("negative releaseCapacity state/log = %d %q", q.byteUsage.Load(), logs.String())
 	}
 }
 

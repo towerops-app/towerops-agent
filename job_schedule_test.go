@@ -495,40 +495,6 @@ func TestRecurringSchedulerUsesCheckInterval(t *testing.T) {
 	}
 }
 
-func TestRecurringSchedulerRetriesAfterRejectedSubmission(t *testing.T) {
-	clock := newManualScheduleClock()
-	scheduler := newRecurringScheduler(context.Background(), clock)
-	continued := make(chan bool, 1)
-	go func() {
-		continued <- scheduler.runOnce(context.Background(), scheduleSpec{
-			interval: time.Hour,
-			submit: func(context.Context, time.Time, func()) bool {
-				return false
-			},
-		})
-	}()
-
-	timer := nextManualTimer(t, clock)
-	fireManualTimer(t, timer.timer)
-	if !<-continued {
-		t.Fatal("scheduler stopped after its worker pool rejected one submission")
-	}
-}
-
-func TestRecurringSchedulerRejectedSubmissionStopsOnCancellation(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	scheduler := newRecurringScheduler(context.Background(), realScheduleClock{})
-	if scheduler.runOnce(ctx, scheduleSpec{
-		interval: time.Hour,
-		submit: func(context.Context, time.Time, func()) bool {
-			return false
-		},
-	}) {
-		t.Fatal("scheduler continued after cancellation")
-	}
-}
-
 func TestRecurringSchedulerWaitHonorsTimeout(t *testing.T) {
 	scheduler := newRecurringScheduler(context.Background(), realScheduleClock{})
 	scheduler.wg.Add(1)

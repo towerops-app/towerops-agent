@@ -339,8 +339,8 @@ func applyIncrementalUpdate(
 		return
 	}
 
-	expandInventoryJobs(update.Upserts)
-	expandInventoryChecks(update.UpsertChecks)
+	// OID columns arrive already expanded: the decode worker normalizes
+	// them while the payload is off the session loop (issue 215).
 
 	// The delta path touches only the ids the update names: unchanged
 	// assignments keep their scheduleEntry, phase and fingerprint without a

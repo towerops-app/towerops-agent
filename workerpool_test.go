@@ -584,7 +584,6 @@ func TestSetWorkerLimitUnblocksDuringSaturation(t *testing.T) {
 	statsDone := make(chan struct{})
 	go func() {
 		pool.stats()
-		pool.workerLimit()
 		pool.refusing()
 		close(statsDone)
 	}()

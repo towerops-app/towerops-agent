@@ -182,7 +182,7 @@ func TestWorkerPoolSetWorkerLimit(t *testing.T) {
 	}
 
 	pool.setWorkerLimit(1)
-	if got := pool.workerLimit(); got != 1 {
+	if got := int(pool.limit.Load()); got != 1 {
 		t.Fatalf("worker limit = %d, want 1", got)
 	}
 

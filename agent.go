@@ -383,12 +383,10 @@ type session struct {
 	// pending tracks result refs awaiting a server phx_reply so a rejected
 	// delivery (e.g. an oversized payload) can be retried instead of being
 	// acked on websocket write alone. Only the session loop touches it.
-	// pendingSeq numbers insertions; pendingOrder is a ring of refs so the
-	// count cap evicts the oldest without scanning the map (B8).
-	pending      map[string]pendingResult
-	pendingOrder []string
-	pendingHead  int
-	pendingSeq   uint64
+	// pendingSeq numbers insertions; when the count cap is hit the eviction
+	// scans the map for the lowest seq (B8).
+	pending    map[string]pendingResult
+	pendingSeq uint64
 
 	// ackedResults counts spooled results the writer acknowledged. The
 	// shutdown drain reads it from its own goroutine to log how many
@@ -991,7 +989,13 @@ func (s *session) trackPendingFrame(ref string, results []outbound, spooled bool
 		seq:     s.pendingSeq,
 		spooled: spooled,
 	}
-	s.pushPendingOrder(ref)
+	for len(s.pending) >= maxPendingResults {
+		before := len(s.pending)
+		s.evictOldestPending()
+		if len(s.pending) == before {
+			break
+		}
+	}
 	s.pending[ref] = entry
 }
 
@@ -1011,7 +1015,6 @@ func (s *session) releasePendingThrough(sequence uint64) {
 		}
 		if highest != 0 && highest <= sequence {
 			delete(s.pending, ref)
-			s.removePendingOrder(ref)
 		}
 	}
 }
@@ -1019,32 +1022,7 @@ func (s *session) releasePendingThrough(sequence uint64) {
 func (s *session) trackPendingCleanup(ref string, results []outbound) {
 	// The frame never reached the writer; nothing waits on its ref.
 	delete(s.pending, ref)
-	s.removePendingOrder(ref)
 	_ = results
-}
-
-// pushPendingOrder appends a ref to the eviction ring, growing it once.
-func (s *session) pushPendingOrder(ref string) {
-	if len(s.pendingOrder) < maxPendingResults {
-		s.pendingOrder = append(s.pendingOrder, ref)
-		return
-	}
-	if len(s.pending) >= maxPendingResults {
-		s.evictOldestPending()
-	}
-	s.pendingOrder[s.pendingHead] = ref
-	s.pendingHead = (s.pendingHead + 1) % len(s.pendingOrder)
-}
-
-// removePendingOrder drops a ref from the eviction ring after a failed queue.
-func (s *session) removePendingOrder(ref string) {
-	for i := range s.pendingOrder {
-		pos := (s.pendingHead + i) % len(s.pendingOrder)
-		if s.pendingOrder[pos] == ref {
-			s.pendingOrder[pos] = ""
-			return
-		}
-	}
 }
 
 // resolveInFlight settles a completed write. Count mode frees the spool slot
@@ -1143,7 +1121,6 @@ func (s *session) evictOldestPending() {
 		return
 	}
 	delete(s.pending, oldestRef)
-	s.removePendingOrder(oldestRef)
 }
 
 // prunePending drops entries the server never answered. It runs on the
@@ -1303,7 +1280,6 @@ func (s *session) handleResultReply(msg channelMsg) {
 		return
 	}
 	delete(s.pending, *msg.Ref)
-	s.removePendingOrder(*msg.Ref)
 	results := p.results
 	if len(results) == 0 {
 		results = []outbound{p.result}

@@ -256,37 +256,6 @@ func TestNextResultFrameSelection(t *testing.T) {
 	}
 }
 
-func TestHasRoomFor(t *testing.T) {
-	// Channel-bounded mode: room depends on ingress channel occupancy.
-	ch := newResultQueue(8)
-	if !ch.hasRoomFor(1 << 20) {
-		t.Error("channel-bounded queue must report room")
-	}
-	ch.items <- outbound{}
-	ch.items = make(chan outbound, 1)
-	ch.items <- outbound{}
-	if ch.hasRoomFor(1) {
-		t.Error("full ingress channel must report no room")
-	}
-
-	// Byte mode: channel occupancy then byte ceiling.
-	q := newResultQueueForAgentBytes(context.Background(), 64)
-	if !q.hasRoomFor(10) {
-		t.Error("empty byte queue must report room")
-	}
-	q.byteUsage.Store(60)
-	if q.hasRoomFor(10) {
-		t.Error("byte ceiling must report no room")
-	}
-	q.byteUsage.Store(0)
-	full := newResultQueueForAgentBytes(context.Background(), 1<<20)
-	full.items = make(chan outbound, 1)
-	full.items <- outbound{}
-	if full.hasRoomFor(1) {
-		t.Error("full byte-mode ingress must report no room")
-	}
-}
-
 func TestPendingAckCount(t *testing.T) {
 	q := newResultQueueForAgentBytes(context.Background(), 1<<20)
 	r := outbound{event: "result", sequence: 7, protoPayload: []byte("x")}
