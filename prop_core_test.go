@@ -1064,6 +1064,27 @@ func TestPropCorePhoenixV2TextRoundTrip(t *testing.T) {
 	})
 }
 
+// marshalChannelFrame hand-builds the legacy V1 object frame so tests can
+// pin the inbound decoder's tolerance for it. Production frames are always
+// Phoenix V2; this helper exists only for the round-trip property.
+func marshalChannelFrame(topic, event string, payload json.RawMessage, ref *string) (*bytes.Buffer, []byte) {
+	buf := framePool.Get().(*bytes.Buffer)
+	buf.WriteString(`{"topic":`)
+	buf.WriteString(strconv.Quote(topic))
+	buf.WriteString(`,"event":`)
+	buf.WriteString(strconv.Quote(event))
+	buf.WriteString(`,"payload":`)
+	buf.Write(payload)
+	if ref != nil {
+		buf.WriteString(`,"ref":`)
+		buf.WriteString(strconv.Quote(*ref))
+	} else {
+		buf.WriteString(`,"ref":null`)
+	}
+	buf.WriteByte('}')
+	return buf, buf.Bytes()
+}
+
 // TestPropCoreLegacyFrameRoundTrip checks the hand-built V1 object frame for
 // the printable ASCII identifiers the agent uses: it is valid JSON, it is
 // not mistaken for a V2 array, and it decodes to the same values with the
@@ -1870,7 +1891,7 @@ func TestPropCoreFormatMetricsLines(t *testing.T) {
 		snapshot := metricsSnapshot{InventoryCapacity: rapid.OneOf(rapid.Just(uint64(0)), rapid.Uint64()).Draw(t, "capacity")}
 		page := formatMetrics(snapshot, pools)
 		lines := strings.Split(strings.TrimSuffix(page, "\n"), "\n")
-		want := 14 + 2*len(pools)
+		want := 15 + 2*len(pools)
 		if snapshot.InventoryCapacity > 0 {
 			want++
 		}

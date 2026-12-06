@@ -85,7 +85,6 @@ type metricsSnapshot struct {
 	SkippedTicks       uint64
 	SilentSkips        uint64
 	ScheduleLagMS      uint64
-	HasScheduleLag     bool
 	ResultDropped      uint64
 	TrapsDropped       uint64
 	TrapsRateLimited   uint64
@@ -118,14 +117,13 @@ func poolLoadSnapshots() []poolLoadSnapshot {
 }
 
 func (m *agentMetrics) snapshot() metricsSnapshot {
-	lag, hasLag := m.scheduleLagP95()
+	lag, _ := m.scheduleLagP95()
 	return metricsSnapshot{
 		SNMPTimeouts:       m.snmpTimeouts.Load(),
 		RateLimitWaitMS:    m.rateLimitWaitNs.Load() / uint64(time.Millisecond),
 		SkippedTicks:       m.skippedTicks.Load(),
 		SilentSkips:        m.silentSkips.Load(),
 		ScheduleLagMS:      lag,
-		HasScheduleLag:     hasLag,
 		ResultDropped:      resultQueueDroppedTotal.Load(),
 		TrapsDropped:       trapDroppedTotal.Load(),
 		TrapsRateLimited:   trapRateLimitedTotal.Load(),
@@ -152,6 +150,7 @@ func formatMetrics(snapshot metricsSnapshot, poolLoads []poolLoadSnapshot) strin
 	fmt.Fprintf(&b, "ping_events_dropped %d\n", snapshot.PingEventsDropped)
 	fmt.Fprintf(&b, "spool_depth %d\n", snapshot.SpoolDepth)
 	fmt.Fprintf(&b, "spool_bytes %d\n", snapshot.SpoolBytes)
+	fmt.Fprintf(&b, "spool_limit_bytes %d\n", snapshot.SpoolLimit)
 	if snapshot.InventoryCapacity > 0 {
 		fmt.Fprintf(&b, "inventory_capacity_devices %d\n", snapshot.InventoryCapacity)
 	}
@@ -197,7 +196,7 @@ func startDebugServer(address string, loadsFn func() []poolLoadSnapshot) (func()
 		if loadsFn != nil {
 			loads = loadsFn()
 		}
-		_, _ = w.Write([]byte(formatMetrics(processMetrics.snapshot(), loads)))
+		_, _ = w.Write([]byte(formatMetrics(heartbeatMetrics(activeResultQueue.Load()), loads)))
 	})
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
@@ -205,7 +204,7 @@ func startDebugServer(address string, loadsFn func() []poolLoadSnapshot) (func()
 	}
 	server := &http.Server{
 		Handler:           mux,
-		ReadHeaderTimeout: 5000000000,
+		ReadHeaderTimeout: 5 * time.Second,
 	}
 	done := make(chan struct{})
 	go func() {

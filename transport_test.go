@@ -244,7 +244,7 @@ func TestQueuedResultBatchAssignsSequenceBeforeEncoding(t *testing.T) {
 	t.Cleanup(func() { resultBatchEncoder = orig })
 
 	s := &session{
-		ctx: ctx, v2: true, resultBatches: true, topic: "agent:test",
+		ctx: ctx, resultBatches: true, topic: "agent:test",
 		results:            newResultQueueForAgentBytes(ctx, 1<<20),
 		writeCh:            make(chan writeRequest, 4),
 		serverCapabilities: map[string]struct{}{"result_batch_v1": {}},
@@ -349,7 +349,7 @@ func sequenceRecorder(t *testing.T) *[][]uint64 {
 // the shape the production loop sends frames through.
 func batchSession(ctx context.Context) *session {
 	return &session{
-		ctx: ctx, v2: true, resultBatches: true, topic: "agent:test",
+		ctx: ctx, resultBatches: true, topic: "agent:test",
 		results:            newResultQueueForAgentBytes(ctx, 1<<20),
 		writeCh:            make(chan writeRequest, 8),
 		serverCapabilities: map[string]struct{}{"result_batch_v1": {}},

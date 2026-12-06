@@ -178,6 +178,53 @@ func TestTrackPendingFrameBreaksWhenNothingEvictable(t *testing.T) {
 	}
 }
 
+// A binary V2 reply carries its status in the frame with the payload as the
+// bare response object; the rejection must still reach the overload retry
+// path rather than being logged unparseable (issue 188).
+func TestHandleResultReplyParsesV2BinaryReply(t *testing.T) {
+	orig := overloadRetryDelay
+	t.Cleanup(func() { overloadRetryDelay = orig })
+	overloadRetryDelay = 100 * time.Millisecond
+
+	results := newResultQueue(4)
+	s := &session{results: results}
+	s.trackPendingFrame("5", []outbound{{event: "result", payload: json.RawMessage(`{"binary":"e30="}`)}}, true)
+
+	// Encode a Phoenix V2 binary reply: kind 1, then the four length bytes,
+	// join ref, ref, topic, status and the response payload.
+	payload := []byte(`{"reason":"overloaded"}`)
+	frame := []byte{1, 1, 1, 9, 5}
+	frame = append(frame, '1', '5')
+	frame = append(frame, "agent:abc"...)
+	frame = append(frame, "error"...)
+	frame = append(frame, payload...)
+	msg, err := decodePhoenixMessage(websocket.MessageBinary, frame)
+	if err != nil {
+		t.Fatalf("decodePhoenixMessage: %v", err)
+	}
+	if msg.Status != "error" {
+		t.Fatalf("decoded status = %q, want error", msg.Status)
+	}
+
+	ref := "5"
+	msg.Ref = &ref
+	start := time.Now()
+	s.handleResultReply(msg)
+
+	select {
+	case queued := <-results.items:
+		if elapsed := time.Since(start); elapsed < overloadRetryDelay {
+			t.Fatalf("retry arrived after %v, want at least %v", elapsed, overloadRetryDelay)
+		}
+		if queued.attempts != 1 {
+			t.Fatalf("requeued attempts = %d, want 1", queued.attempts)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("v2 binary rejection was never requeued")
+
+	}
+}
+
 // The delayed retry reports a full spool instead of blocking or panicking.
 func TestDelayedRetryDroppedWhenSpoolFull(t *testing.T) {
 	logs := agtCaptureLogs(t)
@@ -1082,11 +1129,11 @@ func TestLoopPausesResultSendsAfterRateLimited(t *testing.T) {
 		for {
 			select {
 			case w := <-s.writeCh:
-				var envelope struct {
-					Ref string `json:"ref"`
+				ref := ""
+				if msg, err := decodePhoenixMessage(websocket.MessageText, w.data); err == nil && msg.Ref != nil {
+					ref = *msg.Ref
 				}
-				_ = json.Unmarshal(w.data, &envelope)
-				refs <- frameRef{data: string(w.data), ref: envelope.Ref}
+				refs <- frameRef{data: string(w.data), ref: ref}
 				w.ack <- nil
 			case <-sessionCtx.Done():
 				return

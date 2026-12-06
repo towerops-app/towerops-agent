@@ -294,7 +294,6 @@ func applyFullSyncChunk(
 	}
 	jobs, checks, _, _, encodedBytes := assembler.merged()
 	expandInventoryJobs(jobs)
-	expandInventoryChecks(checks)
 
 	// An authoritative full sync with no entries is still authoritative,
 	// but only when the scheduler accepted it: a paused or closed
@@ -410,7 +409,3 @@ var (
 	inventoryAssemblers   = make(map[*jobPools]*inventoryAssembler)
 )
 
-func expandInventoryChecks(checks []*pb.Check) {
-	// Checks carry no OID columns today; the hook exists so a future Check
-	// compact form lands in one normalization path.
-}

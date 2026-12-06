@@ -209,16 +209,12 @@ func TestParseJoinReplyLegacy(t *testing.T) {
 func TestMarshalPhoenixEnvelopeErrors(t *testing.T) {
 	longTopic := strings.Repeat("t", 300)
 	// Raw push over the field bound fails.
-	if _, _, _, err := marshalPhoenixEnvelope(longTopic, "e", "j", []byte("{}"), nil, true, true); err == nil {
+	if _, _, _, err := marshalPhoenixEnvelope(longTopic, "e", "j", []byte("{}"), nil, true); err == nil {
 		t.Error("raw envelope must fail on long topic")
 	}
 	// V2 text envelope fails on invalid JSON payload.
-	if _, _, _, err := marshalPhoenixEnvelope("t", "e", "j", []byte("{bad"), nil, true, false); err == nil {
+	if _, _, _, err := marshalPhoenixEnvelope("t", "e", "j", []byte("{bad"), nil, false); err == nil {
 		t.Error("v2 text envelope must fail on bad payload")
-	}
-	// V1 path with invalid JSON envelope also errors.
-	if _, _, _, err := marshalPhoenixEnvelope("t", "e", "j", []byte("{bad"), nil, false, false); err != nil {
-		t.Errorf("v1 marshal cannot fail: %v", err)
 	}
 }
 
@@ -232,7 +228,7 @@ func TestSendBinaryErrorPaths(t *testing.T) {
 	defer cancel()
 
 	t.Run("marshal failure on raw lane", func(t *testing.T) {
-		s := &session{ctx: ctx, v2: true, serverCapabilities: map[string]struct{}{"x": {}}}
+		s := &session{ctx: ctx, serverCapabilities: map[string]struct{}{"x": {}}}
 		if s.sendBinary("result", badProtoMessage()) {
 			t.Error("marshal failure must return false")
 		}
@@ -244,7 +240,7 @@ func TestSendBinaryErrorPaths(t *testing.T) {
 		}
 	})
 	t.Run("envelope error", func(t *testing.T) {
-		s := &session{ctx: ctx, v2: true, serverCapabilities: map[string]struct{}{"x": {}},
+		s := &session{ctx: ctx, serverCapabilities: map[string]struct{}{"x": {}},
 			topic: strings.Repeat("t", 300)}
 		if s.sendBinary("result", &pb.AgentHeartbeat{}) {
 			t.Error("envelope failure must return false")
@@ -280,7 +276,7 @@ func TestQueueResultFrameErrors(t *testing.T) {
 	})
 	t.Run("batch marshal error", func(t *testing.T) {
 		s := &session{
-			ctx: ctx, v2: true, resultBatches: true,
+			ctx: ctx, resultBatches: true,
 			results:            newResultQueueForAgentBytes(ctx, 1<<20),
 			writeCh:            make(chan writeRequest, 4),
 			serverCapabilities: map[string]struct{}{"x": {}},
@@ -1067,7 +1063,6 @@ func TestLoopBatchFlush(t *testing.T) {
 	s, end := loopSession(ctx, results)
 	defer end()
 	s.resultBatches = true
-	s.v2 = true
 	s.serverCapabilities = map[string]struct{}{capabilityResultBatch: {}}
 
 	// Park a result so the flush has something to write.
