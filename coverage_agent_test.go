@@ -970,7 +970,7 @@ func TestLoopReplyAndAck(t *testing.T) {
 		results := newResultQueueForAgentBytes(ctx, 1<<20)
 		s, end := loopSession(ctx, results)
 		ref := "11"
-		s.trackPendingFrame(ref, []outbound{{event: "result", payload: json.RawMessage(`{}`), sequence: 1}})
+		s.trackPendingFrame(ref, []outbound{{event: "result", payload: json.RawMessage(`{}`), sequence: 1}}, true)
 		if err := runLoopFor(t, s, end, func() {
 			payload, _ := json.Marshal(map[string]any{
 				"status":   "ok",
@@ -1129,7 +1129,7 @@ func TestPrunePendingExpired(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s := &session{ctx: ctx, results: newResultQueue(4)}
-	s.trackPendingFrame("old", []outbound{{event: "result", payload: json.RawMessage(`{}`)}})
+	s.trackPendingFrame("old", []outbound{{event: "result", payload: json.RawMessage(`{}`)}}, true)
 	entry := s.pending["old"]
 	entry.sentAt = time.Now().Add(-2 * pendingReplyTTL)
 	s.pending["old"] = entry
@@ -1143,8 +1143,8 @@ func TestEvictOldestPending(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s := &session{ctx: ctx, results: newResultQueue(4)}
-	s.trackPendingFrame("first", []outbound{{event: "result"}})
-	s.trackPendingFrame("second", []outbound{{event: "result"}})
+	s.trackPendingFrame("first", []outbound{{event: "result"}}, true)
+	s.trackPendingFrame("second", []outbound{{event: "result"}}, true)
 	s.evictOldestPending()
 	if _, ok := s.pending["first"]; ok {
 		t.Error("oldest must be evicted")
@@ -1152,6 +1152,17 @@ func TestEvictOldestPending(t *testing.T) {
 	if _, ok := s.pending["second"]; !ok {
 		t.Error("newest must remain")
 	}
+
+	s.serverCapabilities = map[string]struct{}{capabilityResultAck: {}}
+	s.trackPendingFrame("notice", []outbound{{event: "overloaded_notice"}}, false)
+	s.evictOldestPending()
+	if _, ok := s.pending["second"]; !ok {
+		t.Error("ack-mode spooled entry was evicted by count")
+	}
+	if _, ok := s.pending["notice"]; ok {
+		t.Error("unspooled entry survived count eviction")
+	}
+
 	// Empty map: no-op.
 	s.pending = nil
 	s.evictOldestPending()
