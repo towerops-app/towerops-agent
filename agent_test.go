@@ -6625,3 +6625,136 @@ func TestUniformDelayDegenerateWindow(t *testing.T) {
 		t.Error("refusedError does not unwrap to its cause")
 	}
 }
+
+// A one-shot SNMP job's deadline_ms starts when the agent receives the job,
+// because the server's reply window does too: a job that burns its budget
+// parked on the target gate must produce one empty partial result and never
+// send a request (issue 194).
+func TestOneShotSnmpDeadlineStartsAtReceipt(t *testing.T) {
+	origJitter := dispatchJitterMax
+	dispatchJitterMax = 0
+	t.Cleanup(func() { dispatchJitterMax = origJitter })
+
+	var dials atomic.Int64
+	origDial := snmpDial
+	snmpDial = func(context.Context, *pb.AgentJob) (snmpQuerier, func(), error) {
+		dials.Add(1)
+		return &mockSnmpQuerier{
+			getFunc: func(oids []string) (*gosnmp.SnmpPacket, error) {
+				return &gosnmp.SnmpPacket{}, nil
+			},
+		}, func() {}, nil
+	}
+	t.Cleanup(func() { snmpDial = origDial })
+
+	pools := testPools(t)
+	job := &pb.AgentJob{
+		JobId:      "oneshot-deadline",
+		JobType:    pb.JobType_POLL,
+		DeadlineMs: 100,
+		SnmpDevice: &pb.SnmpDevice{Ip: "10.0.0.9", Port: 161},
+	}
+	release := pools.targets.acquire(context.Background(), jobTargetKey(job))
+
+	out := testQueue()
+	ctx := context.Background()
+	if !submitJob(ctx, job, pools, out, func() {}, false) {
+		t.Fatal("pool rejected gated one-shot job")
+	}
+
+	// The 100 ms budget expires while the job is parked on the gate.
+	time.Sleep(300 * time.Millisecond)
+	release()
+
+	result := wantResult[*pb.SnmpResult](t, out, "result", 2*time.Second)
+	if !result.Partial {
+		t.Error("expired one-shot job must report a partial result")
+	}
+	if len(result.OidValues) != 0 {
+		t.Errorf("expired one-shot job reported %d OID values, want none", len(result.OidValues))
+	}
+	if got := dials.Load(); got != 0 {
+		t.Errorf("snmpDial called %d times after the deadline passed, want 0", got)
+	}
+}
+
+// The same job with a free gate runs normally against the stub dialer.
+func TestOneShotSnmpDeadlineFreeGateRuns(t *testing.T) {
+	origJitter := dispatchJitterMax
+	dispatchJitterMax = 0
+	t.Cleanup(func() { dispatchJitterMax = origJitter })
+
+	var dials atomic.Int64
+	origDial := snmpDial
+	snmpDial = func(context.Context, *pb.AgentJob) (snmpQuerier, func(), error) {
+		dials.Add(1)
+		return &mockSnmpQuerier{
+			getFunc: func(oids []string) (*gosnmp.SnmpPacket, error) {
+				variables := make([]gosnmp.SnmpPDU, 0, len(oids))
+				for _, oid := range oids {
+					variables = append(variables, gosnmp.SnmpPDU{Name: oid, Type: gosnmp.Integer, Value: 1})
+				}
+				return &gosnmp.SnmpPacket{Variables: variables}, nil
+			},
+		}, func() {}, nil
+	}
+	t.Cleanup(func() { snmpDial = origDial })
+
+	pools := testPools(t)
+	out := testQueue()
+	if !submitJob(context.Background(), &pb.AgentJob{
+		JobId:      "oneshot-free",
+		JobType:    pb.JobType_POLL,
+		DeadlineMs: 5000,
+		SnmpDevice: &pb.SnmpDevice{Ip: "10.0.0.10", Port: 161},
+	}, pools, out, func() {}, false) {
+		t.Fatal("pool rejected one-shot job")
+	}
+	_ = wantResult[*pb.SnmpResult](t, out, "result", 2*time.Second)
+	if got := dials.Load(); got == 0 {
+		t.Error("uncontended one-shot job never dialed")
+	}
+}
+
+// A recurring job (wait == true) keeps the execution-anchored deadline: its
+// full budget starts when the gate releases, so the dialer still runs.
+func TestRecurringSnmpDeadlineStartsAtExecution(t *testing.T) {
+	origJitter := dispatchJitterMax
+	dispatchJitterMax = 0
+	t.Cleanup(func() { dispatchJitterMax = origJitter })
+
+	var dials atomic.Int64
+	origDial := snmpDial
+	snmpDial = func(context.Context, *pb.AgentJob) (snmpQuerier, func(), error) {
+		dials.Add(1)
+		return &mockSnmpQuerier{
+			getFunc: func(oids []string) (*gosnmp.SnmpPacket, error) {
+				return &gosnmp.SnmpPacket{}, nil
+			},
+		}, func() {}, nil
+	}
+	t.Cleanup(func() { snmpDial = origDial })
+
+	pools := testPools(t)
+	job := &pb.AgentJob{
+		JobId:      "recurring-deadline",
+		JobType:    pb.JobType_POLL,
+		DeadlineMs: 100,
+		SnmpDevice: &pb.SnmpDevice{Ip: "10.0.0.11", Port: 161},
+	}
+	release := pools.targets.acquire(context.Background(), jobTargetKey(job))
+
+	out := testQueue()
+	done := make(chan struct{})
+	go func() {
+		submitJob(context.Background(), job, pools, out, func() {}, true)
+		close(done)
+	}()
+
+	time.Sleep(300 * time.Millisecond)
+	release()
+	_ = wantResult[*pb.SnmpResult](t, out, "result", 2*time.Second)
+	if got := dials.Load(); got == 0 {
+		t.Error("recurring job must still dial after the gate releases: its deadline starts at execution")
+	}
+}

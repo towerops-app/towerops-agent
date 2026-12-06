@@ -202,6 +202,13 @@ func submitJob(
 		done()
 		return false
 	}
+	// A one-shot job's deadline_ms is anchored at receipt: the server's
+	// reply window starts when it sends the job, so time spent parked on
+	// the jitter, the target gate or a worker queue already counts against
+	// the budget (issue 194). Recurring jobs keep the execution-anchored
+	// clock in executeSnmpJob: their wait is the scheduler's backpressure,
+	// not a requester's reply window.
+	received := time.Now()
 	slog.Debug("starting job", "job_id", job.JobId, "type", job.JobType)
 
 	if job.JobType == pb.JobType_THROUGHPUT_TEST {
@@ -282,7 +289,16 @@ func submitJob(
 		return true
 	case pb.JobType_DISCOVER, pb.JobType_POLL:
 		pool = pools.snmp
-		execute = func() { executeSnmpJob(ctx, job, out) }
+		if !wait && job.DeadlineMs > 0 {
+			jobCtx, cancel := context.WithDeadline(ctx,
+				received.Add(time.Duration(job.DeadlineMs)*time.Millisecond))
+			execute = func() {
+				defer cancel()
+				executeSnmpJob(jobCtx, job, out)
+			}
+		} else {
+			execute = func() { executeSnmpJob(ctx, job, out) }
+		}
 	default:
 		reportUnsupportedJob(ctx, pools.notices, job)
 		done()
