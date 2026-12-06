@@ -520,7 +520,7 @@ func TestMapAuthProtocol(t *testing.T) {
 		want    gosnmp.SnmpV3AuthProtocol
 		wantErr bool
 	}{
-		{"", gosnmp.SHA, false},
+		{"", gosnmp.SHA256, false},
 		{"MD5", gosnmp.MD5, false},
 		{"SHA", gosnmp.SHA, false},
 		{"SHA-1", gosnmp.SHA, false},
@@ -657,6 +657,30 @@ func TestNewSnmpConn(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Issue 202: a blank SNMPv3 auth protocol follows the server default of
+// SHA-256, not SHA-1; a blank priv protocol stays on AES.
+func TestNewSnmpConnV3BlankProtocolsUseServerDefaults(t *testing.T) {
+	conn, err := newSnmpConn(context.Background(), &pb.SnmpDevice{
+		Ip: "127.0.0.1", Port: 0, Version: "v3",
+		V3Username: "user", V3SecurityLevel: "authPriv",
+		V3AuthPassword: "pass1234", V3PrivPassword: "priv1234",
+	})
+	if err != nil {
+		t.Fatalf("newSnmpConn: %v", err)
+	}
+	defer func() { _ = conn.Conn.Close() }()
+	params, ok := conn.SecurityParameters.(*gosnmp.UsmSecurityParameters)
+	if !ok {
+		t.Fatalf("security parameters type %T", conn.SecurityParameters)
+	}
+	if params.AuthenticationProtocol != gosnmp.SHA256 {
+		t.Errorf("blank auth protocol = %v, want SHA-256 (server default)", params.AuthenticationProtocol)
+	}
+	if params.PrivacyProtocol != gosnmp.AES {
+		t.Errorf("blank priv protocol = %v, want AES (server default)", params.PrivacyProtocol)
 	}
 }
 

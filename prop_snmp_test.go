@@ -856,7 +856,7 @@ func TestPropSnmpAuthPrivProtocolMapping(t *testing.T) {
 	t.Parallel()
 
 	auth := map[string]gosnmp.SnmpV3AuthProtocol{
-		"MD5": gosnmp.MD5, "": gosnmp.SHA, "SHA": gosnmp.SHA, "SHA-1": gosnmp.SHA,
+		"MD5": gosnmp.MD5, "": gosnmp.SHA256, "SHA": gosnmp.SHA, "SHA-1": gosnmp.SHA,
 		"SHA-224": gosnmp.SHA224, "SHA-256": gosnmp.SHA256, "SHA-384": gosnmp.SHA384, "SHA-512": gosnmp.SHA512,
 	}
 	priv := map[string]gosnmp.SnmpV3PrivProtocol{

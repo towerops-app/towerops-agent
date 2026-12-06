@@ -1162,12 +1162,17 @@ func newSnmpConn(ctx context.Context, dev *pb.SnmpDevice) (*gosnmp.GoSNMP, error
 	return conn, nil
 }
 
+// mapAuthProtocol accepts the server's vocabulary (MD5, SHA, SHA-224,
+// SHA-256, SHA-384, SHA-512) plus the SHA-1 alias. A blank value follows
+// the server default of SHA-256.
 func mapAuthProtocol(p string) (gosnmp.SnmpV3AuthProtocol, error) {
 	switch p {
 	case "MD5":
 		return gosnmp.MD5, nil
-	case "", "SHA", "SHA-1":
+	case "SHA", "SHA-1":
 		return gosnmp.SHA, nil
+	case "":
+		return gosnmp.SHA256, nil
 	case "SHA-224":
 		return gosnmp.SHA224, nil
 	case "SHA-256":
@@ -1181,6 +1186,9 @@ func mapAuthProtocol(p string) (gosnmp.SnmpV3AuthProtocol, error) {
 	}
 }
 
+// mapPrivProtocol accepts the server's vocabulary (DES, AES, AES-192,
+// AES-256, AES-256-C) plus the AES-128 and AES-192-C aliases. A blank value
+// follows the server default of AES (AES-128).
 func mapPrivProtocol(p string) (gosnmp.SnmpV3PrivProtocol, error) {
 	switch p {
 	case "DES":

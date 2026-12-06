@@ -1,0 +1,8 @@
+# 2026/12/06 09:32:42.400507 [TestPropSnmpAuthPrivProtocolMapping] [rapid] draw p: ""
+# 2026/12/06 09:32:42.400521 [TestPropSnmpAuthPrivProtocolMapping] mapAuthProtocol("") = SHA256, <nil>; want SHA
+# 
+v0.4.8#13212017838056952750
+0x0
+0x0
+0x0
+0x0
