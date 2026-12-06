@@ -2304,3 +2304,39 @@ func TestMikrotikResultSentenceBudgetDropsOverBudgetCommand(t *testing.T) {
 		t.Errorf("result error = %q, want empty: two commands delivered", result.Error)
 	}
 }
+
+// Issue 182: the most common MikroTik failure, a refused dial, counted as a
+// successful run in the job summary because only the run counter moved.
+func TestExecuteMikrotikJobCountsDialFailure(t *testing.T) {
+	originalDial := mikrotikDial
+	mikrotikDial = func(context.Context, string, uint32, string, string, bool) (*mikrotikClient, error) {
+		return nil, errors.New("connection refused")
+	}
+	t.Cleanup(func() { mikrotikDial = originalDial })
+
+	out := testQueue()
+	before := jobSummary.failed.Load()
+	executeMikrotikJob(context.Background(), &pb.AgentJob{
+		JobId: "dialfail", MikrotikDevice: &pb.MikrotikDevice{Ip: "192.0.2.1"},
+		MikrotikCommands: []*pb.MikrotikCommand{{Command: "/interface/print"}},
+	}, out)
+	if got := jobSummary.failed.Load() - before; got != 1 {
+		t.Errorf("jobSummary.failed delta = %d, want 1", got)
+	}
+	res := decodeQueuedResult[*pb.MikrotikResult](t, <-out.items)
+	if !strings.HasPrefix(res.Error, "connection failed:") {
+		t.Errorf("result error = %q, want the connection failed prefix", res.Error)
+	}
+}
+
+func TestExecuteMikrotikJobCountsMissingDevice(t *testing.T) {
+	out := testQueue()
+	before := jobSummary.failed.Load()
+	executeMikrotikJob(context.Background(), &pb.AgentJob{
+		JobId:            "nodev",
+		MikrotikCommands: []*pb.MikrotikCommand{{Command: "/interface/print"}},
+	}, out)
+	if got := jobSummary.failed.Load() - before; got != 1 {
+		t.Errorf("jobSummary.failed delta = %d, want 1", got)
+	}
+}
