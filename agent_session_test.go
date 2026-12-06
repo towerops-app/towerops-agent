@@ -335,6 +335,32 @@ func TestSubmitJobUnsupportedTypeCallsDone(t *testing.T) {
 	}
 }
 
+// The reserved job type 3 (the removed credential test) is reported as
+// unsupported with the job id, and still releases done exactly once.
+func TestSubmitJobReservedType3ReportsUnsupported(t *testing.T) {
+	pools := testPools(t)
+	var done atomic.Int32
+	job := &pb.AgentJob{JobId: "ct-legacy", JobType: pb.JobType(3)}
+	if submitJob(context.Background(), job, pools, testQueue(), func() { done.Add(1) }, false, time.Time{}) {
+		t.Fatal("reserved job type 3 was accepted")
+	}
+	if got := done.Load(); got != 1 {
+		t.Fatalf("done called %d times, want 1", got)
+	}
+	select {
+	case notice := <-pools.notices:
+		payload := decodeQueuedResult[*pb.AgentError](t, notice)
+		if payload.Message != "unsupported job type 3" {
+			t.Fatalf("notice message = %q, want %q", payload.Message, "unsupported job type 3")
+		}
+		if payload.JobId != "ct-legacy" {
+			t.Fatalf("notice job id = %q, want ct-legacy", payload.JobId)
+		}
+	default:
+		t.Fatal("no unsupported job notice queued")
+	}
+}
+
 // Frames that arrive while the process shuts down are logged as a shutdown
 // refusal; only the self-update drain marks the inventory rejected.
 func TestHandleMessageRefusesDuringShutdownWithoutDrainNotice(t *testing.T) {

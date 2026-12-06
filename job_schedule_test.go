@@ -128,7 +128,7 @@ func TestSplitRecurringJobsUsesIntervalSignal(t *testing.T) {
 		{JobId: "ping:device-1", JobType: pb.JobType_PING, IntervalSeconds: 60},
 		{JobId: "future:device-1", JobType: pb.JobType_CREDENTIAL_PROBE, IntervalSeconds: 60},
 		{JobId: "poll-with-new-prefix", JobType: pb.JobType_POLL},
-		{JobId: "credential:test", JobType: pb.JobType_TEST_CREDENTIALS},
+		{JobId: "credential:test", JobType: pb.JobType_CREDENTIAL_PROBE},
 		nil,
 	}
 

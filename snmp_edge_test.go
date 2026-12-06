@@ -93,6 +93,18 @@ func TestNewSnmpConnRejectsUnknownV3SecurityLevel(t *testing.T) {
 	}
 }
 
+// A bad auth protocol under authNoPriv must fail the same way it does
+// under authPriv, instead of silently shipping an unauthenticated conn.
+func TestNewSnmpConnAuthNoPrivRejectsBadAuthProtocol(t *testing.T) {
+	_, err := newSnmpConn(context.Background(), &pb.SnmpDevice{
+		Ip: "127.0.0.1", Version: "v3", V3Username: "user", V3SecurityLevel: "authNoPriv",
+		V3AuthProtocol: "ROT13", V3AuthPassword: "pass1234",
+	})
+	if err == nil {
+		t.Fatal("newSnmpConn error = nil, want unsupported auth protocol")
+	}
+}
+
 // The server sends "" for a credential without a stored level.
 func TestNewSnmpConnEmptyV3SecurityLevelIsNoAuthNoPriv(t *testing.T) {
 	conn, err := newSnmpConn(context.Background(), &pb.SnmpDevice{Ip: "127.0.0.1", Version: "v3", V3Username: "user"})

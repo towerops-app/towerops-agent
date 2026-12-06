@@ -288,7 +288,7 @@ func batchableEvent(event string, size int) bool {
 	}
 	switch event {
 	case "trap", "monitoring_check", "check_result", "result", "mikrotik_result",
-		"credential_test_result", "throughput_test_result":
+		"throughput_test_result":
 		return true
 	default:
 		return false
