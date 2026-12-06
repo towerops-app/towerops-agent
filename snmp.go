@@ -510,10 +510,13 @@ func buildSnmpResultFrames(
 			}
 			continue
 		}
-		// The bucket alone exceeds a frame: pack only the entries that fit
-		// into a dedicated frame and flag the root as truncated. The shared GET
-		// bucket has no walk root to name, so it reports a sentinel — silently
-		// dropping its overflow would ship a result that looks complete.
+		// The bucket alone exceeds a frame: pack the leading prefix of the
+		// table in numeric OID order into a dedicated frame and flag the root
+		// as truncated. Map order would scatter the survivors across rows and
+		// flap them from poll to poll (issue 204); a sorted prefix keeps whole
+		// leading columns and is deterministic. The shared GET bucket has no
+		// walk root to name, so it reports a sentinel — silently dropping its
+		// overflow would ship a result that looks complete.
 		label := bucket.label
 		if label == "" {
 			// The shared GET bucket has no OID-shaped root the server can
@@ -532,14 +535,19 @@ func buildSnmpResultFrames(
 			flush()
 		}
 		frameDuration += bucket.duration
+		keys := make([]string, 0, len(bucket.values))
+		for k := range bucket.values {
+			keys = append(keys, k)
+		}
+		slices.SortFunc(keys, snmpOIDCompare)
 		dropped := 0
-		for k, v := range bucket.values {
-			entry := oidEntrySize(k, v)
+		for _, k := range keys {
+			entry := oidEntrySize(k, bucket.values[k])
 			if frameSize+entry > maxDecoded || len(frame.OidValues) == maxResultOIDValues {
-				dropped++
-				continue
+				dropped = len(keys) - len(frame.OidValues)
+				break
 			}
-			frame.OidValues[k] = v
+			frame.OidValues[k] = bucket.values[k]
 			frameSize += entry
 		}
 		slog.Debug("snmp result truncated to fit max_result_bytes",
@@ -705,6 +713,19 @@ requestLoop:
 // arcs numerically. It guards the walk loop against devices that repeat or
 // wind back OIDs, which would otherwise never terminate. Arcs are scanned in
 // place: a walk over tens of thousands of varbinds allocates nothing here.
+// snmpOIDCompare orders OIDs for the deterministic truncation prefix;
+// keys that differ only by a leading dot are semantically equal.
+func snmpOIDCompare(a, b string) int {
+	switch {
+	case snmpOIDLess(a, b):
+		return -1
+	case snmpOIDLess(b, a):
+		return 1
+	default:
+		return 0
+	}
+}
+
 func snmpOIDLess(a, b string) bool {
 	ai, bi := 0, 0
 	if len(a) > 0 && a[0] == '.' {
