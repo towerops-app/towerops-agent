@@ -5,8 +5,8 @@ package main
 
 import (
 	"context"
-	"errors"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -646,11 +646,11 @@ func TestInventoryDecodeOnStoppedPollerFailsSession(t *testing.T) {
 	sessCtx, sessCancel := context.WithCancel(ctx)
 	defer sessCancel()
 	s := &session{
-		ctx:      sessCtx,
-		cancel:   sessCancel,
-		poller:   poller,
-		abortCh:  make(chan error, 1),
-		jobCtx:   ctx,
+		ctx:       sessCtx,
+		cancel:    sessCancel,
+		poller:    poller,
+		abortCh:   make(chan error, 1),
+		jobCtx:    ctx,
 		scheduler: poller.scheduler,
 	}
 	poller.stop()
@@ -736,5 +736,38 @@ func TestRunAgentAbandonsSessionWhenGraceWinsDuringConnect(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("runAgent did not return after ctx cancel")
+	}
+}
+
+// A rate_limited refusal says nothing about the content: the frame retries
+// behind the overload delay without consuming the single content retry, so
+// repeated rate limiting never drops the result (issue 198).
+func TestHandleResultReplyRateLimitedKeepsContentRetry(t *testing.T) {
+	orig := overloadRetryDelay
+	t.Cleanup(func() { overloadRetryDelay = orig })
+	overloadRetryDelay = 100 * time.Millisecond
+
+	results := newResultQueue(4)
+	s := &session{results: results}
+	s.trackPendingFrame("9", []outbound{{event: "result", payload: json.RawMessage(`{"binary":"e30="}`)}})
+	ref := "9"
+	s.handleResultReply(channelMsg{
+		Ref:     &ref,
+		Payload: json.RawMessage(`{"status":"error","response":{"reason":"rate_limited"}}`),
+	})
+
+	if len(results.items) != 0 {
+		t.Fatal("rate limited result was requeued immediately")
+	}
+	select {
+	case queued := <-results.items:
+		if queued.attempts != 0 {
+			t.Fatalf("rate limited retry consumed the content retry: attempts = %d, want 0", queued.attempts)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("rate limited result was never requeued")
+	}
+	if got := results.dropped.Load(); got != 0 {
+		t.Fatalf("rate limited refusal dropped %d results", got)
 	}
 }

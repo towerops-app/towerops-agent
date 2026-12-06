@@ -259,6 +259,14 @@ func decodeChannelFrame(data []byte) (channelMsg, error) {
 // resultBatchFlushDelay coalesces small results for one frame (issue C3/D5).
 var resultBatchFlushDelay = 250 * time.Millisecond
 
+// resultFrameMinInterval is the minimum spacing between two result frames on
+// the batch lane: the server bills every frame against a fixed per-minute
+// budget, so one frame per outage signal overran it at a few hundred pinged
+// devices and the refusal cascaded into drops (issue 198). 200 ms spaces
+// frames at 300 per minute at most, half the budget, leaving headroom for
+// the heartbeat and control frames.
+var resultFrameMinInterval = 200 * time.Millisecond
+
 // resultBatchFlushBytes flushes a forming batch once its encoded envelopes
 // approach the frame target, so latency never waits out a large batch.
 const resultBatchFlushBytes = 256 << 10
@@ -415,14 +423,16 @@ func (s *session) nextResultFrame(lanes *[5][]outbound, flushDue bool) ([]outbou
 		return nil, ""
 	}
 
-	// Outage signals preempt a forming lower-priority batch. Send each signal
-	// immediately; lower-lane results remain held until the normal batch rule
-	// applies.
-	if len(lanes[0]) > 0 {
-		candidate := lanes[0][0]
-		lanes[0] = lanes[0][1:]
-		return []outbound{candidate}, candidate.event
+	// Outage signals lead the next frame, but every frame is paced against
+	// the server's fixed per-minute frame budget (issue 198): lane 0 waits
+	// out the spacing interval like any other content, then fills the rest
+	// of the frame from the lower lanes. The 250 ms flush tick always wakes
+	// the loop past the 200 ms interval, so held results never strand.
+	laneZeroPaced := len(lanes[0]) > 0 && time.Since(s.lastResultFrame) < resultFrameMinInterval
+	if laneZeroPaced {
+		return nil, ""
 	}
+	laneZeroUrgent := len(lanes[0]) > 0
 
 	var batch []outbound
 	var batchBytes int
@@ -454,8 +464,9 @@ func (s *session) nextResultFrame(lanes *[5][]outbound, flushDue bool) ([]outbou
 		return nil, ""
 	}
 	// Other small results wait for the 250 ms flush window; a batch already
-	// reached the byte target above, so only held results return here.
-	if flushDue {
+	// reached the byte target above, and a lane 0 led frame goes out as soon
+	// as the pacing interval allows, so only held results wait here.
+	if flushDue || laneZeroUrgent {
 		return batch, batch[0].event
 	}
 	// Put the held batch back in front so retry/frame selection stays stable.

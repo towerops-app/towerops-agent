@@ -317,6 +317,12 @@ type session struct {
 
 	refCounter atomic.Uint64
 
+	// lastResultFrame is when the previous batched result frame was queued;
+	// lane 0 frame assembly paces itself against the server's fixed
+	// per-minute frame budget (issue 198). Written and read only on the
+	// session loop goroutine.
+	lastResultFrame time.Time
+
 	// draining is set while a shutdown or self-update drain waits for the
 	// spool: the loop flushes lanes immediately instead of holding small
 	// results for the 250 ms batch window (issue 219).
@@ -820,6 +826,9 @@ func (s *session) queueResultFrame(results []outbound, event string, spooled boo
 	// including a singleton; this keeps one payload representation per lane
 	// and lets the cumulative ack release every spooled sequence.
 	batched := spooled && s.resultBatches
+	if batched {
+		s.lastResultFrame = time.Now()
+	}
 	frameEvent := event
 	if !batched {
 		results = results[:1]
@@ -1247,6 +1256,17 @@ func (s *session) handleResultReply(msg channelMsg) {
 		for _, result := range results {
 			s.results.dropSent(result.sequence)
 		}
+		return
+	}
+	if reason == "rate_limited" {
+		// A frame-rate refusal says nothing about the content, so it must
+		// not consume the single content retry: the frame goes back behind
+		// the same delay as an overload, with its attempt count intact
+		// (issue 198).
+		slog.Warn("server rate limited result frame, retrying after a delay",
+			"event", p.result.event, "delay", overloadRetryDelay,
+			"count", len(results))
+		s.requeueRejected(results, overloadRetryDelay)
 		return
 	}
 	if p.result.attempts == 0 {

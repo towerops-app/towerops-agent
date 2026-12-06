@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/towerops-app/towerops-agent/pb"
@@ -206,19 +207,18 @@ func TestNextResultFramePrioritiesAndBatch(t *testing.T) {
 	var lanes [5][]outbound
 	s.stageResults(&lanes)
 	frame, event := s.nextResultFrame(&lanes, false)
-	if len(frame) != 1 || frame[0].event != "monitoring_check" || event != "monitoring_check" {
-		t.Fatalf("first frame = %v (%q), want monitoring_check", frame, event)
+	// Lane 0 leads and the frame fills with whatever else is staged: the
+	// frame is going out either way, and filling it is what keeps the frame
+	// rate inside the server's budget (issue 198).
+	if len(frame) != 3 || frame[0].event != "monitoring_check" || event != "monitoring_check" {
+		t.Fatalf("first frame = %v (%q), want [monitoring_check result trap]", frame, event)
 	}
-	frame, _ = s.nextResultFrame(&lanes, false)
+	if frame[1].event != "result" || frame[2].event != "trap" {
+		t.Fatalf("fill order = %v, want lane order", frame)
+	}
+	frame, _ = s.nextResultFrame(&lanes, true)
 	if len(frame) != 0 {
-		t.Fatalf("poll or trap flushed before the batch window: %v", frame)
-	}
-	if len(lanes[2]) != 1 || len(lanes[4]) != 1 {
-		t.Fatalf("held lanes = poll %d trap %d, want 1 each", len(lanes[2]), len(lanes[4]))
-	}
-	frame, event = s.nextResultFrame(&lanes, true)
-	if len(frame) != 2 || frame[0].event != "result" || frame[1].event != "trap" || event != "result" {
-		t.Fatalf("flush frame = %v (%q), want [result trap]", frame, event)
+		t.Fatalf("drained lanes produced a frame: %v", frame)
 	}
 }
 
@@ -634,5 +634,75 @@ func TestSendResultCountsDropOnce(t *testing.T) {
 	}
 	if got := resultQueueDroppedTotal.Load() - totalBefore; got != 1 {
 		t.Errorf("dropped total delta = %d, want 1", got)
+	}
+}
+
+// Lane 0 leads the frame but every frame is paced against the server's
+// per-minute frame budget: inside the spacing interval everything is held,
+// past it the frame starts with lane 0 and fills from the lower lanes
+// (issue 198).
+func TestNextResultFramePacesLaneZero(t *testing.T) {
+	s := &session{resultBatches: true}
+	mk := func(event string, lane uint8) outbound {
+		return outbound{event: event, payload: make(json.RawMessage, 10), lane: lane}
+	}
+
+	// Inside the pacing interval nothing moves, even with lane 0 occupied.
+	s.lastResultFrame = time.Now()
+	lanes := &[5][]outbound{{mk("monitoring_check", 0)}, 2: {mk("result", 2)}}
+	if got, _ := s.nextResultFrame(lanes, true); len(got) != 0 {
+		t.Fatalf("paced lane 0 frame went out early with %d results", len(got))
+	}
+	if len(lanes[0]) != 1 || len(lanes[2]) != 1 {
+		t.Fatal("paced frame must hold every result in its lane")
+	}
+
+	// Once the interval has passed the frame starts with lane 0 and fills.
+	s.lastResultFrame = time.Now().Add(-2 * resultFrameMinInterval)
+	got, event := s.nextResultFrame(lanes, false)
+	if len(got) != 2 || event != "monitoring_check" {
+		t.Fatalf("paced frame = %d results led by %q, want 2 led by monitoring_check", len(got), event)
+	}
+	if got[0].event != "monitoring_check" {
+		t.Error("lane 0 result must lead the frame")
+	}
+}
+
+// One frame per ping result overran the server's fixed frame budget at a few
+// hundred pinged devices. With lane 0 batching, hundreds of results drain in
+// a handful of frames (issue 198).
+func TestNextResultFrameBatchesLaneZero(t *testing.T) {
+	s := &session{resultBatches: true}
+	lanes := &[5][]outbound{}
+	for range 700 {
+		lanes[0] = append(lanes[0], outbound{event: "monitoring_check", payload: make(json.RawMessage, 10), lane: 0})
+	}
+	for range 50 {
+		lanes[2] = append(lanes[2], outbound{event: "result", payload: make(json.RawMessage, 10), lane: 2})
+	}
+
+	frames := 0
+	firstEvent := ""
+	for len(lanes[0])+len(lanes[1])+len(lanes[2])+len(lanes[3])+len(lanes[4]) > 0 {
+		// Drive the pacing interval as elapsed, as the flush tick guarantees.
+		s.lastResultFrame = time.Now().Add(-2 * resultFrameMinInterval)
+		frame, event := s.nextResultFrame(lanes, true)
+		if len(frame) == 0 {
+			t.Fatal("lanes occupied but no frame assembled")
+		}
+		if frames == 0 {
+			firstEvent = event
+		}
+		frames++
+		if frames > 10 {
+			t.Fatal("lane assembly is not draining")
+		}
+	}
+	if firstEvent != "monitoring_check" {
+		t.Errorf("first frame led by %q, want monitoring_check", firstEvent)
+	}
+	wantMax := (750+resultBatchMaxEnvelopes-1)/resultBatchMaxEnvelopes + 1
+	if frames > wantMax {
+		t.Errorf("draining 750 results took %d frames, want at most %d", frames, wantMax)
 	}
 }
