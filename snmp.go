@@ -85,6 +85,14 @@ func closeOnCancellation(ctx context.Context, closeFn func()) func() {
 
 // executeSnmpJob runs SNMP GET/WALK queries for a job and sends results.
 //
+// Where the deadline clock starts depends on the path: one-shot jobs arrive
+// with a context already anchored at receipt in submitJob, because the
+// server's reply window starts when the job is sent (issue 194); recurring
+// jobs use the timeout created below, which starts at execution because
+// their queue wait is the scheduler's backpressure. The WithTimeout below
+// stays for the recurring path; for a one-shot job the earlier,
+// receipt-anchored deadline wins.
+//
 // The job's deadline_ms bounds the whole run: when it expires (or the session
 // context is cancelled) the walk stops and whatever was collected ships as a
 // partial result naming the roots that completed, so the server reconciles
