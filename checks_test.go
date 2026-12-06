@@ -3291,3 +3291,74 @@ func TestExecuteCheckOutputLengthBound(t *testing.T) {
 		}
 	})
 }
+
+// NS resolves the zone's name servers; the server offers the type in its
+// check form, so the agent must not answer UNKNOWN forever (issue 200).
+func TestDNSCheck_NSRecord(t *testing.T) {
+	orig := dnsLookupNS
+	t.Cleanup(func() { dnsLookupNS = orig })
+	dnsLookupNS = func(_ *net.Resolver, _ context.Context, _ string) ([]*net.NS, error) {
+		return []*net.NS{{Host: "ns1.example.com."}, {Host: "ns2.example.com."}}, nil
+	}
+
+	status, output := executeDNSCheck(context.Background(), &pb.DnsCheckConfig{
+		RecordType: "NS", Hostname: "example.com",
+	}, 5000)
+	if status != checkOK {
+		t.Fatalf("NS lookup status = %d, want OK: %s", status, output)
+	}
+	if !strings.Contains(output, "ns1.example.com.") || !strings.Contains(output, "ns2.example.com.") {
+		t.Errorf("output %q missing the name servers", output)
+	}
+
+	// An expected value without the trailing dot, in any case, matches.
+	status, _ = executeDNSCheck(context.Background(), &pb.DnsCheckConfig{
+		RecordType: "NS", Hostname: "example.com", Expected: "NS1.Example.com",
+	}, 5000)
+	if status != checkOK {
+		t.Errorf("expected match status = %d, want OK", status)
+	}
+	status, _ = executeDNSCheck(context.Background(), &pb.DnsCheckConfig{
+		RecordType: "NS", Hostname: "example.com", Expected: "ns9.example.com",
+	}, 5000)
+	if status != checkCritical {
+		t.Errorf("mismatched expected status = %d, want CRITICAL", status)
+	}
+}
+
+// PTR resolves the reverse name of an IP; a non-IP target is CRITICAL with a
+// clear message rather than a pointless query (issue 200).
+func TestDNSCheck_PTRRecord(t *testing.T) {
+	orig := dnsLookupAddr
+	t.Cleanup(func() { dnsLookupAddr = orig })
+	dnsLookupAddr = func(_ *net.Resolver, _ context.Context, addr string) ([]string, error) {
+		if addr != "192.0.2.10" {
+			t.Errorf("LookupAddr(%q), want 192.0.2.10", addr)
+		}
+		return []string{"host.example.com."}, nil
+	}
+
+	status, output := executeDNSCheck(context.Background(), &pb.DnsCheckConfig{
+		RecordType: "PTR", Hostname: "192.0.2.10",
+	}, 5000)
+	if status != checkOK {
+		t.Fatalf("PTR lookup status = %d, want OK: %s", status, output)
+	}
+	if !strings.Contains(output, "host.example.com.") {
+		t.Errorf("output %q missing the reverse name", output)
+	}
+
+	status, _ = executeDNSCheck(context.Background(), &pb.DnsCheckConfig{
+		RecordType: "PTR", Hostname: "192.0.2.10", Expected: "host.example.com",
+	}, 5000)
+	if status != checkOK {
+		t.Errorf("expected match status = %d, want OK", status)
+	}
+
+	status, output = executeDNSCheck(context.Background(), &pb.DnsCheckConfig{
+		RecordType: "PTR", Hostname: "not-an-ip",
+	}, 5000)
+	if status != checkCritical {
+		t.Errorf("non-IP PTR status = %d, want CRITICAL: %s", status, output)
+	}
+}

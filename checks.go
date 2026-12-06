@@ -56,6 +56,8 @@ var (
 	// dnsLookupTXT resolves TXT records for DNS checks. Overridable for tests.
 	dnsLookupTXT   = (*net.Resolver).LookupTXT
 	dnsLookupCNAME = (*net.Resolver).LookupCNAME
+	dnsLookupNS    = (*net.Resolver).LookupNS
+	dnsLookupAddr  = (*net.Resolver).LookupAddr
 
 	// sslDialTLS establishes the TLS connection used by SSL checks.
 	// Overridable for tests.
@@ -564,6 +566,23 @@ func executeDNSCheck(ctx context.Context, config *pb.DnsCheckConfig, timeoutMs u
 		err = lookupErr
 		results = txts
 
+	case "NS":
+		nss, lookupErr := dnsLookupNS(resolver, ctx, config.Hostname)
+		err = lookupErr
+		for _, ns := range nss {
+			results = append(results, ns.Host)
+		}
+
+	case "PTR":
+		// A PTR check's hostname holds the IP address to reverse. A
+		// non-IP target can never resolve, so say so instead of querying.
+		if net.ParseIP(config.Hostname) == nil {
+			return checkCritical, fmt.Sprintf("PTR record type requires an IP address, got: %s", config.Hostname)
+		}
+		names, lookupErr := dnsLookupAddr(resolver, ctx, config.Hostname)
+		err = lookupErr
+		results = names
+
 	default:
 		return checkUnknown, fmt.Sprintf("Unsupported record type: %s", recordType)
 	}
@@ -610,7 +629,7 @@ func dnsAnswerMatches(recordType string, results []string, expected string) bool
 		}
 		return false
 	}
-	if recordType != "CNAME" && recordType != "MX" {
+	if recordType != "CNAME" && recordType != "MX" && recordType != "NS" && recordType != "PTR" {
 		return slices.Contains(results, expected)
 	}
 
