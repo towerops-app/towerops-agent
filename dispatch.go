@@ -186,7 +186,7 @@ func dispatchJob(
 	pools *jobPools,
 	out *resultQueue,
 ) {
-	_ = submitJob(ctx, job, pools, out, func() {}, false)
+	_ = submitJob(ctx, job, pools, out, func() {}, false, time.Time{})
 }
 
 func submitJob(
@@ -196,6 +196,7 @@ func submitJob(
 	out *resultQueue,
 	done func(),
 	wait bool,
+	planned time.Time,
 ) bool {
 	if pools.stopAccepting.Load() {
 		slog.Debug("job submission refused during self-update drain", "job_id", job.JobId)
@@ -215,11 +216,21 @@ func submitJob(
 		return submitThroughputJob(ctx, job, pools, out, done, wait)
 	}
 
+	// The jitter is drawn once here so the executor-start lag sample can
+	// subtract the deliberate spread: gate and queue waits count as lag,
+	// the jitter does not (issue 201).
+	jitter := dispatchJitter()
 	task := func(execute func()) func() {
 		return func() {
 			defer done()
 			if ctx.Err() != nil {
 				return
+			}
+			if !planned.IsZero() {
+				lag := time.Since(planned) - jitter
+				if lag > 0 {
+					processMetrics.recordScheduleLag(lag)
+				}
 			}
 			// The "run" count lives here alone: executors record failure and
 			// partial outcomes but must never count the run, or a poll counts
@@ -256,9 +267,16 @@ func submitJob(
 			done()
 			return false
 		}
+		pingJitter := dispatchJitter()
 		pools.ping.dispatchGated(ctx, ctx, pools.targets, jobTargetKey(job),
-			dispatchJitter(),
+			pingJitter,
 			func(release func()) {
+				if !planned.IsZero() {
+					lag := time.Since(planned) - pingJitter
+					if lag > 0 {
+						processMetrics.recordScheduleLag(lag)
+					}
+				}
 				verdict := pingSubmitFull
 				if pools.pingEngine != nil {
 					verdict = submitPingJob(ctx, pools.pingEngine, job, out, func() {
@@ -312,7 +330,7 @@ func submitJob(
 		// acquiring the gate here costs that goroutine, not a pool worker —
 		// and the blocked wait is itself the backpressure that stops stale
 		// polls of a dead device from piling up and later running back-to-back.
-		jitterDispatch(ctx, dispatchJitter())
+		jitterDispatch(ctx, jitter)
 		release := pools.targets.acquire(ctx, target)
 		if release == nil {
 			done()
@@ -336,7 +354,7 @@ func submitJob(
 	// pool queue is genuinely full. The jitter is read here — the coordinator
 	// reads no package globals, which keeps tests that restore
 	// dispatchJitterMax race-free.
-	pool.dispatchGated(ctx, ctx, pools.targets, target, dispatchJitter(),
+	pool.dispatchGated(ctx, ctx, pools.targets, target, jitter,
 		func(release func()) { defer release(); task(execute)() },
 		func(reason dispatchFailure) {
 			if reason != dispatchCancelled {
@@ -462,6 +480,7 @@ func submitCheck(
 	out *resultQueue,
 	done func(),
 	wait bool,
+	planned time.Time,
 ) bool {
 	if pools.stopAccepting.Load() {
 		slog.Debug("check submission refused during self-update drain", "check", check.Id)
@@ -472,6 +491,11 @@ func submitCheck(
 		defer done()
 		if ctx.Err() != nil {
 			return
+		}
+		if !planned.IsZero() {
+			if lag := time.Since(planned); lag > 0 {
+				processMetrics.recordScheduleLag(lag)
+			}
 		}
 		result := ExecuteCheck(ctx, check)
 		recordJobRun()

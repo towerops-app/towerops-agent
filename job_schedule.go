@@ -74,7 +74,10 @@ type scheduleSpec struct {
 	id       string
 	interval time.Duration
 	payload  proto.Message
-	submit   func(context.Context, func()) bool
+	// submit carries the tick's planned instant so the executor-start lag
+	// sample can include the gate and pool queue waits, not just the
+	// scheduler wake-up (issue 201). Zero for runOnce paths.
+	submit func(context.Context, time.Time, func()) bool
 }
 
 type scheduleEntry struct {
@@ -161,8 +164,8 @@ func (s *recurringScheduler) replaceJobs(
 			id:       job.JobId,
 			interval: interval(job.IntervalSeconds),
 			payload:  job,
-			submit: func(ctx context.Context, done func()) bool {
-				return submitJob(ctx, job, pools, out, done, true)
+			submit: func(ctx context.Context, planned time.Time, done func()) bool {
+				return submitJob(ctx, job, pools, out, done, true, planned)
 			},
 		})
 	}
@@ -184,8 +187,8 @@ func (s *recurringScheduler) replaceChecks(
 			id:       check.Id,
 			interval: interval(check.IntervalSeconds),
 			payload:  check,
-			submit: func(ctx context.Context, done func()) bool {
-				return submitCheck(ctx, check, pools, out, done, true)
+			submit: func(ctx context.Context, planned time.Time, done func()) bool {
+				return submitCheck(ctx, check, pools, out, done, true, planned)
 			},
 		})
 	}
@@ -210,8 +213,8 @@ func (s *recurringScheduler) applyJobDelta(
 			id:       job.JobId,
 			interval: interval(job.IntervalSeconds),
 			payload:  job,
-			submit: func(ctx context.Context, done func()) bool {
-				return submitJob(ctx, job, pools, out, done, true)
+			submit: func(ctx context.Context, planned time.Time, done func()) bool {
+				return submitJob(ctx, job, pools, out, done, true, planned)
 			},
 		})
 	}
@@ -236,8 +239,8 @@ func (s *recurringScheduler) applyCheckDelta(
 			id:       check.Id,
 			interval: interval(check.IntervalSeconds),
 			payload:  check,
-			submit: func(ctx context.Context, done func()) bool {
-				return submitCheck(ctx, check, pools, out, done, true)
+			submit: func(ctx context.Context, planned time.Time, done func()) bool {
+				return submitCheck(ctx, check, pools, out, done, true, planned)
 			},
 		})
 	}
@@ -599,9 +602,13 @@ func (s *recurringScheduler) run(ctx context.Context, entry *scheduleEntry) {
 		if active != nil {
 			// The previous tick is still executing or waiting for pool
 			// capacity: skip this phase rather than silently stretching the
-			// interval (D3), and keep counting.
+			// interval (D3), and keep counting. The skip would otherwise
+			// hide the backlog from every lag sample, so record one sample
+			// of a full interval: the work for this phase is at least that
+			// late (issue 201).
 			processMetrics.skippedTicks.Add(1)
 			if wall {
+				processMetrics.recordScheduleLag(phaseInterval)
 				planned = planned.Add(phaseInterval)
 			}
 		} else {
@@ -614,15 +621,14 @@ func (s *recurringScheduler) run(ctx context.Context, entry *scheduleEntry) {
 }
 
 // runTick starts one execution asynchronously and waits for it to complete.
-// Lag is the actual start minus the planned phase instant; a zero planned
-// instant (legacy test clocks) records nothing. A rejected submission is a
-// completed tick: the scheduler retries on the next phase.
+// The planned instant travels with the submission so the lag sample is
+// recorded where the executor actually starts, after the jitter, gate and
+// queue waits (issue 201); a zero planned instant (legacy test clocks)
+// records nothing. A rejected submission is a completed tick: the scheduler
+// retries on the next phase.
 func (s *recurringScheduler) runTick(ctx context.Context, spec scheduleSpec, wall bool, planned time.Time) {
-	if wall && !planned.IsZero() {
-		processMetrics.recordScheduleLag(s.now().Sub(planned))
-	}
 	done := make(chan struct{})
-	accepted := spec.submit(ctx, func() { close(done) })
+	accepted := spec.submit(ctx, planned, func() { close(done) })
 	if !accepted {
 		return
 	}
@@ -686,7 +692,7 @@ func (s *recurringScheduler) runOnce(ctx context.Context, spec scheduleSpec) boo
 	done := make(chan struct{})
 	timer := s.clock.NewTimer(spec.interval)
 	defer timer.Stop()
-	accepted := spec.submit(ctx, func() { close(done) })
+	accepted := spec.submit(ctx, time.Time{}, func() { close(done) })
 
 	if !accepted {
 		select {

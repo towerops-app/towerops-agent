@@ -849,7 +849,7 @@ func TestMalformedInventoryPreservesScheduledAssignments(t *testing.T) {
 				}
 				pools.scheduler.replace(group, []scheduleSpec{{
 					id: "keep", interval: time.Hour, payload: &pb.Check{Id: "keep"},
-					submit: func(context.Context, func()) bool { return false },
+					submit: func(context.Context, time.Time, func()) bool { return false },
 				}})
 				ended, err := handleMessage(context.Background(), channelMsg{
 					Topic: "agent:test", Event: event, Payload: json.RawMessage(payload),
@@ -1456,7 +1456,7 @@ func TestCancelledQueuedWorkDoesNotExecute(t *testing.T) {
 			JobId:      "cancelled-job",
 			JobType:    pb.JobType_POLL,
 			SnmpDevice: &pb.SnmpDevice{Ip: "127.0.0.1"},
-		}, pools, testQueue(), func() { close(done) }, false)
+		}, pools, testQueue(), func() { close(done) }, false, time.Time{})
 		if !accepted {
 			t.Fatal("pool rejected queued job")
 		}
@@ -1488,7 +1488,7 @@ func TestCancelledQueuedWorkDoesNotExecute(t *testing.T) {
 		accepted := submitCheck(ctx, &pb.Check{
 			Id:        "cancelled-check",
 			CheckType: "unknown",
-		}, pools, testQueue(), func() { close(done) }, false)
+		}, pools, testQueue(), func() { close(done) }, false, time.Time{})
 		if !accepted {
 			t.Fatal("pool rejected queued check")
 		}
@@ -2049,7 +2049,7 @@ func TestPoolOverloadReportsEveryJobClassWithoutUsingResultSpool(t *testing.T) {
 	dispatchJob(context.Background(), &pb.AgentJob{
 		JobId: "ping-overload", DeviceId: "device-3", JobType: pb.JobType_PING,
 	}, p, out)
-	_ = submitCheck(context.Background(), &pb.Check{Id: "check-overload"}, p, out, func() {}, false)
+	_ = submitCheck(context.Background(), &pb.Check{Id: "check-overload"}, p, out, func() {}, false, time.Time{})
 
 	if len(out.items) != 0 || out.byteUsage.Load() != 0 {
 		t.Fatal("pool rejection notices consumed completed-result spool capacity")
@@ -3194,7 +3194,7 @@ func TestExecuteCheckPoolFull(t *testing.T) {
 
 	out := testQueue()
 	check := &pb.Check{Id: "c1", CheckType: "tcp", TimeoutMs: 1000}
-	_ = submitCheck(ctx, check, p, out, func() {}, false)
+	_ = submitCheck(ctx, check, p, out, func() {}, false, time.Time{})
 	// Should log "check rejected (pool full)" but not panic
 	close(done)
 }
@@ -5473,7 +5473,7 @@ func TestQueuedJobSkipsAfterSessionEnds(t *testing.T) {
 		JobId:      "held",
 		JobType:    pb.JobType_DISCOVER,
 		SnmpDevice: &pb.SnmpDevice{Ip: "10.0.0.1"},
-	}, pools, out, func() {}, false)
+	}, pools, out, func() {}, false, time.Time{})
 	select {
 	case <-firstStarted:
 	case <-time.After(2 * time.Second):
@@ -5489,7 +5489,7 @@ func TestQueuedJobSkipsAfterSessionEnds(t *testing.T) {
 		JobId:      "queued",
 		JobType:    pb.JobType_DISCOVER,
 		SnmpDevice: &pb.SnmpDevice{Ip: "10.0.0.2"},
-	}, pools, out, func() { close(done2) }, false)
+	}, pools, out, func() { close(done2) }, false, time.Time{})
 	deadline := time.Now().Add(2 * time.Second)
 	for len(pools.snmp.tasks) == 0 {
 		if time.Now().After(deadline) {
@@ -5642,7 +5642,7 @@ func TestJobCancelledWhileGated(t *testing.T) {
 		JobId:      "gated-cancel",
 		JobType:    pb.JobType_PING,
 		SnmpDevice: &pb.SnmpDevice{Ip: "10.0.0.1"},
-	}, pools, testQueue(), func() { close(done) }, false) {
+	}, pools, testQueue(), func() { close(done) }, false, time.Time{}) {
 		t.Fatal("pool rejected gated job")
 	}
 	// Give the worker a moment to reach the gate, then cancel.
@@ -5669,7 +5669,7 @@ func TestSubmitJobWaitAcquireCancel(t *testing.T) {
 		JobId:      "wait-cancel",
 		JobType:    pb.JobType_PING,
 		SnmpDevice: &pb.SnmpDevice{Ip: "10.0.0.7"},
-	}, pools, testQueue(), func() { close(done) }, true)
+	}, pools, testQueue(), func() { close(done) }, true, time.Time{})
 	if ok {
 		t.Fatal("submitJob accepted a job whose ctx was already cancelled")
 	}
@@ -5697,7 +5697,7 @@ func TestSubmitJobWaitPoolRejectionFreesGate(t *testing.T) {
 		DeviceId:   "device-r",
 		SnmpDevice: &pb.SnmpDevice{Ip: "10.0.0.8"},
 	}
-	if submitJob(context.Background(), job, pools, testQueue(), func() { close(done) }, true) {
+	if submitJob(context.Background(), job, pools, testQueue(), func() { close(done) }, true, time.Time{}) {
 		t.Fatal("submitJob accepted onto a stopped pool")
 	}
 	select {
@@ -5745,7 +5745,7 @@ func TestSubmitJobCountsOneRunPerPoll(t *testing.T) {
 		Queries: []*pb.SnmpQuery{
 			{QueryType: pb.QueryType_GET, Oids: []string{"1.3.6.1.2.1.1.3.0"}},
 		},
-	}, pools, testQueue(), func() { close(done) }, true) {
+	}, pools, testQueue(), func() { close(done) }, true, time.Time{}) {
 		t.Fatal("submitJob refused the poll")
 	}
 	select {
@@ -5779,7 +5779,7 @@ func TestSequentialJobsOnSameTargetBothRun(t *testing.T) {
 			DeviceId:      "seq-" + id,
 			SnmpDevice:    &pb.SnmpDevice{Ip: "10.0.0.9"},
 			PingTimeoutMs: 1000,
-		}, pools, out, func() { close(done) }, false)
+		}, pools, out, func() { close(done) }, false, time.Time{})
 		for range 3 {
 			packets := tpTWaitSent(t, conn, sent+1)
 			peTInjectEchoReply(t, conn, packets[sent].pkt)
@@ -5817,7 +5817,7 @@ func TestDifferentKindsOnSameTargetRunConcurrently(t *testing.T) {
 		DeviceId:      "conc-ping",
 		SnmpDevice:    &pb.SnmpDevice{Ip: "10.0.0.10"},
 		PingTimeoutMs: 1000,
-	}, pools, pingOut, func() { close(pingDone) }, false)
+	}, pools, pingOut, func() { close(pingDone) }, false, time.Time{})
 	_ = tpTWaitSent(t, conn, 1)
 
 	mikrotikRan := make(chan struct{})
@@ -5836,7 +5836,7 @@ func TestDifferentKindsOnSameTargetRunConcurrently(t *testing.T) {
 	}
 
 	mikrotikDone := make(chan struct{})
-	submitJob(context.Background(), job, pools, testQueue(), func() { close(mikrotikDone) }, false)
+	submitJob(context.Background(), job, pools, testQueue(), func() { close(mikrotikDone) }, false, time.Time{})
 	select {
 	case <-mikrotikRan:
 	case <-time.After(2 * time.Second):
@@ -6650,7 +6650,7 @@ func TestSubmitJobRefusesDuringSelfUpdateDrain(t *testing.T) {
 				done := make(chan struct{}, 1)
 				accepted := submitJob(context.Background(), &pb.AgentJob{
 					JobId: "drained-job", JobType: jobType,
-				}, pools, testQueue(), func() { done <- struct{}{} }, wait)
+				}, pools, testQueue(), func() { done <- struct{}{} }, wait, time.Time{})
 				if accepted {
 					t.Fatal("job was accepted after the self-update drain stopped submissions")
 				}
@@ -6698,7 +6698,7 @@ func TestSubmitJobDispatchSaturated(t *testing.T) {
 	defer pools.targets.acquire(context.Background(), jobTargetKey(job))()
 	done := make(chan struct{})
 	// Rejection is reported asynchronously after jitter.
-	submitJob(context.Background(), job, pools, testQueue(), func() { close(done) }, false)
+	submitJob(context.Background(), job, pools, testQueue(), func() { close(done) }, false, time.Time{})
 	select {
 	case <-done:
 	case <-time.After(time.Second):
@@ -6719,7 +6719,7 @@ func TestSubmitCheckRefusedDuringDrain(t *testing.T) {
 	pools := testPools(t)
 	pools.stopAccepting.Store(true)
 	done := make(chan struct{})
-	ok := submitCheck(context.Background(), &pb.Check{Id: "c1"}, pools, testQueue(), func() { close(done) }, false)
+	ok := submitCheck(context.Background(), &pb.Check{Id: "c1"}, pools, testQueue(), func() { close(done) }, false, time.Time{})
 	if ok {
 		t.Fatal("check submission accepted during drain")
 	}

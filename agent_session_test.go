@@ -207,7 +207,7 @@ func TestDrainResultsLetsRunningRecurringJobFinish(t *testing.T) {
 		id:       "poll:drain",
 		interval: 20 * time.Millisecond,
 		payload:  &pb.AgentJob{JobId: "poll:drain"},
-		submit: func(ctx context.Context, done func()) bool {
+		submit: func(ctx context.Context, planned time.Time, done func()) bool {
 			return pools.snmp.submitMode(ctx, func() {
 				defer done()
 				if ticks.Add(1) == 1 {
@@ -271,11 +271,11 @@ func TestPausedPoolRefusalSendsNoOverloadNotice(t *testing.T) {
 		"job": func(pools *jobPools, done func()) bool {
 			pools.snmp.pause()
 			job := &pb.AgentJob{JobId: "poll:paused", JobType: pb.JobType_POLL, DeviceId: "d1"}
-			return submitJob(context.Background(), job, pools, testQueue(), done, true)
+			return submitJob(context.Background(), job, pools, testQueue(), done, true, time.Time{})
 		},
 		"check": func(pools *jobPools, done func()) bool {
 			pools.checks.pause()
-			return submitCheck(context.Background(), &pb.Check{Id: "c1"}, pools, testQueue(), done, true)
+			return submitCheck(context.Background(), &pb.Check{Id: "c1"}, pools, testQueue(), done, true, time.Time{})
 		},
 	}
 	for name, submit := range submits {
@@ -304,7 +304,7 @@ func TestSubmitJobUnsupportedTypeCallsDone(t *testing.T) {
 	pools := testPools(t)
 	var done atomic.Int32
 	job := &pb.AgentJob{JobId: "x", JobType: pb.JobType(999)}
-	if submitJob(context.Background(), job, pools, testQueue(), func() { done.Add(1) }, false) {
+	if submitJob(context.Background(), job, pools, testQueue(), func() { done.Add(1) }, false, time.Time{}) {
 		t.Fatal("unsupported job type was accepted")
 	}
 	if got := done.Load(); got != 1 {

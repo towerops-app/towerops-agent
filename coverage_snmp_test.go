@@ -327,6 +327,8 @@ func TestExecuteSnmpJobSilentProbe(t *testing.T) {
 		t.Error("unreachable ping hint must skip the probe")
 		return nil, nil, errors.New("x")
 	}
+	silentBefore := processMetrics.silentSkips.Load()
+	skippedBefore := processMetrics.skippedTicks.Load()
 	executeSnmpJob(ctx, job, out)
 	select {
 	case res := <-out.items:
@@ -335,6 +337,14 @@ func TestExecuteSnmpJobSilentProbe(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("no result")
+	}
+	// Issue 201: the silent skip counts apart from scheduler overload skips,
+	// so the skipped_ticks alert stays meaningful.
+	if processMetrics.silentSkips.Load() != silentBefore+1 {
+		t.Error("silent device skip must increment silent_polls_skipped")
+	}
+	if processMetrics.skippedTicks.Load() != skippedBefore {
+		t.Error("silent device skip must not count as an overload skip")
 	}
 }
 

@@ -69,7 +69,7 @@ func TestRunOncePaths(t *testing.T) {
 		spec := scheduleSpec{
 			id:       "rej",
 			interval: time.Hour,
-			submit:   func(ctx context.Context, done func()) bool { return false },
+			submit:   func(ctx context.Context, planned time.Time, done func()) bool { return false },
 		}
 		res := make(chan bool, 1)
 		go func() { res <- s.runOnce(ctx, spec) }()
@@ -92,7 +92,7 @@ func TestRunOncePaths(t *testing.T) {
 		spec := scheduleSpec{
 			id:       "rejc",
 			interval: time.Hour,
-			submit:   func(ctx context.Context, done func()) bool { return false },
+			submit:   func(ctx context.Context, planned time.Time, done func()) bool { return false },
 		}
 		subCtx, subCancel := context.WithCancel(ctx)
 		res := make(chan bool, 1)
@@ -111,7 +111,7 @@ func TestRunOncePaths(t *testing.T) {
 		spec := scheduleSpec{
 			id:       "acc",
 			interval: time.Hour,
-			submit: func(ctx context.Context, done func()) bool {
+			submit: func(ctx context.Context, planned time.Time, done func()) bool {
 				go done()
 				return true
 			},
@@ -138,7 +138,7 @@ func TestRunOncePaths(t *testing.T) {
 		spec := scheduleSpec{
 			id:       "cwait",
 			interval: time.Hour,
-			submit: func(ctx context.Context, done func()) bool {
+			submit: func(ctx context.Context, planned time.Time, done func()) bool {
 				go func() {
 					<-release
 					done()
@@ -170,7 +170,7 @@ func TestRunOncePaths(t *testing.T) {
 		spec := scheduleSpec{
 			id:       "rtrej",
 			interval: time.Hour,
-			submit:   func(ctx context.Context, done func()) bool { return false },
+			submit:   func(ctx context.Context, planned time.Time, done func()) bool { return false },
 		}
 		done := make(chan struct{})
 		go func() {
@@ -197,7 +197,7 @@ func TestRunLoopSkipsTicks(t *testing.T) {
 	spec := scheduleSpec{
 		id:       "skip",
 		interval: time.Hour,
-		submit: func(ctx context.Context, done func()) bool {
+		submit: func(ctx context.Context, planned time.Time, done func()) bool {
 			submitted <- struct{}{}
 			go func() {
 				<-release
@@ -252,7 +252,7 @@ func TestRunLoopPauseBlocksActiveTick(t *testing.T) {
 	spec := scheduleSpec{
 		id:       "pause",
 		interval: time.Hour,
-		submit: func(ctx context.Context, done func()) bool {
+		submit: func(ctx context.Context, planned time.Time, done func()) bool {
 			submitted <- struct{}{}
 			go func() {
 				<-release
@@ -286,7 +286,7 @@ func TestRunOncePlannedInPast(t *testing.T) {
 	spec := scheduleSpec{
 		id:       "past",
 		interval: time.Hour,
-		submit: func(ctx context.Context, done func()) bool {
+		submit: func(ctx context.Context, planned time.Time, done func()) bool {
 			submitted <- struct{}{}
 			done()
 			return true

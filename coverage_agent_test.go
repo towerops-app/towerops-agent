@@ -782,7 +782,7 @@ func TestSubmitJobPingPaths(t *testing.T) {
 		if pools.ping.refusing() == false {
 			t.Skip("refusing() false")
 		}
-		ok := submitJob(ctx, job, pools, out, func() { close(done) }, false)
+		ok := submitJob(ctx, job, pools, out, func() { close(done) }, false, time.Time{})
 		<-done
 		if ok {
 			t.Error("refused submit must return false")
@@ -810,7 +810,7 @@ func TestSubmitJobPingPaths(t *testing.T) {
 			DeviceId:   "dev-p2",
 			SnmpDevice: &pb.SnmpDevice{Ip: "10.1.2.4"},
 		}
-		submitJob(deadCtx, job, pools, out, func() { close(done) }, false)
+		submitJob(deadCtx, job, pools, out, func() { close(done) }, false, time.Time{})
 		<-done
 	})
 
@@ -819,7 +819,7 @@ func TestSubmitJobPingPaths(t *testing.T) {
 		out := newResultQueue(8)
 		done := make(chan struct{})
 		job := &pb.AgentJob{JobId: "weird", JobType: pb.JobType(99), DeviceId: "dev-w"}
-		ok := submitJob(ctx, job, pools, out, func() { close(done) }, false)
+		ok := submitJob(ctx, job, pools, out, func() { close(done) }, false, time.Time{})
 		<-done
 		if ok {
 			t.Error("unsupported job must not be accepted")

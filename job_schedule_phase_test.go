@@ -87,7 +87,7 @@ func newPhaseSpec(id, payload string, interval time.Duration, runs chan<- phaseR
 		id:       id,
 		interval: interval,
 		payload:  &pb.Check{Id: id, CheckType: payload},
-		submit: func(ctx context.Context, done func()) bool {
+		submit: func(ctx context.Context, planned time.Time, done func()) bool {
 			run := phaseRun{id: id, done: make(chan struct{})}
 			select {
 			case runs <- run:
@@ -215,8 +215,11 @@ func TestWallClockPhaseSpreadCoversInterval(t *testing.T) {
 	}
 }
 
-// B3/D3: a wall-clock entry waits until its planned phase, records lag as
-// actual start minus planned start, and then repeats on the phase grid.
+// B3/D3: a wall-clock entry waits until its planned phase, delivers that
+// planned instant to the submission so the executor-start lag sample is
+// actual start minus planned start (issue 201), and then repeats on the
+// phase grid. The submit double here records lag the way dispatch does:
+// when the executor starts, against the scheduling clock.
 func TestSchedulerRunsOnWallClockPhaseAndRecordsLag(t *testing.T) {
 	restore := saveScheduleMetrics(t)
 	defer restore()
@@ -226,9 +229,16 @@ func TestSchedulerRunsOnWallClockPhaseAndRecordsLag(t *testing.T) {
 	scheduler := newRecurringScheduler(context.Background(), clock)
 	runs := make(chan phaseRun, 4)
 
-	scheduler.replace(&scheduler.jobs, []scheduleSpec{
-		newPhaseSpec("job-1", "phase", time.Hour, runs),
-	})
+	spec := newPhaseSpec("job-1", "phase", time.Hour, runs)
+	inner := spec.submit
+	spec.submit = func(ctx context.Context, planned time.Time, done func()) bool {
+		if !planned.IsZero() {
+			processMetrics.recordScheduleLag(clock.Now().Sub(planned))
+		}
+		return inner(ctx, planned, done)
+	}
+
+	scheduler.replace(&scheduler.jobs, []scheduleSpec{spec})
 
 	timer := nextPhaseTimer(t, clock)
 	expected := wallClockPhaseDelay("job-1", time.Hour, base)

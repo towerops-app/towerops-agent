@@ -603,7 +603,7 @@ func TestSubmitJobRoutesThroughputTest(t *testing.T) {
 	out := testQueue()
 	done := make(chan struct{})
 
-	if !submitJob(context.Background(), throughputJob("job-tp-route", ""), pools, out, func() { close(done) }, false) {
+	if !submitJob(context.Background(), throughputJob("job-tp-route", ""), pools, out, func() { close(done) }, false, time.Time{}) {
 		t.Fatal("throughput job was not admitted")
 	}
 	select {
@@ -949,7 +949,7 @@ func TestApplyJobDeltaSubmitClosure(t *testing.T) {
 		t.Fatal("job delta did not install the schedule entry")
 	}
 	done := make(chan struct{})
-	if !entry.spec.submit(context.Background(), func() { close(done) }) {
+	if !entry.spec.submit(context.Background(), time.Time{}, func() { close(done) }) {
 		t.Fatal("scheduled throughput job was not admitted")
 	}
 	select {

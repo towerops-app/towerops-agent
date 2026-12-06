@@ -353,7 +353,7 @@ func TestSubmitJobPingEngineRefusal(t *testing.T) {
 		DeviceId:   "dev-p",
 		SnmpDevice: &pb.SnmpDevice{Ip: "127.0.0.1"},
 	}
-	ok := submitJob(ctx, job, pools, out, func() { done <- struct{}{} }, false)
+	ok := submitJob(ctx, job, pools, out, func() { done <- struct{}{} }, false, time.Time{})
 	<-done
 	if !ok {
 		// submitJob still returns true for ping dispatch; the refusal is
@@ -383,7 +383,7 @@ func TestSubmitJobClosedPool(t *testing.T) {
 		DeviceId:   "dev-s",
 		SnmpDevice: &pb.SnmpDevice{Ip: "10.0.0.1"},
 	}
-	if submitJob(ctx, job, pools, out, func() { done <- struct{}{} }, true) {
+	if submitJob(ctx, job, pools, out, func() { done <- struct{}{} }, true, time.Time{}) {
 		t.Error("closed pool must refuse")
 	}
 	<-done
@@ -424,7 +424,7 @@ func TestSubmitJobGateAcquireCancelled(t *testing.T) {
 		cancel()
 	}()
 
-	if submitJob(ctx, job, pools, out, func() { done <- struct{}{} }, true) {
+	if submitJob(ctx, job, pools, out, func() { done <- struct{}{} }, true, time.Time{}) {
 		t.Error("cancelled gate acquire must refuse")
 	}
 	<-done
@@ -712,7 +712,7 @@ func TestSchedulerPhaseFallbackInterval(t *testing.T) {
 		spec: scheduleSpec{
 			id:       "zero-interval",
 			interval: 0,
-			submit: func(ctx context.Context, done func()) bool {
+			submit: func(ctx context.Context, planned time.Time, done func()) bool {
 				done()
 				return true
 			},

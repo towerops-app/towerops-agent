@@ -124,7 +124,10 @@ func executeSnmpJob(ctx context.Context, job *pb.AgentJob, out *resultQueue) {
 		// sysUpTime GET per tick until it answers. The last ping result can
 		// skip even that request (A3).
 		if !state.silentProbeDue(job) {
-			processMetrics.skippedTicks.Add(1)
+			// Counted apart from overload skips so the skipped_ticks
+			// alert does not fire for a fleet of simply dead devices
+			// (issue 201).
+			processMetrics.silentSkips.Add(1)
 			recordJobPartial()
 			slog.Debug("snmp skipped silent device with unreachable ping hint", "job_id", job.JobId, "device", dev.Ip)
 			sendResult(out.agentCtx, out, "result", emptySnmpPartial(job), job.JobId)
