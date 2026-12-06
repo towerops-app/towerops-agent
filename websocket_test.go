@@ -290,6 +290,75 @@ func TestWSWriteTimeoutForScalesWithSize(t *testing.T) {
 // see: a frame it could still refuse must reach it, because the refusal is
 // what tells the server not to push that inventory again. A frame killed by
 // the read limit tears the session down with no rejection at all.
+// The read idle timeout must cover the worst case write: while a large
+// frame is written the keepalive queues behind it and the server sends
+// nothing unprompted, so a healthy connection can stay inbound-silent for
+// the whole write plus one heartbeat interval (issue 181).
+func TestWSReadTimeoutCoversLargestWrite(t *testing.T) {
+	largest := wsWriteTimeoutFor(wsLargestOutboundFrame) + channelHeartbeatInterval
+	if wsReadTimeout < largest {
+		t.Fatalf("wsReadTimeout = %v, want at least %v (write deadline %v plus one heartbeat)",
+			wsReadTimeout, largest, wsWriteTimeoutFor(wsLargestOutboundFrame))
+	}
+	// The margin must leave room for keepalive jitter without growing the
+	// idle detection bound unreasonably.
+	if wsReadTimeout > largest+time.Minute {
+		t.Fatalf("wsReadTimeout = %v, want within a minute of the worst case write", wsReadTimeout)
+	}
+}
+
+// The ninety second idle floor still bounds the arithmetic when the write
+// deadline input is below it. The negative base deadline is only a test seam:
+// it isolates the floor from the large-frame size scaling.
+func TestReadIdleTimeoutKeepsNinetySecondFloor(t *testing.T) {
+	origWrite := wsWriteTimeout
+	origHeartbeat := channelHeartbeatInterval
+	wsWriteTimeout = -30 * time.Second
+	channelHeartbeatInterval = time.Millisecond
+	t.Cleanup(func() {
+		wsWriteTimeout = origWrite
+		channelHeartbeatInterval = origHeartbeat
+	})
+
+	if got := readIdleTimeout(); got != 90*time.Second {
+		t.Fatalf("readIdleTimeout = %v, want the 90s floor", got)
+	}
+}
+
+// With no write in flight and no inbound traffic the read still fails after
+// the idle timeout: the scaled bound only ever widens the window, it never
+// disables it (issue 181).
+func TestWSReadTimeoutFiresWhenIdle(t *testing.T) {
+	orig := wsReadTimeout
+	wsReadTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { wsReadTimeout = orig })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.CloseNow() }()
+		// Never send anything; the idle client read must time out.
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	ws, err := wsDial(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http"))
+	if err != nil {
+		t.Fatalf("wsDial: %v", err)
+	}
+	defer func() { _ = ws.Close() }()
+
+	start := time.Now()
+	if _, _, err := ws.ReadMessage(context.Background()); err == nil {
+		t.Fatal("ReadMessage on an idle connection must fail after the idle timeout")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("ReadMessage blocked %v on an idle connection, want the idle timeout", elapsed)
+	}
+}
+
 func TestWSReadLimitAdmitsRefusablePayloads(t *testing.T) {
 	if maxMessageSize <= maxEncodedJobPayloadBytes {
 		t.Fatalf("maxMessageSize = %d, must sit above maxEncodedJobPayloadBytes %d",

@@ -17,9 +17,44 @@ import (
 
 const (
 	wsHandshakeTimeout = 30 * time.Second
-	wsReadTimeout      = 90 * time.Second
-	wsWriteTimeout     = 30 * time.Second
 )
+
+// wsWriteTimeout is the fixed write deadline for small frames; tests shorten
+// it so the scaled deadline arithmetic is exercisable in milliseconds.
+var wsWriteTimeout = 30 * time.Second
+
+// wsReadTimeout bounds how long a read may wait for inbound traffic. It is
+// not a fixed idle timeout: while a large frame is written the channel
+// keepalive queues behind it and the server sends nothing unprompted, so a
+// healthy connection can produce no inbound traffic for the whole write
+// (issue 181). The timeout therefore covers the worst case write deadline
+// for the largest frame the agent can produce, plus one keepalive interval
+// (an inbound message can be that old when the write starts) plus a margin.
+// The trade off is slower detection of a dead peer on a truly idle session:
+// the same bound applies there, since the read side cannot tell a long write
+// apart from silence. A dead peer mid-write is still detected by the write
+// deadline itself.
+var wsReadTimeout = readIdleTimeout()
+
+// wsLargestOutboundFrame bounds the largest frame the agent writes: one
+// maximum size SNMP result payload, base64 encoded for the legacy framing,
+// plus the JSON envelope.
+const wsLargestOutboundFrame = ((8 << 20) * 4 / 3) + (1 << 20) + 64
+
+// wsReadMargin covers keepalive jitter and scheduling slack on top of the
+// worst case write plus one heartbeat interval.
+const wsReadMargin = 10 * time.Second
+
+// readIdleTimeout computes wsReadTimeout from the write deadline of the
+// largest possible frame. The minimum of 90 seconds keeps short writes from
+// tightening the idle detection the timeout originally provided.
+func readIdleTimeout() time.Duration {
+	largest := wsWriteTimeoutFor(wsLargestOutboundFrame) + channelHeartbeatInterval + wsReadMargin
+	if largest < 90*time.Second {
+		return 90 * time.Second
+	}
+	return largest
+}
 
 // wsMaxReadOverhead bounds the JSON envelope (topic, event, ref and the
 // "binary" key) that wraps an encoded payload, on top of the payload itself.
