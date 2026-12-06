@@ -1845,9 +1845,9 @@ func TestTrapRebindFailureDoesNotLeakGoroutines(t *testing.T) {
 		calls.Add(1)
 		return errors.New("bind denied")
 	}
-	oldDelay := trapRebindDelay
-	trapRebindDelay = time.Millisecond
-	t.Cleanup(func() { trapRebindDelay = oldDelay })
+	oldDelay := trapRebindDelay.Load()
+	trapRebindDelay.Store(int64(time.Millisecond))
+	t.Cleanup(func() { trapRebindDelay.Store(oldDelay) })
 
 	tl := &trapListener{
 		traps:       make(chan *pb.SnmpTrap, 1),
