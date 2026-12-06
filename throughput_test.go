@@ -21,6 +21,13 @@ import (
 
 // stubIperf3 points measureThroughput at a fake iperf3 binary for the test.
 // A missing name makes the binary absent, exercising the fallback.
+
+// executeThroughputJob runs one THROUGHPUT_TEST job without a caller-supplied
+// deadline. Test-only convenience wrapper.
+func executeThroughputJob(ctx context.Context, job *pb.AgentJob, out *resultQueue) {
+	executeThroughputJobCtx(ctx, ctx, job, out)
+}
+
 func stubIperf3(t *testing.T, path string) {
 	t.Helper()
 	prev := iperf3LookPath

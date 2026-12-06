@@ -2998,11 +2998,9 @@ func TestRunSessionProcessesJobResults(t *testing.T) {
 	// Mock external dependencies for fast execution
 	origSnmpDial := snmpDial
 	origMtDial := mikrotikDial
-	origPing := doPing
 	defer func() {
 		snmpDial = origSnmpDial
 		mikrotikDial = origMtDial
-		doPing = origPing
 	}()
 
 	snmpDial = func(_ context.Context, job *pb.AgentJob) (snmpQuerier, func(), error) {
@@ -3015,10 +3013,6 @@ func TestRunSessionProcessesJobResults(t *testing.T) {
 	mikrotikDial = func(_ context.Context, ip string, port uint32, username, password string, useSSL bool) (*mikrotikClient, error) {
 		return nil, fmt.Errorf("unreachable")
 	}
-	doPing = func(_ context.Context, ip string, timeoutMs int) (float64, error) {
-		return 1.5, nil
-	}
-
 	srv := newFakeWSServer(t)
 	serverDone := make(chan struct{})
 	go func() {

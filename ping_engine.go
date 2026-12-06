@@ -21,6 +21,16 @@ import (
 // ping round. Three probes spread over 400 ms sample short bursts of loss a
 // single instant cannot see, while the round still completes inside the
 // job's ping timeout.
+const defaultPingTimeoutMs = 5000
+
+// pingProbeCount is how many echo requests one ping job sends. One probe
+// cannot express loss at all (it is either 0 or 100, and the status field
+// already says which), so the job sends three and reports the share that
+// got no reply on monitoring_check's packet_loss_percent. Three is the
+// smallest count that distinguishes "dropping some packets" from
+// "answering" and "dead" without tripling the job's wall time.
+const pingProbeCount = 3
+
 const pingProbeSpacingMs = 200
 
 // pingSubmitQueue bounds how many ping jobs wait for the engine's sender.

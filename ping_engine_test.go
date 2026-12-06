@@ -613,3 +613,29 @@ func TestPingExecFallbackOverflowReportsOverload(t *testing.T) {
 		t.Fatal("dropped job never fired done")
 	}
 }
+
+// A job without an explicit ping timeout gets the default budget; an
+// explicit value passes through untouched (carried over from the removed
+// executePingJob, issue 190).
+func TestNewPingJobTimeoutBudget(t *testing.T) {
+	out := newResultQueue(1)
+	dev := &pb.SnmpDevice{Ip: "127.0.0.1"}
+
+	pj, ok := newPingJob(context.Background(), &pb.AgentJob{JobId: "p1", SnmpDevice: dev}, out, func() {})
+	if !ok {
+		t.Fatal("newPingJob refused a valid job")
+	}
+	if pj.timeoutMs != defaultPingTimeoutMs {
+		t.Fatalf("timeoutMs = %d, want default %d", pj.timeoutMs, defaultPingTimeoutMs)
+	}
+	pj.cancel()
+
+	pj, ok = newPingJob(context.Background(), &pb.AgentJob{JobId: "p2", SnmpDevice: dev, PingTimeoutMs: 1234}, out, func() {})
+	if !ok {
+		t.Fatal("newPingJob refused a valid job")
+	}
+	if pj.timeoutMs != 1234 {
+		t.Fatalf("timeoutMs = %d, want 1234", pj.timeoutMs)
+	}
+	pj.cancel()
+}
