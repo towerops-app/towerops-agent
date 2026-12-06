@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1829,4 +1831,95 @@ func TestTrapUptimeTicksClamped(t *testing.T) {
 			t.Errorf("UptimeTicks = %d, want %d", trap.UptimeTicks, uint64(math.MaxUint32))
 		}
 	})
+}
+
+// A failed rebind must not leak its watcher goroutine: ready only closes
+// after a successful bind, so a watcher that selects on ready and closed
+// alone blocks until process exit when the bind keeps failing, leaking one
+// goroutine per retry (issue 228).
+func TestTrapRebindFailureDoesNotLeakGoroutines(t *testing.T) {
+	oldListen := listenCall
+	t.Cleanup(func() { listenCall = oldListen })
+	var calls atomic.Int64
+	listenCall = func(*gosnmp.TrapListener, string) error {
+		calls.Add(1)
+		return errors.New("bind denied")
+	}
+	oldDelay := trapRebindDelay
+	trapRebindDelay = time.Millisecond
+	t.Cleanup(func() { trapRebindDelay = oldDelay })
+
+	tl := &trapListener{
+		traps:       make(chan *pb.SnmpTrap, 1),
+		bindAddr:    "127.0.0.1",
+		closed:      make(chan struct{}),
+		port:        1,
+		rateSources: make(map[string]*trapTokenBucket),
+	}
+	baseline := runtime.NumGoroutine()
+	serveDone := make(chan struct{})
+	go func() {
+		tl.serve(tl.newListener(), make(chan struct{}), nil)
+		close(serveDone)
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for calls.Load() < 200 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if calls.Load() < 200 {
+		t.Fatalf("listenCall invoked %d times, want at least 200", calls.Load())
+	}
+	time.Sleep(50 * time.Millisecond)
+	if got := runtime.NumGoroutine(); got > baseline+10 {
+		t.Errorf("goroutines: baseline %d, now %d; each failed rebind leaked its watcher", baseline, got)
+	}
+	tl.Close()
+	select {
+	case <-serveDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("serve did not return after Close")
+	}
+}
+
+// A rebind iteration that already ended before its watcher runs exits
+// through the pre-check and never announces itself. Returning at all is
+// the assertion: a watcher that missed the check would block in probe.
+func TestWatchRebindDeadOnArrivalReturns(t *testing.T) {
+	ready := make(chan struct{})
+	done := make(chan struct{})
+	close(ready)
+	close(done)
+	l := &trapListener{traps: make(chan *pb.SnmpTrap, 1), closed: make(chan struct{})}
+	finished := make(chan struct{})
+	go func() {
+		l.watchRebind(ready, &gosnmp.TrapListener{}, done)
+		close(finished)
+	}()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("watcher for a dead iteration never returned")
+	}
+}
+
+// An iteration that dies in the narrow window after reporting ready is
+// caught by the second check rather than announcing a dead listener.
+func TestWatchRebindDiesAfterReady(t *testing.T) {
+	ready := make(chan struct{})
+	done := make(chan struct{})
+	close(ready)
+	defer func() { trapWatcherReadyHook = func() {} }()
+	trapWatcherReadyHook = func() { close(done) }
+	l := &trapListener{traps: make(chan *pb.SnmpTrap, 1), closed: make(chan struct{})}
+	finished := make(chan struct{})
+	go func() {
+		l.watchRebind(ready, &gosnmp.TrapListener{}, done)
+		close(finished)
+	}()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("watcher for an iteration that died after ready never returned")
+	}
 }

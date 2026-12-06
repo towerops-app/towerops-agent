@@ -262,6 +262,10 @@ var listenCall = func(l *gosnmp.TrapListener, addr string) error {
 	return l.Listen(addr)
 }
 
+// trapRebindDelay is how long the serve loop waits before retrying a
+// failed bind. A var so tests can compress the retry loop.
+var trapRebindDelay = time.Second
+
 // listenTrap runs the listener, converting a decoder panic into an error the
 // serve loop can log and rebind from (issue 5165).
 func listenTrap(l *gosnmp.TrapListener, addr string) (err error) {
@@ -297,7 +301,7 @@ func (t *trapListener) serve(listener *gosnmp.TrapListener, done chan struct{}, 
 		beginTrapRebind()
 		slog.Error("snmp trap listener stopped unexpectedly; rebinding", "error", err, "port", t.port)
 
-		timer := time.NewTimer(time.Second)
+		timer := time.NewTimer(trapRebindDelay)
 		select {
 		case <-t.closed:
 			timer.Stop()
@@ -319,17 +323,44 @@ func (t *trapListener) serve(listener *gosnmp.TrapListener, done chan struct{}, 
 			t.done = done
 			t.mu.Unlock()
 		}
-		go func(currentReady <-chan struct{}, current *gosnmp.TrapListener, currentDone <-chan struct{}) {
-			select {
-			case <-currentReady:
-				trapListenerState.Store(trapStateListening)
-				slog.Info("snmp trap listener rebound", "port", t.port)
-				t.probe(current, currentDone)
-			case <-t.closed:
-			}
-		}(ready, listener, done)
+		go t.watchRebind(ready, listener, done)
 	}
 }
+
+// watchRebind announces a successful rebind and starts probing it. An
+// iteration that already ended, whether it bound first or not, is over
+// either way and must not report itself listening; checking done before
+// select keeps that exit deterministic where a single select would pick
+// randomly among ready cases.
+func (t *trapListener) watchRebind(currentReady <-chan struct{}, current *gosnmp.TrapListener, currentDone <-chan struct{}) {
+	select {
+	case <-currentDone:
+		return
+	default:
+	}
+	select {
+	case <-currentReady:
+		trapWatcherReadyHook()
+		select {
+		case <-currentDone:
+			return
+		default:
+		}
+		trapListenerState.Store(trapStateListening)
+		slog.Info("snmp trap listener rebound", "port", t.port)
+		t.probe(current, currentDone)
+	case <-currentDone:
+		// The iteration ended without ever binding: nothing else
+		// wakes this watcher, and waiting longer leaks it.
+	case <-t.closed:
+	}
+}
+
+// trapWatcherReadyHook runs inside watchRebind after a rebind reports
+// ready, before the dead-on-arrival check. Tests use it to close the done
+// channel in that narrow window, which the scheduler cannot otherwise
+// interleave deterministically.
+var trapWatcherReadyHook = func() {}
 
 func trapReady(listener *gosnmp.TrapListener, done <-chan struct{}) <-chan struct{} {
 	ready := make(chan struct{})
