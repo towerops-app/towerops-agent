@@ -1122,3 +1122,12 @@ func TestLegacySchedulingFlagAcceptedWithoutEffect(t *testing.T) {
 		t.Fatal("heartbeat schedules_jobs = false; the agent always schedules locally")
 	}
 }
+
+func TestWarnLegacySchedulingDeprecated(t *testing.T) {
+	logs := agtCaptureLogs(t)
+	warnLegacySchedulingDeprecated(true)
+	if !logs.has("legacy-scheduling is deprecated") {
+		t.Errorf("deprecation warning missing:\n%s", logs.dump())
+	}
+}
+

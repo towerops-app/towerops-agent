@@ -40,6 +40,14 @@ func validTrapPort(port uint) bool {
 }
 
 // runMain is the testable entry point. Returns an exit code.
+// warnLegacySchedulingDeprecated keeps the flag parsing while making the
+// no-effect explicit; the agent always schedules locally now.
+func warnLegacySchedulingDeprecated(enabled bool) {
+	if enabled {
+		slog.Warn("--legacy-scheduling is deprecated and has no effect: the agent always schedules locally")
+	}
+}
+
 func runMain(ctx context.Context, args []string) int {
 	// An unproven self-update must count every boot attempt, including the
 	// ones that die in flag parsing or setup below: reaching this line at
@@ -211,9 +219,7 @@ func runMain(ctx context.Context, args []string) int {
 	setSNMPPDURate(*snmpRate)
 	setSNMPDevicePDURate(*snmpDeviceRate)
 
-	if *legacyScheduling {
-		slog.Warn("--legacy-scheduling is deprecated and has no effect: the agent always schedules locally")
-	}
+	warnLegacySchedulingDeprecated(*legacyScheduling)
 
 	// Run agent with reconnect loop
 	runAgentWithScheduling(ctx, wsURL, *token, traps)
