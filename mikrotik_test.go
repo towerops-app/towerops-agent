@@ -2294,20 +2294,20 @@ func TestReadWordReadsLargeWordInChunks(t *testing.T) {
 }
 
 // The server counts sentences per result, not per command: two in-cap
-// commands whose rows pass 10,000 combined must not go out as one oversized
+// commands whose rows pass 20,000 combined must not go out as one oversized
 // result. The over-budget command is reported as failed so the server does
-// not mistake a truncated table for a complete roster (issue 199).
+// not mistake a truncated table for a complete roster (issue 224).
 func TestMikrotikResultSentenceBudgetDropsOverBudgetCommand(t *testing.T) {
 	var stream bytes.Buffer
-	rows := func(command string, count int) {
+	rows := func(count int) {
 		for range count {
 			stream.Write(encodeSentence([]string{"!re", "=name=row"}))
 		}
 		stream.Write(encodeSentence([]string{"!done"}))
 	}
-	rows("/dhcp/lease/print", 6000)
-	rows("/ip/arp/print", 6000)
-	rows("/system/identity/print", 10)
+	rows(12000)
+	rows(9000)
+	rows(10)
 
 	origDial := mikrotikDial
 	mikrotikDial = func(context.Context, string, uint32, string, string, bool) (*mikrotikClient, error) {
@@ -2328,10 +2328,10 @@ func TestMikrotikResultSentenceBudgetDropsOverBudgetCommand(t *testing.T) {
 
 	queued := <-out.items
 	result := decodeQueuedResult[*pb.MikrotikResult](t, queued)
-	if len(result.Sentences) != 6010 {
-		t.Fatalf("sentences = %d, want 6010 (first and third commands only)", len(result.Sentences))
+	if len(result.Sentences) != 12010 {
+		t.Fatalf("sentences = %d, want 12010 (first and third commands only)", len(result.Sentences))
 	}
-	for _, sentence := range result.Sentences[6000:] {
+	for _, sentence := range result.Sentences[12000:] {
 		if sentence.Attributes[mikrotikCommandAttr] != "/system/identity/print" {
 			t.Fatalf("tail row tagged %q, want the small third command", sentence.Attributes[mikrotikCommandAttr])
 		}

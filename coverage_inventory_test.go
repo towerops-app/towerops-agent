@@ -153,9 +153,9 @@ func TestApplySNMPConcurrencySizingGuards(t *testing.T) {
 	if got := pools.snmp.limit.Load(); got != 1 {
 		t.Errorf("zero sizing changed the worker limit to %d", got)
 	}
-	applySNMPConcurrencySizing(pools, 3)
-	if got := pools.snmp.limit.Load(); got != 3 {
-		t.Errorf("worker limit = %d, want 3", got)
+	applySNMPConcurrencySizing(pools, 900)
+	if got := pools.snmp.limit.Load(); got != 300 {
+		t.Errorf("worker limit = %d, want 300", got)
 	}
 }
 
