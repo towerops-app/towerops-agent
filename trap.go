@@ -645,6 +645,9 @@ func trapToProto(packet *gosnmp.SnmpPacket, addr *net.UDPAddr) *pb.SnmpTrap {
 		Varbinds:  make(map[string]string, min(len(packet.Variables), maxTrapVarbinds)),
 		Timestamp: time.Now().Unix(),
 	}
+	if snmpOctetsEnabled.Load() {
+		trap.VarbindOctets = make(map[string][]byte, min(len(packet.Variables), maxTrapVarbinds))
+	}
 
 	if packet.PDUType == gosnmp.Trap {
 		trap.Enterprise = trimOID(packet.Enterprise)
@@ -684,6 +687,9 @@ func trapToProto(packet *gosnmp.SnmpPacket, addr *net.UDPAddr) *pb.SnmpTrap {
 			name = "0x" + hex.EncodeToString([]byte(pdu.Name))
 		}
 		trap.Varbinds[name] = snmpValueToString(pdu)
+		if raw, ok := snmpValueRawOctets(pdu); ok && snmpOctetsEnabled.Load() {
+			trap.VarbindOctets[name] = raw
+		}
 	}
 	if truncated {
 		slog.Warn("truncating trap varbinds", "source", trap.SourceIp, "limit", maxTrapVarbinds)

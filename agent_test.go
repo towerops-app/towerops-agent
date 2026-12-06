@@ -899,6 +899,9 @@ func TestInventoryRevisionTracking(t *testing.T) {
 		if hb.AppliedRevision != 7 {
 			t.Fatalf("heartbeat applied_revision = %d, want 7", hb.AppliedRevision)
 		}
+		if !hb.SupportsUbntDiscovery {
+			t.Fatal("heartbeat does not advertise UBNT_DISCOVERY support")
+		}
 		if hb.InventoryRejected != "" {
 			t.Fatalf("heartbeat inventory_rejected = %q, want empty", hb.InventoryRejected)
 		}

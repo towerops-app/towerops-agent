@@ -542,9 +542,9 @@ func TestMutationParsePingTimeLineStartAndDigitBoundaries(t *testing.T) {
 	}
 }
 
-func TestMutationParsePingSeriesExactFirstReplyForms(t *testing.T) {
+func TestMutationParsePingSeriesExactReplyForms(t *testing.T) {
 	replies, rtt, err := parsePingSeries("time=3.5\ntime<1 ms\ntime=4 ms extra", 3)
-	if err != nil || replies != 3 || rtt != 3.5 {
+	if err != nil || replies != 3 || rtt != 2.5 {
 		t.Fatalf("series = replies %d rtt %v err %v", replies, rtt, err)
 	}
 }

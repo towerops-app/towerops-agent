@@ -50,7 +50,18 @@ func interopBytes(t *testing.T, fixtures map[string]string, name string) []byte 
 // checks their meaning with its actual decoder, following the trap golden test.
 func agentInteropMessages() map[string]proto.Message {
 	return map[string]proto.Message{
-		"heartbeat":        interopHeartbeatWithRetiredFields(),
+		"heartbeat": interopHeartbeatWithRetiredFields(),
+		"heartbeat_full": &pb.AgentHeartbeat{
+			Version: "1.6.0", Hostname: "interop-full", UptimeSeconds: 7200,
+			UpdateTargetVersion: "1.6.1", UpdateError: "signature unavailable", UpdateAttemptedAt: 1700000100,
+			TrapsEnabled: true, TrapListenerState: "listening", TrapsDropped: 7,
+			AppliedRevision: 42, InventoryRejected: "inventory_update",
+			SupportsThroughputTest: true, Capabilities: inventoryCapabilities(),
+			ResultsDropped: 3, SpoolDepth: 4, SpoolBytes: 4096, ScheduleLagMsP95: 17,
+			SnmpTimeouts: 2, RateLimitWaitMs: 11, SkippedTicks: 1,
+			Pools:                    []*pb.PoolLoad{{Name: "snmp", Busy: 2, Queued: 3}, {Name: "ping", Busy: 1, Queued: 0}},
+			InventoryCapacityDevices: 128, SpoolLimitBytes: 8388608,
+		},
 		"heartbeat_legacy": &pb.AgentHeartbeat{Version: "1.4.0", Hostname: "legacy"},
 		"snmp_first": &pb.SnmpResult{
 			DeviceId: interopDeviceID, JobId: interopJobID, JobType: pb.JobType_DISCOVER,
@@ -68,13 +79,55 @@ func agentInteropMessages() map[string]proto.Message {
 			Sentences:       []*pb.MikrotikSentence{{Attributes: map[string]string{"name": "ether1", "comment": ""}}},
 			CommandFailures: []*pb.MikrotikCommandFailure{{Command: "/routing/bgp/session/print", Message: "not enough permissions"}},
 		},
-		"check":               &pb.CheckResult{CheckId: interopDeviceID, Output: "HTTP 200", ResponseTimeMs: 12.5, Timestamp: 1700000000},
-		"monitoring":          &pb.MonitoringCheck{DeviceId: interopDeviceID, Status: "failure", Timestamp: 1700000000},
+		"check": &pb.CheckResult{CheckId: interopDeviceID, Output: "HTTP 200", ResponseTimeMs: 12.5, Timestamp: 1700000000},
+		"monitoring": &pb.MonitoringCheck{
+			DeviceId: interopDeviceID, Status: "failure", Timestamp: 1700000000,
+		},
+		"monitoring_zero_loss": &pb.MonitoringCheck{
+			DeviceId: interopDeviceID, Status: "success", ResponseTimeMs: 12.5,
+			PacketLossPercent: proto.Float64(0), Timestamp: 1700000000,
+		},
+		"monitoring_loss": &pb.MonitoringCheck{
+			DeviceId: interopDeviceID, Status: "success", ResponseTimeMs: 12.5,
+			PacketLossPercent: proto.Float64(25), Timestamp: 1700000000,
+		},
+		"snmp_metrics": &pb.SnmpResult{
+			DeviceId: interopDeviceID, JobId: interopJobID, JobType: pb.JobType_POLL,
+			OidValues: map[string]string{"1.3.6.1.2.1.1.3.0": "123"}, Timestamp: 1700000000,
+			DurationMs: 12, ResultBytes: 345,
+		},
+		"error_inventory_rejection": &pb.AgentError{
+			DeviceId: interopDeviceID, JobId: interopJobID, Message: "inventory refused",
+			Timestamp: 1700000000, InventoryRejection: "inventory_update",
+		},
+		"throughput_result": &pb.ThroughputTestResult{
+			DeviceId: interopDeviceID, JobId: interopJobID, Ok: true,
+			Protocol:       pb.ThroughputProtocol_THROUGHPUT_PROTOCOL_TCP,
+			Direction:      pb.ThroughputDirection_THROUGHPUT_DIRECTION_DOWNLOAD,
+			ThroughputMbps: 943.25, Retransmits: 3, DurationMs: 10000, Timestamp: 1700000000,
+		},
+		"result_batch": &pb.AgentResultBatch{Results: []*pb.AgentResultEnvelope{
+			{Event: "result", Payload: mustInteropPayload(&pb.SnmpResult{
+				DeviceId: interopDeviceID, JobId: interopJobID, JobType: pb.JobType_POLL,
+				OidValues: map[string]string{"1.3.6.1.2.1.1.3.0": "123"}, Timestamp: 1700000000,
+			}), Sequence: 41},
+			{Event: "check_result", Payload: mustInteropPayload(&pb.CheckResult{
+				CheckId: interopDeviceID, Output: "HTTP 200", ResponseTimeMs: 12.5, Timestamp: 1700000000,
+			}), Sequence: 42},
+		}},
 		"credential_zero":     &pb.CredentialProbeResult{ProbeId: interopJobID, SysName: "first", Timestamp: 1700000000},
 		"credential_negative": &pb.CredentialProbeResult{ProbeId: interopJobID, MatchedIndex: -1, ErrorMessage: "timeout", Timestamp: 1700000000, DurationMs: 500},
 		"credential_min":      &pb.CredentialProbeResult{ProbeId: interopJobID, MatchedIndex: -2147483648},
 		"credential_max":      &pb.CredentialProbeResult{ProbeId: interopJobID, MatchedIndex: 2147483647},
 	}
+}
+
+func mustInteropPayload(message proto.Message) []byte {
+	data, err := (proto.MarshalOptions{Deterministic: true}).Marshal(message)
+	if err != nil {
+		panic(err)
+	}
+	return data
 }
 
 // interopHeartbeatWithRetiredFields builds the "heartbeat" fixture as the
@@ -88,7 +141,8 @@ func interopHeartbeatWithRetiredFields() *pb.AgentHeartbeat {
 		Version: "1.5.2", Hostname: "interop-agent", UptimeSeconds: 3600,
 		IpAddress: "192.0.2.10", Arch: "arm64", Container: true,
 		InterfaceSubnets: []string{"192.0.2.0/24"}, SchedulesJobs: true,
-		ReportsVantagePoint: true,
+		ReportsVantagePoint: true, SupportsThroughputTest: true, SupportsUbntDiscovery: true,
+		Capabilities: inventoryCapabilities(),
 	}
 	retired := protowire.AppendTag(nil, 11, protowire.VarintType)
 	retired = protowire.AppendVarint(retired, 1)
@@ -133,6 +187,26 @@ func TestAgentProducedInteropFixtures(t *testing.T) {
 		if !bytes.Equal(wire, interopBytes(t, fixtures, name)) {
 			t.Fatalf("wire fixture %s changed", name)
 		}
+	}
+}
+
+func TestMonitoringZeroLossInteropWirePresence(t *testing.T) {
+	fixtures := interopFixtures(t, "go_messages")
+	zeroLoss := interopBytes(t, fixtures, "monitoring_zero_loss")
+	if !bytes.Contains(zeroLoss, []byte{0x29, 0, 0, 0, 0, 0, 0, 0, 0}) {
+		t.Fatalf("zero-loss fixture omits optional packet_loss_percent field: %x", zeroLoss)
+	}
+	var check pb.MonitoringCheck
+	if err := proto.Unmarshal(zeroLoss, &check); err != nil {
+		t.Fatal(err)
+	}
+	if check.PacketLossPercent == nil || check.GetPacketLossPercent() != 0 {
+		t.Fatalf("decoded packet loss = %v, want explicit zero", check.PacketLossPercent)
+	}
+
+	unmeasured := interopBytes(t, fixtures, "monitoring")
+	if bytes.Contains(unmeasured, []byte{0x29}) {
+		t.Fatalf("unmeasured loss encoded optional packet_loss_percent field: %x", unmeasured)
 	}
 }
 
@@ -184,15 +258,42 @@ func serverInteropMessages() map[string]proto.Message {
 				Queries:       []*pb.SnmpQuery{{Oids: []string{"1.3.6.1.2.1.1.1.0"}}, {QueryType: pb.QueryType_WALK, Oids: []string{"1.3.6.1.2.1.2"}}},
 				SnmpTimeoutMs: 1500, SnmpRetries: 2, DeadlineMs: 30000, MaxResultBytes: 8192,
 				DiscoveryPhase: pb.DiscoveryPhase_DISCOVERY_PHASE_WALK},
-			{JobId: "ping:fixture", JobType: pb.JobType_PING, DeviceId: interopDeviceID, IntervalSeconds: 60, PingTimeoutMs: 1234},
+			{JobId: "ping:fixture", JobType: pb.JobType_PING, DeviceId: interopDeviceID, IntervalSeconds: 60, PingTimeoutMs: 1234, PingCount: 5},
 			{JobId: interopJobID, JobType: pb.JobType_CREDENTIAL_PROBE, DeviceId: interopDeviceID,
-				CredentialProbe: &pb.CredentialProbe{Candidates: []*pb.SnmpDevice{{Ip: "192.0.2.1", Community: "public", Version: "2c", Port: 161}, snmp}, StopOnFirstSuccess: true, AttemptTimeoutMs: 500, InterAttemptDelayMs: 250}},
+				CredentialProbe: &pb.CredentialProbe{Candidates: []*pb.SnmpDevice{{Ip: "192.0.2.1", Community: "public", Version: "2c", Port: 161}, snmp}}},
 			{JobId: "mikrotik:fixture", JobType: pb.JobType_MIKROTIK, DeviceId: interopDeviceID, IntervalSeconds: 30,
-				MikrotikDevice:   &pb.MikrotikDevice{Ip: "192.0.2.2", Port: 8729, Username: "fixture", Password: "fixture-password", UseSsl: true, SshPort: 2222},
+				MikrotikDevice:   &pb.MikrotikDevice{Ip: "192.0.2.2", Port: 8729, Username: "fixture", Password: "fixture-password", UseSsl: true},
 				MikrotikCommands: []*pb.MikrotikCommand{{Command: "/interface/print", Args: map[string]string{"detail": ""}, Words: []string{"?disabled=false", "?name=ether1", "?#|", "?name=ether1"}}}},
 		}},
+		"throughput_job": &pb.AgentJobList{Jobs: []*pb.AgentJob{
+			{JobId: "throughput:fixture", JobType: pb.JobType_THROUGHPUT_TEST, DeviceId: interopDeviceID,
+				ThroughputTest: &pb.ThroughputTestJob{Target: "192.0.2.8", Port: 5201, Protocol: pb.ThroughputProtocol_THROUGHPUT_PROTOCOL_UDP, Direction: pb.ThroughputDirection_THROUGHPUT_DIRECTION_UPLOAD, DurationSeconds: 5, ParallelStreams: 2, ConnectTimeoutMs: 1000, BandwidthMbps: 50}},
+		}},
+		"inventory_incremental": &pb.AgentInventoryUpdate{
+			Revision:     42,
+			Upserts:      []*pb.AgentJob{{JobId: "ping:fixture", JobType: pb.JobType_PING, DeviceId: interopDeviceID, IntervalSeconds: 60, PingCount: 5}},
+			RemoveJobIds: []string{"ping:retired"},
+			UpsertChecks: []*pb.Check{{Id: interopDeviceID, CheckType: "tcp", IntervalSeconds: 30, RetryIntervalSeconds: 60,
+				Config: &pb.Check_Tcp{Tcp: &pb.TcpCheckConfig{Host: "192.0.2.4", Port: 443}}}},
+			RemoveCheckIds: []string{"check-retired"},
+			ChunkIndex:     0, ChunkCount: 1,
+		},
+		"inventory_full_sync": &pb.AgentInventoryUpdate{
+			Revision: 41, FullSync: true, ChunkIndex: 0, ChunkCount: 2,
+			Upserts: []*pb.AgentJob{{JobId: "discover:fixture", DeviceId: interopDeviceID, SnmpDevice: snmp,
+				Queries: []*pb.SnmpQuery{{
+					QueryType:  pb.QueryType_WALK,
+					OidColumns: []string{"1.3.6.1.2.1.2.2.1.2", "1.3.6.1.2.1.31.1.1.1.1"},
+					OidIndexes: []uint32{1, 2},
+				}},
+				SnmpTimeoutMs: 1500, SnmpRetries: 0, SnmpRetriesSet: true,
+				DeadlineMs: 30000, MaxResultBytes: 8192,
+				DiscoveryPhase: pb.DiscoveryPhase_DISCOVERY_PHASE_WALK,
+			}},
+		},
+		"result_ack": &pb.AgentResultAck{CumulativeSequence: 42},
 		"checks": &pb.CheckList{Checks: []*pb.Check{
-			{Id: interopDeviceID, CheckType: "http", IntervalSeconds: 60, TimeoutMs: 3000,
+			{Id: interopDeviceID, CheckType: "http", IntervalSeconds: 60, TimeoutMs: 3000, RetryIntervalSeconds: 60, MaxCheckAttempts: 3, RecoveryAttempts: 2,
 				Config: &pb.Check_Http{Http: &pb.HttpCheckConfig{Url: "https://example.invalid/health", Method: "GET", ExpectedStatus: 200, VerifySsl: true, Headers: map[string]string{"X-Fixture": "yes"}, Regex: "^ok", FollowRedirects: true}}},
 			{Id: interopJobID, CheckType: "tcp", IntervalSeconds: 30, Config: &pb.Check_Tcp{Tcp: &pb.TcpCheckConfig{Host: "192.0.2.4", Port: 443, Send: "hello", Expect: "world"}}},
 			{Id: interopDeviceID, CheckType: "dns", Config: &pb.Check_Dns{Dns: &pb.DnsCheckConfig{Hostname: "example.invalid", RecordType: "AAAA"}}},

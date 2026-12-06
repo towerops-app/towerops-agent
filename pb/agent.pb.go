@@ -34,7 +34,6 @@ const (
 	JobType_DISCOVER         JobType = 0
 	JobType_POLL             JobType = 1
 	JobType_MIKROTIK         JobType = 2
-	JobType_TEST_CREDENTIALS JobType = 3
 	JobType_PING             JobType = 4
 	JobType_CREDENTIAL_PROBE JobType = 7  // Try an ordered list of SNMP credentials against one target
 	JobType_THROUGHPUT_TEST  JobType = 9  // One-shot agent-measured throughput test against a target
@@ -47,7 +46,6 @@ var (
 		0:  "DISCOVER",
 		1:  "POLL",
 		2:  "MIKROTIK",
-		3:  "TEST_CREDENTIALS",
 		4:  "PING",
 		7:  "CREDENTIAL_PROBE",
 		9:  "THROUGHPUT_TEST",
@@ -57,7 +55,6 @@ var (
 		"DISCOVER":         0,
 		"POLL":             1,
 		"MIKROTIK":         2,
-		"TEST_CREDENTIALS": 3,
 		"PING":             4,
 		"CREDENTIAL_PROBE": 7,
 		"THROUGHPUT_TEST":  9,
@@ -304,7 +301,7 @@ type MonitoringCheck struct {
 	Timestamp      int64                  `protobuf:"varint,4,opt,name=timestamp,proto3" json:"timestamp,omitempty"`                                    // Unix timestamp in seconds
 	// Optional, agents before 2026-11 leave it unset: percent of the job's
 	// probes that got no reply (0-100). Absent means "not measured", not 0.
-	PacketLossPercent float64 `protobuf:"fixed64,5,opt,name=packet_loss_percent,json=packetLossPercent,proto3" json:"packet_loss_percent,omitempty"`
+	PacketLossPercent *float64 `protobuf:"fixed64,5,opt,name=packet_loss_percent,json=packetLossPercent,proto3,oneof" json:"packet_loss_percent,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -368,8 +365,8 @@ func (x *MonitoringCheck) GetTimestamp() int64 {
 }
 
 func (x *MonitoringCheck) GetPacketLossPercent() float64 {
-	if x != nil {
-		return x.PacketLossPercent
+	if x != nil && x.PacketLossPercent != nil {
+		return *x.PacketLossPercent
 	}
 	return 0
 }
@@ -388,9 +385,14 @@ type Check struct {
 	//	*Check_Tcp
 	//	*Check_Dns
 	//	*Check_Ssl
-	Config        isCheck_Config `protobuf_oneof:"config"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Config isCheck_Config `protobuf_oneof:"config"`
+	// Failure confirmation and recovery cadence. Zero values mean the server
+	// predates them and the agent keeps the fixed interval schedule.
+	RetryIntervalSeconds uint32 `protobuf:"varint,9,opt,name=retry_interval_seconds,json=retryIntervalSeconds,proto3" json:"retry_interval_seconds,omitempty"`
+	MaxCheckAttempts     uint32 `protobuf:"varint,10,opt,name=max_check_attempts,json=maxCheckAttempts,proto3" json:"max_check_attempts,omitempty"`
+	RecoveryAttempts     uint32 `protobuf:"varint,11,opt,name=recovery_attempts,json=recoveryAttempts,proto3" json:"recovery_attempts,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *Check) Reset() {
@@ -492,6 +494,27 @@ func (x *Check) GetSsl() *SslCheckConfig {
 		}
 	}
 	return nil
+}
+
+func (x *Check) GetRetryIntervalSeconds() uint32 {
+	if x != nil {
+		return x.RetryIntervalSeconds
+	}
+	return 0
+}
+
+func (x *Check) GetMaxCheckAttempts() uint32 {
+	if x != nil {
+		return x.MaxCheckAttempts
+	}
+	return 0
+}
+
+func (x *Check) GetRecoveryAttempts() uint32 {
+	if x != nil {
+		return x.RecoveryAttempts
+	}
+	return 0
 }
 
 type isCheck_Config interface {
@@ -1527,8 +1550,11 @@ type AgentJob struct {
 	// False preserves the legacy agent-default interpretation of zero.
 	SnmpRetriesSet bool              `protobuf:"varint,18,opt,name=snmp_retries_set,json=snmpRetriesSet,proto3" json:"snmp_retries_set,omitempty"`
 	UbntDiscovery  *UbntDiscoveryJob `protobuf:"bytes,19,opt,name=ubnt_discovery,json=ubntDiscovery,proto3" json:"ubnt_discovery,omitempty"` // Present on UBNT_DISCOVERY jobs
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Number of ICMP echo probes in one round, clamped by the agent to 1..10;
+	// zero means the agent default (3).
+	PingCount     uint32 `protobuf:"varint,20,opt,name=ping_count,json=pingCount,proto3" json:"ping_count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AgentJob) Reset() {
@@ -1685,6 +1711,13 @@ func (x *AgentJob) GetUbntDiscovery() *UbntDiscoveryJob {
 		return x.UbntDiscovery
 	}
 	return nil
+}
+
+func (x *AgentJob) GetPingCount() uint32 {
+	if x != nil {
+		return x.PingCount
+	}
+	return 0
 }
 
 type SnmpDevice struct {
@@ -1925,7 +1958,10 @@ type SnmpResult struct {
 	DurationMs uint32 `protobuf:"varint,12,opt,name=duration_ms,json=durationMs,proto3" json:"duration_ms,omitempty"`
 	// Wire bytes of this frame's encoded result message. The frame merge sums
 	// it the same way; 0 means "not measured".
-	ResultBytes   uint32 `protobuf:"varint,13,opt,name=result_bytes,json=resultBytes,proto3" json:"result_bytes,omitempty"`
+	ResultBytes uint32 `protobuf:"varint,13,opt,name=result_bytes,json=resultBytes,proto3" json:"result_bytes,omitempty"`
+	// Raw bytes for OCTET STRING and Opaque values under the same keys as
+	// oid_values. Present only when the server confirmed snmp_octets_v1.
+	OidOctets     map[string][]byte `protobuf:"bytes,14,rep,name=oid_octets,json=oidOctets,proto3" json:"oid_octets,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2051,6 +2087,13 @@ func (x *SnmpResult) GetResultBytes() uint32 {
 	return 0
 }
 
+func (x *SnmpResult) GetOidOctets() map[string][]byte {
+	if x != nil {
+		return x.OidOctets
+	}
+	return nil
+}
+
 type AgentHeartbeat struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Version       string                 `protobuf:"bytes,1,opt,name=version,proto3" json:"version,omitempty"`
@@ -2065,7 +2108,8 @@ type AgentHeartbeat struct {
 	LocalIps         []string `protobuf:"bytes,7,rep,name=local_ips,json=localIps,proto3" json:"local_ips,omitempty"`
 	InterfaceSubnets []string `protobuf:"bytes,8,rep,name=interface_subnets,json=interfaceSubnets,proto3" json:"interface_subnets,omitempty"`
 	// True when the agent retains recurring jobs and checks and schedules them
-	// locally. Servers may stop resending unchanged credential-bearing lists.
+	// locally. The server sends inventories on join and on change and records
+	// this flag as the agent's scheduling capability.
 	SchedulesJobs bool `protobuf:"varint,9,opt,name=schedules_jobs,json=schedulesJobs,proto3" json:"schedules_jobs,omitempty"`
 	// True when the agent populated local_ips and interface_subnets from its own
 	// interface table. proto3 cannot tell an absent repeated field from an empty
@@ -2103,8 +2147,8 @@ type AgentHeartbeat struct {
 	// predates revisions; the server re-pushes when this trails the revision
 	// it last sent.
 	AppliedRevision uint64 `protobuf:"varint,19,opt,name=applied_revision,json=appliedRevision,proto3" json:"applied_revision,omitempty"`
-	// Name of the last inventory frame the agent refused ("jobs" or
-	// "check_jobs"), reported until an inventory applies successfully. Empty
+	// Name of the last inventory frame the agent refused ("jobs", "check_jobs"
+	// or "inventory_update"), reported until an inventory applies successfully. Empty
 	// means nothing refused or an agent build that predates the field.
 	InventoryRejected string `protobuf:"bytes,20,opt,name=inventory_rejected,json=inventoryRejected,proto3" json:"inventory_rejected,omitempty"`
 	// True when the agent implements JobType THROUGHPUT_TEST and sends results
@@ -2127,8 +2171,11 @@ type AgentHeartbeat struct {
 	InventoryCapacityDevices uint32 `protobuf:"varint,31,opt,name=inventory_capacity_devices,json=inventoryCapacityDevices,proto3" json:"inventory_capacity_devices,omitempty"`
 	// Agent-configured durable spool ceiling in bytes; zero means unbounded.
 	SpoolLimitBytes uint64 `protobuf:"varint,32,opt,name=spool_limit_bytes,json=spoolLimitBytes,proto3" json:"spool_limit_bytes,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// True when the agent implements JobType UBNT_DISCOVERY. The server must
+	// not dispatch the optional job to an agent whose heartbeat lacks the flag.
+	SupportsUbntDiscovery bool `protobuf:"varint,33,opt,name=supports_ubnt_discovery,json=supportsUbntDiscovery,proto3" json:"supports_ubnt_discovery,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *AgentHeartbeat) Reset() {
@@ -2371,6 +2418,13 @@ func (x *AgentHeartbeat) GetSpoolLimitBytes() uint64 {
 	return 0
 }
 
+func (x *AgentHeartbeat) GetSupportsUbntDiscovery() bool {
+	if x != nil {
+		return x.SupportsUbntDiscovery
+	}
+	return false
+}
+
 type PoolLoad struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
@@ -2438,7 +2492,7 @@ type AgentError struct {
 	Message   string                 `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
 	Timestamp int64                  `protobuf:"varint,4,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
 	// Name of the inventory frame this error refuses ("jobs", "check_jobs",
-	// "discovery_job"); empty on ordinary job failures (issue #2755). The
+	// "inventory_update" or "discovery_job"); empty on ordinary job failures (issue #2755). The
 	// server records it so a refused schedule is visible on the agent page
 	// instead of only in the agent's log.
 	InventoryRejection string `protobuf:"bytes,5,opt,name=inventory_rejection,json=inventoryRejection,proto3" json:"inventory_rejection,omitempty"`
@@ -2511,98 +2565,6 @@ func (x *AgentError) GetInventoryRejection() string {
 	return ""
 }
 
-type CredentialTestResult struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	TestId            string                 `protobuf:"bytes,1,opt,name=test_id,json=testId,proto3" json:"test_id,omitempty"`
-	Success           bool                   `protobuf:"varint,2,opt,name=success,proto3" json:"success,omitempty"`
-	ErrorMessage      string                 `protobuf:"bytes,3,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`                // Empty if success
-	SystemDescription string                 `protobuf:"bytes,4,opt,name=system_description,json=systemDescription,proto3" json:"system_description,omitempty"` // sysDescr.0 value if success
-	Timestamp         int64                  `protobuf:"varint,5,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
-	SysObjectId       string                 `protobuf:"bytes,6,opt,name=sys_object_id,json=sysObjectId,proto3" json:"sys_object_id,omitempty"` // sysObjectID.0 value if success; maximum 255 bytes
-	SysName           string                 `protobuf:"bytes,7,opt,name=sys_name,json=sysName,proto3" json:"sys_name,omitempty"`               // sysName.0 value if success; maximum 255 bytes
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
-}
-
-func (x *CredentialTestResult) Reset() {
-	*x = CredentialTestResult{}
-	mi := &file_proto_agent_proto_msgTypes[22]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CredentialTestResult) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CredentialTestResult) ProtoMessage() {}
-
-func (x *CredentialTestResult) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[22]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CredentialTestResult.ProtoReflect.Descriptor instead.
-func (*CredentialTestResult) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{22}
-}
-
-func (x *CredentialTestResult) GetTestId() string {
-	if x != nil {
-		return x.TestId
-	}
-	return ""
-}
-
-func (x *CredentialTestResult) GetSuccess() bool {
-	if x != nil {
-		return x.Success
-	}
-	return false
-}
-
-func (x *CredentialTestResult) GetErrorMessage() string {
-	if x != nil {
-		return x.ErrorMessage
-	}
-	return ""
-}
-
-func (x *CredentialTestResult) GetSystemDescription() string {
-	if x != nil {
-		return x.SystemDescription
-	}
-	return ""
-}
-
-func (x *CredentialTestResult) GetTimestamp() int64 {
-	if x != nil {
-		return x.Timestamp
-	}
-	return 0
-}
-
-func (x *CredentialTestResult) GetSysObjectId() string {
-	if x != nil {
-		return x.SysObjectId
-	}
-	return ""
-}
-
-func (x *CredentialTestResult) GetSysName() string {
-	if x != nil {
-		return x.SysName
-	}
-	return ""
-}
-
 // A credential probe tries each candidate in order against one target and
 // reports which one answered, so the server can pin the working credential
 // set on the device and classify the probed host from its system values.
@@ -2612,19 +2574,15 @@ func (x *CredentialTestResult) GetSysName() string {
 // The agent truncates the three system strings to the bounds below before
 // sending - the server rejects over-length values and drops the result.
 type CredentialProbe struct {
-	state               protoimpl.MessageState `protogen:"open.v1"`
-	Candidates          []*SnmpDevice          `protobuf:"bytes,1,rep,name=candidates,proto3" json:"candidates,omitempty"`                                                   // Ordered; the agent tries them in sequence
-	StopOnFirstSuccess  bool                   `protobuf:"varint,2,opt,name=stop_on_first_success,json=stopOnFirstSuccess,proto3" json:"stop_on_first_success,omitempty"`    // Stop after the first candidate that answers
-	AttemptTimeoutMs    uint32                 `protobuf:"varint,3,opt,name=attempt_timeout_ms,json=attemptTimeoutMs,proto3" json:"attempt_timeout_ms,omitempty"`            // Per-attempt timeout; zero means the agent default
-	AttemptRetries      uint32                 `protobuf:"varint,4,opt,name=attempt_retries,json=attemptRetries,proto3" json:"attempt_retries,omitempty"`                    // Extra attempts per candidate; zero means one attempt
-	InterAttemptDelayMs uint32                 `protobuf:"varint,5,opt,name=inter_attempt_delay_ms,json=interAttemptDelayMs,proto3" json:"inter_attempt_delay_ms,omitempty"` // Delay between attempts; the agent enforces a 250 ms floor
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Candidates    []*SnmpDevice          `protobuf:"bytes,1,rep,name=candidates,proto3" json:"candidates,omitempty"` // Ordered; the agent tries them in sequence
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CredentialProbe) Reset() {
 	*x = CredentialProbe{}
-	mi := &file_proto_agent_proto_msgTypes[23]
+	mi := &file_proto_agent_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2636,7 +2594,7 @@ func (x *CredentialProbe) String() string {
 func (*CredentialProbe) ProtoMessage() {}
 
 func (x *CredentialProbe) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[23]
+	mi := &file_proto_agent_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2649,7 +2607,7 @@ func (x *CredentialProbe) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CredentialProbe.ProtoReflect.Descriptor instead.
 func (*CredentialProbe) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{23}
+	return file_proto_agent_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *CredentialProbe) GetCandidates() []*SnmpDevice {
@@ -2657,34 +2615,6 @@ func (x *CredentialProbe) GetCandidates() []*SnmpDevice {
 		return x.Candidates
 	}
 	return nil
-}
-
-func (x *CredentialProbe) GetStopOnFirstSuccess() bool {
-	if x != nil {
-		return x.StopOnFirstSuccess
-	}
-	return false
-}
-
-func (x *CredentialProbe) GetAttemptTimeoutMs() uint32 {
-	if x != nil {
-		return x.AttemptTimeoutMs
-	}
-	return 0
-}
-
-func (x *CredentialProbe) GetAttemptRetries() uint32 {
-	if x != nil {
-		return x.AttemptRetries
-	}
-	return 0
-}
-
-func (x *CredentialProbe) GetInterAttemptDelayMs() uint32 {
-	if x != nil {
-		return x.InterAttemptDelayMs
-	}
-	return 0
 }
 
 type CredentialProbeResult struct {
@@ -2703,7 +2633,7 @@ type CredentialProbeResult struct {
 
 func (x *CredentialProbeResult) Reset() {
 	*x = CredentialProbeResult{}
-	mi := &file_proto_agent_proto_msgTypes[24]
+	mi := &file_proto_agent_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2715,7 +2645,7 @@ func (x *CredentialProbeResult) String() string {
 func (*CredentialProbeResult) ProtoMessage() {}
 
 func (x *CredentialProbeResult) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[24]
+	mi := &file_proto_agent_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2728,7 +2658,7 @@ func (x *CredentialProbeResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CredentialProbeResult.ProtoReflect.Descriptor instead.
 func (*CredentialProbeResult) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{24}
+	return file_proto_agent_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *CredentialProbeResult) GetProbeId() string {
@@ -2794,14 +2724,13 @@ type MikrotikDevice struct {
 	Username      string                 `protobuf:"bytes,3,opt,name=username,proto3" json:"username,omitempty"`
 	Password      string                 `protobuf:"bytes,4,opt,name=password,proto3" json:"password,omitempty"`
 	UseSsl        bool                   `protobuf:"varint,5,opt,name=use_ssl,json=useSsl,proto3" json:"use_ssl,omitempty"`
-	SshPort       uint32                 `protobuf:"varint,6,opt,name=ssh_port,json=sshPort,proto3" json:"ssh_port,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *MikrotikDevice) Reset() {
 	*x = MikrotikDevice{}
-	mi := &file_proto_agent_proto_msgTypes[25]
+	mi := &file_proto_agent_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2813,7 +2742,7 @@ func (x *MikrotikDevice) String() string {
 func (*MikrotikDevice) ProtoMessage() {}
 
 func (x *MikrotikDevice) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[25]
+	mi := &file_proto_agent_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2826,7 +2755,7 @@ func (x *MikrotikDevice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MikrotikDevice.ProtoReflect.Descriptor instead.
 func (*MikrotikDevice) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{25}
+	return file_proto_agent_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *MikrotikDevice) GetIp() string {
@@ -2864,13 +2793,6 @@ func (x *MikrotikDevice) GetUseSsl() bool {
 	return false
 }
 
-func (x *MikrotikDevice) GetSshPort() uint32 {
-	if x != nil {
-		return x.SshPort
-	}
-	return 0
-}
-
 type MikrotikCommand struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
 	Command string                 `protobuf:"bytes,1,opt,name=command,proto3" json:"command,omitempty"`
@@ -2884,7 +2806,7 @@ type MikrotikCommand struct {
 
 func (x *MikrotikCommand) Reset() {
 	*x = MikrotikCommand{}
-	mi := &file_proto_agent_proto_msgTypes[26]
+	mi := &file_proto_agent_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2896,7 +2818,7 @@ func (x *MikrotikCommand) String() string {
 func (*MikrotikCommand) ProtoMessage() {}
 
 func (x *MikrotikCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[26]
+	mi := &file_proto_agent_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2909,7 +2831,7 @@ func (x *MikrotikCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MikrotikCommand.ProtoReflect.Descriptor instead.
 func (*MikrotikCommand) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{26}
+	return file_proto_agent_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *MikrotikCommand) GetCommand() string {
@@ -2949,7 +2871,7 @@ type MikrotikResult struct {
 
 func (x *MikrotikResult) Reset() {
 	*x = MikrotikResult{}
-	mi := &file_proto_agent_proto_msgTypes[27]
+	mi := &file_proto_agent_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2961,7 +2883,7 @@ func (x *MikrotikResult) String() string {
 func (*MikrotikResult) ProtoMessage() {}
 
 func (x *MikrotikResult) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[27]
+	mi := &file_proto_agent_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2974,7 +2896,7 @@ func (x *MikrotikResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MikrotikResult.ProtoReflect.Descriptor instead.
 func (*MikrotikResult) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{27}
+	return file_proto_agent_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *MikrotikResult) GetDeviceId() string {
@@ -3028,7 +2950,7 @@ type MikrotikSentence struct {
 
 func (x *MikrotikSentence) Reset() {
 	*x = MikrotikSentence{}
-	mi := &file_proto_agent_proto_msgTypes[28]
+	mi := &file_proto_agent_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3040,7 +2962,7 @@ func (x *MikrotikSentence) String() string {
 func (*MikrotikSentence) ProtoMessage() {}
 
 func (x *MikrotikSentence) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[28]
+	mi := &file_proto_agent_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3053,7 +2975,7 @@ func (x *MikrotikSentence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MikrotikSentence.ProtoReflect.Descriptor instead.
 func (*MikrotikSentence) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{28}
+	return file_proto_agent_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *MikrotikSentence) GetAttributes() map[string]string {
@@ -3073,7 +2995,7 @@ type MikrotikCommandFailure struct {
 
 func (x *MikrotikCommandFailure) Reset() {
 	*x = MikrotikCommandFailure{}
-	mi := &file_proto_agent_proto_msgTypes[29]
+	mi := &file_proto_agent_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3085,7 +3007,7 @@ func (x *MikrotikCommandFailure) String() string {
 func (*MikrotikCommandFailure) ProtoMessage() {}
 
 func (x *MikrotikCommandFailure) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[29]
+	mi := &file_proto_agent_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3098,7 +3020,7 @@ func (x *MikrotikCommandFailure) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MikrotikCommandFailure.ProtoReflect.Descriptor instead.
 func (*MikrotikCommandFailure) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{29}
+	return file_proto_agent_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *MikrotikCommandFailure) GetCommand() string {
@@ -3136,14 +3058,17 @@ type SnmpTrap struct {
 	// SNMPv1 only: the PDU's agent-addr as dotted IPv4. Empty for v2c and
 	// when the PDU carries 0.0.0.0. Differs from source_ip when a relay
 	// forwarded the trap.
-	AgentAddress  string `protobuf:"bytes,10,opt,name=agent_address,json=agentAddress,proto3" json:"agent_address,omitempty"`
+	AgentAddress string `protobuf:"bytes,10,opt,name=agent_address,json=agentAddress,proto3" json:"agent_address,omitempty"`
+	// Raw bytes for OCTET STRING and Opaque varbinds under the same keys as
+	// varbinds. Present only when the server confirmed snmp_octets_v1.
+	VarbindOctets map[string][]byte `protobuf:"bytes,11,rep,name=varbind_octets,json=varbindOctets,proto3" json:"varbind_octets,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SnmpTrap) Reset() {
 	*x = SnmpTrap{}
-	mi := &file_proto_agent_proto_msgTypes[30]
+	mi := &file_proto_agent_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3155,7 +3080,7 @@ func (x *SnmpTrap) String() string {
 func (*SnmpTrap) ProtoMessage() {}
 
 func (x *SnmpTrap) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[30]
+	mi := &file_proto_agent_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3168,7 +3093,7 @@ func (x *SnmpTrap) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SnmpTrap.ProtoReflect.Descriptor instead.
 func (*SnmpTrap) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{30}
+	return file_proto_agent_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *SnmpTrap) GetSourceIp() string {
@@ -3241,6 +3166,13 @@ func (x *SnmpTrap) GetAgentAddress() string {
 	return ""
 }
 
+func (x *SnmpTrap) GetVarbindOctets() map[string][]byte {
+	if x != nil {
+		return x.VarbindOctets
+	}
+	return nil
+}
+
 // Ubiquiti broadcast discovery (UDP 10001). The agent sends the 4-byte
 // request to broadcast_address (or to target for a unicast probe of one
 // address), collects TLV replies for collect_ms, and reports every
@@ -3257,7 +3189,7 @@ type UbntDiscoveryJob struct {
 
 func (x *UbntDiscoveryJob) Reset() {
 	*x = UbntDiscoveryJob{}
-	mi := &file_proto_agent_proto_msgTypes[31]
+	mi := &file_proto_agent_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3269,7 +3201,7 @@ func (x *UbntDiscoveryJob) String() string {
 func (*UbntDiscoveryJob) ProtoMessage() {}
 
 func (x *UbntDiscoveryJob) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[31]
+	mi := &file_proto_agent_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3282,7 +3214,7 @@ func (x *UbntDiscoveryJob) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UbntDiscoveryJob.ProtoReflect.Descriptor instead.
 func (*UbntDiscoveryJob) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{31}
+	return file_proto_agent_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *UbntDiscoveryJob) GetTarget() string {
@@ -3329,7 +3261,7 @@ type UbntDiscoveryPeer struct {
 
 func (x *UbntDiscoveryPeer) Reset() {
 	*x = UbntDiscoveryPeer{}
-	mi := &file_proto_agent_proto_msgTypes[32]
+	mi := &file_proto_agent_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3341,7 +3273,7 @@ func (x *UbntDiscoveryPeer) String() string {
 func (*UbntDiscoveryPeer) ProtoMessage() {}
 
 func (x *UbntDiscoveryPeer) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[32]
+	mi := &file_proto_agent_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3354,7 +3286,7 @@ func (x *UbntDiscoveryPeer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UbntDiscoveryPeer.ProtoReflect.Descriptor instead.
 func (*UbntDiscoveryPeer) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{32}
+	return file_proto_agent_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *UbntDiscoveryPeer) GetSourceIp() string {
@@ -3412,7 +3344,7 @@ type UbntDiscoveryResult struct {
 
 func (x *UbntDiscoveryResult) Reset() {
 	*x = UbntDiscoveryResult{}
-	mi := &file_proto_agent_proto_msgTypes[33]
+	mi := &file_proto_agent_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3424,7 +3356,7 @@ func (x *UbntDiscoveryResult) String() string {
 func (*UbntDiscoveryResult) ProtoMessage() {}
 
 func (x *UbntDiscoveryResult) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agent_proto_msgTypes[33]
+	mi := &file_proto_agent_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3437,7 +3369,7 @@ func (x *UbntDiscoveryResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UbntDiscoveryResult.ProtoReflect.Descriptor instead.
 func (*UbntDiscoveryResult) Descriptor() ([]byte, []int) {
-	return file_proto_agent_proto_rawDescGZIP(), []int{33}
+	return file_proto_agent_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *UbntDiscoveryResult) GetProbeId() string {
@@ -3479,13 +3411,14 @@ var File_proto_agent_proto protoreflect.FileDescriptor
 
 const file_proto_agent_proto_rawDesc = "" +
 	"\n" +
-	"\x11proto/agent.proto\x12\x0etowerops.agent\"\xbe\x01\n" +
+	"\x11proto/agent.proto\x12\x0etowerops.agent\"\xdb\x01\n" +
 	"\x0fMonitoringCheck\x12\x1b\n" +
 	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12(\n" +
 	"\x10response_time_ms\x18\x03 \x01(\x01R\x0eresponseTimeMs\x12\x1c\n" +
-	"\ttimestamp\x18\x04 \x01(\x03R\ttimestamp\x12.\n" +
-	"\x13packet_loss_percent\x18\x05 \x01(\x01R\x11packetLossPercent\"\xdd\x02\n" +
+	"\ttimestamp\x18\x04 \x01(\x03R\ttimestamp\x123\n" +
+	"\x13packet_loss_percent\x18\x05 \x01(\x01H\x00R\x11packetLossPercent\x88\x01\x01B\x16\n" +
+	"\x14_packet_loss_percent\"\xee\x03\n" +
 	"\x05Check\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1d\n" +
 	"\n" +
@@ -3496,7 +3429,11 @@ const file_proto_agent_proto_rawDesc = "" +
 	"\x04http\x18\x05 \x01(\v2\x1f.towerops.agent.HttpCheckConfigH\x00R\x04http\x122\n" +
 	"\x03tcp\x18\x06 \x01(\v2\x1e.towerops.agent.TcpCheckConfigH\x00R\x03tcp\x122\n" +
 	"\x03dns\x18\a \x01(\v2\x1e.towerops.agent.DnsCheckConfigH\x00R\x03dns\x122\n" +
-	"\x03ssl\x18\b \x01(\v2\x1e.towerops.agent.SslCheckConfigH\x00R\x03sslB\b\n" +
+	"\x03ssl\x18\b \x01(\v2\x1e.towerops.agent.SslCheckConfigH\x00R\x03ssl\x124\n" +
+	"\x16retry_interval_seconds\x18\t \x01(\rR\x14retryIntervalSeconds\x12,\n" +
+	"\x12max_check_attempts\x18\n" +
+	" \x01(\rR\x10maxCheckAttempts\x12+\n" +
+	"\x11recovery_attempts\x18\v \x01(\rR\x10recoveryAttemptsB\b\n" +
 	"\x06config\"\xdc\x02\n" +
 	"\x0fHttpCheckConfig\x12\x10\n" +
 	"\x03url\x18\x01 \x01(\tR\x03url\x12\x16\n" +
@@ -3581,7 +3518,7 @@ const file_proto_agent_proto_rawDesc = "" +
 	"\x10AgentResultBatch\x12=\n" +
 	"\aresults\x18\x01 \x03(\v2#.towerops.agent.AgentResultEnvelopeR\aresults\"A\n" +
 	"\x0eAgentResultAck\x12/\n" +
-	"\x13cumulative_sequence\x18\x01 \x01(\x04R\x12cumulativeSequence\"\xcd\a\n" +
+	"\x13cumulative_sequence\x18\x01 \x01(\x04R\x12cumulativeSequence\"\xec\a\n" +
 	"\bAgentJob\x12\x15\n" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\x122\n" +
 	"\bjob_type\x18\x02 \x01(\x0e2\x17.towerops.agent.JobTypeR\ajobType\x12\x1b\n" +
@@ -3603,7 +3540,9 @@ const file_proto_agent_proto_rawDesc = "" +
 	"\x10credential_probe\x18\x0f \x01(\v2\x1f.towerops.agent.CredentialProbeR\x0fcredentialProbe\x12J\n" +
 	"\x0fthroughput_test\x18\x11 \x01(\v2!.towerops.agent.ThroughputTestJobR\x0ethroughputTest\x12(\n" +
 	"\x10snmp_retries_set\x18\x12 \x01(\bR\x0esnmpRetriesSet\x12G\n" +
-	"\x0eubnt_discovery\x18\x13 \x01(\v2 .towerops.agent.UbntDiscoveryJobR\rubntDiscoveryJ\x04\b\x10\x10\x11R\rconfig_backup\"\xfb\x02\n" +
+	"\x0eubnt_discovery\x18\x13 \x01(\v2 .towerops.agent.UbntDiscoveryJobR\rubntDiscovery\x12\x1d\n" +
+	"\n" +
+	"ping_count\x18\x14 \x01(\rR\tpingCountJ\x04\b\x10\x10\x11R\rconfig_backup\"\xfb\x02\n" +
 	"\n" +
 	"SnmpDevice\x12\x0e\n" +
 	"\x02ip\x18\x01 \x01(\tR\x02ip\x12\x1c\n" +
@@ -3626,7 +3565,7 @@ const file_proto_agent_proto_rawDesc = "" +
 	"\void_columns\x18\x03 \x03(\tR\n" +
 	"oidColumns\x12\x1f\n" +
 	"\void_indexes\x18\x04 \x03(\rR\n" +
-	"oidIndexes\"\xc5\x04\n" +
+	"oidIndexes\"\xcd\x05\n" +
 	"\n" +
 	"SnmpResult\x12\x1b\n" +
 	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\x122\n" +
@@ -3644,10 +3583,15 @@ const file_proto_agent_proto_rawDesc = "" +
 	"\x0fdiscovery_phase\x18\v \x01(\x0e2\x1e.towerops.agent.DiscoveryPhaseR\x0ediscoveryPhase\x12\x1f\n" +
 	"\vduration_ms\x18\f \x01(\rR\n" +
 	"durationMs\x12!\n" +
-	"\fresult_bytes\x18\r \x01(\rR\vresultBytes\x1a<\n" +
+	"\fresult_bytes\x18\r \x01(\rR\vresultBytes\x12H\n" +
+	"\n" +
+	"oid_octets\x18\x0e \x03(\v2).towerops.agent.SnmpResult.OidOctetsEntryR\toidOctets\x1a<\n" +
 	"\x0eOidValuesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x83\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a<\n" +
+	"\x0eOidOctetsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01\"\xbb\n" +
 	"\n" +
 	"\x0eAgentHeartbeat\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\x12\x1a\n" +
@@ -3683,7 +3627,8 @@ const file_proto_agent_proto_rawDesc = "" +
 	"\rskipped_ticks\x18\x1d \x01(\x04R\fskippedTicks\x12.\n" +
 	"\x05pools\x18\x1e \x03(\v2\x18.towerops.agent.PoolLoadR\x05pools\x12<\n" +
 	"\x1ainventory_capacity_devices\x18\x1f \x01(\rR\x18inventoryCapacityDevices\x12*\n" +
-	"\x11spool_limit_bytes\x18  \x01(\x04R\x0fspoolLimitBytesJ\x04\b\v\x10\fJ\x04\b\f\x10\rR\x16supports_config_backupR\x16config_backup_features\"J\n" +
+	"\x11spool_limit_bytes\x18  \x01(\x04R\x0fspoolLimitBytes\x126\n" +
+	"\x17supports_ubnt_discovery\x18! \x01(\bR\x15supportsUbntDiscoveryJ\x04\b\v\x10\fJ\x04\b\f\x10\rR\x16supports_config_backupR\x16config_backup_features\"J\n" +
 	"\bPoolLoad\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
 	"\x04busy\x18\x02 \x01(\rR\x04busy\x12\x16\n" +
@@ -3694,23 +3639,11 @@ const file_proto_agent_proto_rawDesc = "" +
 	"\x06job_id\x18\x02 \x01(\tR\x05jobId\x12\x18\n" +
 	"\amessage\x18\x03 \x01(\tR\amessage\x12\x1c\n" +
 	"\ttimestamp\x18\x04 \x01(\x03R\ttimestamp\x12/\n" +
-	"\x13inventory_rejection\x18\x05 \x01(\tR\x12inventoryRejection\"\xfa\x01\n" +
-	"\x14CredentialTestResult\x12\x17\n" +
-	"\atest_id\x18\x01 \x01(\tR\x06testId\x12\x18\n" +
-	"\asuccess\x18\x02 \x01(\bR\asuccess\x12#\n" +
-	"\rerror_message\x18\x03 \x01(\tR\ferrorMessage\x12-\n" +
-	"\x12system_description\x18\x04 \x01(\tR\x11systemDescription\x12\x1c\n" +
-	"\ttimestamp\x18\x05 \x01(\x03R\ttimestamp\x12\"\n" +
-	"\rsys_object_id\x18\x06 \x01(\tR\vsysObjectId\x12\x19\n" +
-	"\bsys_name\x18\a \x01(\tR\asysName\"\x8c\x02\n" +
+	"\x13inventory_rejection\x18\x05 \x01(\tR\x12inventoryRejection\"\xb9\x01\n" +
 	"\x0fCredentialProbe\x12:\n" +
 	"\n" +
 	"candidates\x18\x01 \x03(\v2\x1a.towerops.agent.SnmpDeviceR\n" +
-	"candidates\x121\n" +
-	"\x15stop_on_first_success\x18\x02 \x01(\bR\x12stopOnFirstSuccess\x12,\n" +
-	"\x12attempt_timeout_ms\x18\x03 \x01(\rR\x10attemptTimeoutMs\x12'\n" +
-	"\x0fattempt_retries\x18\x04 \x01(\rR\x0eattemptRetries\x123\n" +
-	"\x16inter_attempt_delay_ms\x18\x05 \x01(\rR\x13interAttemptDelayMs\"\x97\x02\n" +
+	"candidatesJ\x04\b\x02\x10\x03J\x04\b\x03\x10\x04J\x04\b\x04\x10\x05J\x04\b\x05\x10\x06R\x15stop_on_first_successR\x12attempt_timeout_msR\x0fattempt_retriesR\x16inter_attempt_delay_ms\"\x97\x02\n" +
 	"\x15CredentialProbeResult\x12\x19\n" +
 	"\bprobe_id\x18\x01 \x01(\tR\aprobeId\x12#\n" +
 	"\rmatched_index\x18\x02 \x01(\x05R\fmatchedIndex\x12\"\n" +
@@ -3720,14 +3653,13 @@ const file_proto_agent_proto_rawDesc = "" +
 	"\rerror_message\x18\x06 \x01(\tR\ferrorMessage\x12\x1c\n" +
 	"\ttimestamp\x18\a \x01(\x03R\ttimestamp\x12\x1f\n" +
 	"\vduration_ms\x18\b \x01(\rR\n" +
-	"durationMs\"\xa0\x01\n" +
+	"durationMs\"\x95\x01\n" +
 	"\x0eMikrotikDevice\x12\x0e\n" +
 	"\x02ip\x18\x01 \x01(\tR\x02ip\x12\x12\n" +
 	"\x04port\x18\x02 \x01(\rR\x04port\x12\x1a\n" +
 	"\busername\x18\x03 \x01(\tR\busername\x12\x1a\n" +
 	"\bpassword\x18\x04 \x01(\tR\bpassword\x12\x17\n" +
-	"\ause_ssl\x18\x05 \x01(\bR\x06useSsl\x12\x19\n" +
-	"\bssh_port\x18\x06 \x01(\rR\asshPort\"\xb9\x01\n" +
+	"\ause_ssl\x18\x05 \x01(\bR\x06useSslJ\x04\b\x06\x10\aR\bssh_port\"\xb9\x01\n" +
 	"\x0fMikrotikCommand\x12\x18\n" +
 	"\acommand\x18\x01 \x01(\tR\acommand\x12=\n" +
 	"\x04args\x18\x02 \x03(\v2).towerops.agent.MikrotikCommand.ArgsEntryR\x04args\x12\x14\n" +
@@ -3751,7 +3683,7 @@ const file_proto_agent_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"L\n" +
 	"\x16MikrotikCommandFailure\x12\x18\n" +
 	"\acommand\x18\x01 \x01(\tR\acommand\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage\"\xab\x03\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\"\xc1\x04\n" +
 	"\bSnmpTrap\x12\x1b\n" +
 	"\tsource_ip\x18\x01 \x01(\tR\bsourceIp\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\rR\aversion\x12\x19\n" +
@@ -3765,10 +3697,14 @@ const file_proto_agent_proto_rawDesc = "" +
 	"\bvarbinds\x18\b \x03(\v2&.towerops.agent.SnmpTrap.VarbindsEntryR\bvarbinds\x12\x1c\n" +
 	"\ttimestamp\x18\t \x01(\x03R\ttimestamp\x12#\n" +
 	"\ragent_address\x18\n" +
-	" \x01(\tR\fagentAddress\x1a;\n" +
+	" \x01(\tR\fagentAddress\x12R\n" +
+	"\x0evarbind_octets\x18\v \x03(\v2+.towerops.agent.SnmpTrap.VarbindOctetsEntryR\rvarbindOctets\x1a;\n" +
 	"\rVarbindsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x8a\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a@\n" +
+	"\x12VarbindOctetsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01\"\x8a\x01\n" +
 	"\x10UbntDiscoveryJob\x12\x16\n" +
 	"\x06target\x18\x01 \x01(\tR\x06target\x12+\n" +
 	"\x11broadcast_address\x18\x02 \x01(\tR\x10broadcastAddress\x12\x12\n" +
@@ -3789,17 +3725,16 @@ const file_proto_agent_proto_rawDesc = "" +
 	"\rerror_message\x18\x03 \x01(\tR\ferrorMessage\x12\x1c\n" +
 	"\ttimestamp\x18\x04 \x01(\x03R\ttimestamp\x12\x1f\n" +
 	"\vduration_ms\x18\x05 \x01(\rR\n" +
-	"durationMs*\xaf\x01\n" +
+	"durationMs*\xb1\x01\n" +
 	"\aJobType\x12\f\n" +
 	"\bDISCOVER\x10\x00\x12\b\n" +
 	"\x04POLL\x10\x01\x12\f\n" +
-	"\bMIKROTIK\x10\x02\x12\x14\n" +
-	"\x10TEST_CREDENTIALS\x10\x03\x12\b\n" +
+	"\bMIKROTIK\x10\x02\x12\b\n" +
 	"\x04PING\x10\x04\x12\x14\n" +
 	"\x10CREDENTIAL_PROBE\x10\a\x12\x13\n" +
 	"\x0fTHROUGHPUT_TEST\x10\t\x12\x12\n" +
 	"\x0eUBNT_DISCOVERY\x10\n" +
-	"\"\x04\b\x05\x10\x05\"\x04\b\x06\x10\x06\"\x04\b\b\x10\b*\rCONFIG_BACKUP*s\n" +
+	"\"\x04\b\x03\x10\x03\"\x04\b\x05\x10\x05\"\x04\b\x06\x10\x06\"\x04\b\b\x10\b*\x10TEST_CREDENTIALS*\rCONFIG_BACKUP*s\n" +
 	"\x12ThroughputProtocol\x12#\n" +
 	"\x1fTHROUGHPUT_PROTOCOL_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17THROUGHPUT_PROTOCOL_TCP\x10\x01\x12\x1b\n" +
@@ -3829,7 +3764,7 @@ func file_proto_agent_proto_rawDescGZIP() []byte {
 }
 
 var file_proto_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_proto_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 39)
+var file_proto_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 40)
 var file_proto_agent_proto_goTypes = []any{
 	(JobType)(0),                   // 0: towerops.agent.JobType
 	(ThroughputProtocol)(0),        // 1: towerops.agent.ThroughputProtocol
@@ -3858,30 +3793,31 @@ var file_proto_agent_proto_goTypes = []any{
 	(*AgentHeartbeat)(nil),         // 24: towerops.agent.AgentHeartbeat
 	(*PoolLoad)(nil),               // 25: towerops.agent.PoolLoad
 	(*AgentError)(nil),             // 26: towerops.agent.AgentError
-	(*CredentialTestResult)(nil),   // 27: towerops.agent.CredentialTestResult
-	(*CredentialProbe)(nil),        // 28: towerops.agent.CredentialProbe
-	(*CredentialProbeResult)(nil),  // 29: towerops.agent.CredentialProbeResult
-	(*MikrotikDevice)(nil),         // 30: towerops.agent.MikrotikDevice
-	(*MikrotikCommand)(nil),        // 31: towerops.agent.MikrotikCommand
-	(*MikrotikResult)(nil),         // 32: towerops.agent.MikrotikResult
-	(*MikrotikSentence)(nil),       // 33: towerops.agent.MikrotikSentence
-	(*MikrotikCommandFailure)(nil), // 34: towerops.agent.MikrotikCommandFailure
-	(*SnmpTrap)(nil),               // 35: towerops.agent.SnmpTrap
-	(*UbntDiscoveryJob)(nil),       // 36: towerops.agent.UbntDiscoveryJob
-	(*UbntDiscoveryPeer)(nil),      // 37: towerops.agent.UbntDiscoveryPeer
-	(*UbntDiscoveryResult)(nil),    // 38: towerops.agent.UbntDiscoveryResult
-	nil,                            // 39: towerops.agent.HttpCheckConfig.HeadersEntry
-	nil,                            // 40: towerops.agent.SnmpResult.OidValuesEntry
+	(*CredentialProbe)(nil),        // 27: towerops.agent.CredentialProbe
+	(*CredentialProbeResult)(nil),  // 28: towerops.agent.CredentialProbeResult
+	(*MikrotikDevice)(nil),         // 29: towerops.agent.MikrotikDevice
+	(*MikrotikCommand)(nil),        // 30: towerops.agent.MikrotikCommand
+	(*MikrotikResult)(nil),         // 31: towerops.agent.MikrotikResult
+	(*MikrotikSentence)(nil),       // 32: towerops.agent.MikrotikSentence
+	(*MikrotikCommandFailure)(nil), // 33: towerops.agent.MikrotikCommandFailure
+	(*SnmpTrap)(nil),               // 34: towerops.agent.SnmpTrap
+	(*UbntDiscoveryJob)(nil),       // 35: towerops.agent.UbntDiscoveryJob
+	(*UbntDiscoveryPeer)(nil),      // 36: towerops.agent.UbntDiscoveryPeer
+	(*UbntDiscoveryResult)(nil),    // 37: towerops.agent.UbntDiscoveryResult
+	nil,                            // 38: towerops.agent.HttpCheckConfig.HeadersEntry
+	nil,                            // 39: towerops.agent.SnmpResult.OidValuesEntry
+	nil,                            // 40: towerops.agent.SnmpResult.OidOctetsEntry
 	nil,                            // 41: towerops.agent.MikrotikCommand.ArgsEntry
 	nil,                            // 42: towerops.agent.MikrotikSentence.AttributesEntry
 	nil,                            // 43: towerops.agent.SnmpTrap.VarbindsEntry
+	nil,                            // 44: towerops.agent.SnmpTrap.VarbindOctetsEntry
 }
 var file_proto_agent_proto_depIdxs = []int32{
 	7,  // 0: towerops.agent.Check.http:type_name -> towerops.agent.HttpCheckConfig
 	8,  // 1: towerops.agent.Check.tcp:type_name -> towerops.agent.TcpCheckConfig
 	9,  // 2: towerops.agent.Check.dns:type_name -> towerops.agent.DnsCheckConfig
 	10, // 3: towerops.agent.Check.ssl:type_name -> towerops.agent.SslCheckConfig
-	39, // 4: towerops.agent.HttpCheckConfig.headers:type_name -> towerops.agent.HttpCheckConfig.HeadersEntry
+	38, // 4: towerops.agent.HttpCheckConfig.headers:type_name -> towerops.agent.HttpCheckConfig.HeadersEntry
 	6,  // 5: towerops.agent.CheckList.checks:type_name -> towerops.agent.Check
 	1,  // 6: towerops.agent.ThroughputTestJob.protocol:type_name -> towerops.agent.ThroughputProtocol
 	2,  // 7: towerops.agent.ThroughputTestJob.direction:type_name -> towerops.agent.ThroughputDirection
@@ -3894,29 +3830,31 @@ var file_proto_agent_proto_depIdxs = []int32{
 	0,  // 14: towerops.agent.AgentJob.job_type:type_name -> towerops.agent.JobType
 	21, // 15: towerops.agent.AgentJob.snmp_device:type_name -> towerops.agent.SnmpDevice
 	22, // 16: towerops.agent.AgentJob.queries:type_name -> towerops.agent.SnmpQuery
-	30, // 17: towerops.agent.AgentJob.mikrotik_device:type_name -> towerops.agent.MikrotikDevice
-	31, // 18: towerops.agent.AgentJob.mikrotik_commands:type_name -> towerops.agent.MikrotikCommand
+	29, // 17: towerops.agent.AgentJob.mikrotik_device:type_name -> towerops.agent.MikrotikDevice
+	30, // 18: towerops.agent.AgentJob.mikrotik_commands:type_name -> towerops.agent.MikrotikCommand
 	4,  // 19: towerops.agent.AgentJob.discovery_phase:type_name -> towerops.agent.DiscoveryPhase
-	28, // 20: towerops.agent.AgentJob.credential_probe:type_name -> towerops.agent.CredentialProbe
+	27, // 20: towerops.agent.AgentJob.credential_probe:type_name -> towerops.agent.CredentialProbe
 	13, // 21: towerops.agent.AgentJob.throughput_test:type_name -> towerops.agent.ThroughputTestJob
-	36, // 22: towerops.agent.AgentJob.ubnt_discovery:type_name -> towerops.agent.UbntDiscoveryJob
+	35, // 22: towerops.agent.AgentJob.ubnt_discovery:type_name -> towerops.agent.UbntDiscoveryJob
 	3,  // 23: towerops.agent.SnmpQuery.query_type:type_name -> towerops.agent.QueryType
 	0,  // 24: towerops.agent.SnmpResult.job_type:type_name -> towerops.agent.JobType
-	40, // 25: towerops.agent.SnmpResult.oid_values:type_name -> towerops.agent.SnmpResult.OidValuesEntry
+	39, // 25: towerops.agent.SnmpResult.oid_values:type_name -> towerops.agent.SnmpResult.OidValuesEntry
 	4,  // 26: towerops.agent.SnmpResult.discovery_phase:type_name -> towerops.agent.DiscoveryPhase
-	25, // 27: towerops.agent.AgentHeartbeat.pools:type_name -> towerops.agent.PoolLoad
-	21, // 28: towerops.agent.CredentialProbe.candidates:type_name -> towerops.agent.SnmpDevice
-	41, // 29: towerops.agent.MikrotikCommand.args:type_name -> towerops.agent.MikrotikCommand.ArgsEntry
-	33, // 30: towerops.agent.MikrotikResult.sentences:type_name -> towerops.agent.MikrotikSentence
-	34, // 31: towerops.agent.MikrotikResult.command_failures:type_name -> towerops.agent.MikrotikCommandFailure
-	42, // 32: towerops.agent.MikrotikSentence.attributes:type_name -> towerops.agent.MikrotikSentence.AttributesEntry
-	43, // 33: towerops.agent.SnmpTrap.varbinds:type_name -> towerops.agent.SnmpTrap.VarbindsEntry
-	37, // 34: towerops.agent.UbntDiscoveryResult.peers:type_name -> towerops.agent.UbntDiscoveryPeer
-	35, // [35:35] is the sub-list for method output_type
-	35, // [35:35] is the sub-list for method input_type
-	35, // [35:35] is the sub-list for extension type_name
-	35, // [35:35] is the sub-list for extension extendee
-	0,  // [0:35] is the sub-list for field type_name
+	40, // 27: towerops.agent.SnmpResult.oid_octets:type_name -> towerops.agent.SnmpResult.OidOctetsEntry
+	25, // 28: towerops.agent.AgentHeartbeat.pools:type_name -> towerops.agent.PoolLoad
+	21, // 29: towerops.agent.CredentialProbe.candidates:type_name -> towerops.agent.SnmpDevice
+	41, // 30: towerops.agent.MikrotikCommand.args:type_name -> towerops.agent.MikrotikCommand.ArgsEntry
+	32, // 31: towerops.agent.MikrotikResult.sentences:type_name -> towerops.agent.MikrotikSentence
+	33, // 32: towerops.agent.MikrotikResult.command_failures:type_name -> towerops.agent.MikrotikCommandFailure
+	42, // 33: towerops.agent.MikrotikSentence.attributes:type_name -> towerops.agent.MikrotikSentence.AttributesEntry
+	43, // 34: towerops.agent.SnmpTrap.varbinds:type_name -> towerops.agent.SnmpTrap.VarbindsEntry
+	44, // 35: towerops.agent.SnmpTrap.varbind_octets:type_name -> towerops.agent.SnmpTrap.VarbindOctetsEntry
+	36, // 36: towerops.agent.UbntDiscoveryResult.peers:type_name -> towerops.agent.UbntDiscoveryPeer
+	37, // [37:37] is the sub-list for method output_type
+	37, // [37:37] is the sub-list for method input_type
+	37, // [37:37] is the sub-list for extension type_name
+	37, // [37:37] is the sub-list for extension extendee
+	0,  // [0:37] is the sub-list for field type_name
 }
 
 func init() { file_proto_agent_proto_init() }
@@ -3924,6 +3862,7 @@ func file_proto_agent_proto_init() {
 	if File_proto_agent_proto != nil {
 		return
 	}
+	file_proto_agent_proto_msgTypes[0].OneofWrappers = []any{}
 	file_proto_agent_proto_msgTypes[1].OneofWrappers = []any{
 		(*Check_Http)(nil),
 		(*Check_Tcp)(nil),
@@ -3936,7 +3875,7 @@ func file_proto_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_agent_proto_rawDesc), len(file_proto_agent_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   39,
+			NumMessages:   40,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

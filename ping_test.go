@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"os/exec"
@@ -2154,8 +2155,8 @@ func TestParsePingSeries(t *testing.T) {
 		"3 packets transmitted, 2 received, 33.3333% packet loss, time 402ms\n" +
 		"rtt min/avg/max/mdev = 0.031/0.035/0.040/0.004 ms\n"
 	replies, rtt, err := parsePingSeries(iputils, 3)
-	if err != nil || replies != 2 || rtt != 0.031 {
-		t.Errorf("iputils: replies=%d rtt=%v err=%v, want 2/0.031/nil", replies, rtt, err)
+	if err != nil || replies != 2 || math.Abs(rtt-0.0355) > 1e-12 {
+		t.Errorf("iputils: replies=%d rtt=%v err=%v, want 2/0.0355/nil", replies, rtt, err)
 	}
 
 	busybox := "PING 10.0.0.1 (10.0.0.1): 56 data bytes\n" +
@@ -2166,9 +2167,9 @@ func TestParsePingSeries(t *testing.T) {
 		"--- 10.0.0.1 ping statistics ---\n" +
 		"3 packets transmitted, 3 packets received, 0% packet loss\n"
 	replies, rtt, err = parsePingSeries(busybox, 3)
-	// The first reply is a BusyBox "time<1 ms", which reports as 0 ms.
-	if err != nil || replies != 3 || rtt != 0 {
-		t.Errorf("busybox: replies=%d rtt=%v err=%v, want 3/0/nil", replies, rtt, err)
+	// A BusyBox "time<1 ms" contributes zero to the mean reply RTT.
+	if err != nil || replies != 3 || math.Abs(rtt-(0.9+0.8)/3) > 1e-12 {
+		t.Errorf("busybox: replies=%d rtt=%v err=%v, want 3/%v/nil", replies, rtt, err, (0.9+0.8)/3)
 	}
 
 	if _, _, err := parsePingSeries("connect: Network is unreachable\n", 3); err == nil {
@@ -2216,12 +2217,12 @@ func TestExecPingSeriesArgsAndErrors(t *testing.T) {
 				gotArgs = args
 				return []byte("64 bytes from target: icmp_seq=1 time=1.5 ms\n64 bytes from target: icmp_seq=2 time=2.5 ms\n"), nil
 			}
-			replies, firstRTT, err := execPingSeries(context.Background(), tt.ip, 3, 1500)
+			replies, meanRTT, err := execPingSeries(context.Background(), tt.ip, 3, 1500)
 			if err != nil {
 				t.Fatalf("execPingSeries(%s): %v", tt.ip, err)
 			}
-			if replies != 2 || firstRTT != 1.5 {
-				t.Fatalf("execPingSeries = %d replies rtt %v, want 2 replies rtt 1.5", replies, firstRTT)
+			if replies != 2 || meanRTT != 2 {
+				t.Fatalf("execPingSeries = %d replies rtt %v, want 2 replies rtt 2", replies, meanRTT)
 			}
 			if gotCmd != tt.wantCmd {
 				t.Errorf("command = %q, want %q", gotCmd, tt.wantCmd)
@@ -2244,15 +2245,15 @@ func TestExecPingSeriesArgsAndErrors(t *testing.T) {
 	})
 }
 
-// The first-RTT cut at " ms" has two fallbacks: any other space, then the end
-// of the reply line (issue 5163).
+// The RTT cut at " ms" has two fallbacks: any other space, then the end of
+// the reply line (issue 5163).
 func TestParsePingSeriesRTTBoundaries(t *testing.T) {
-	replies, firstRTT, err := parsePingSeries("reply time=1.5 \n", 3)
-	if err != nil || replies != 1 || firstRTT != 1.5 {
-		t.Fatalf("space without ms: replies=%d rtt=%v err=%v", replies, firstRTT, err)
+	replies, meanRTT, err := parsePingSeries("reply time=1.5 \n", 3)
+	if err != nil || replies != 1 || meanRTT != 1.5 {
+		t.Fatalf("space without ms: replies=%d rtt=%v err=%v", replies, meanRTT, err)
 	}
-	replies, firstRTT, err = parsePingSeries("reply time=9", 3)
-	if err != nil || replies != 1 || firstRTT != 9 {
-		t.Fatalf("end of line: replies=%d rtt=%v err=%v", replies, firstRTT, err)
+	replies, meanRTT, err = parsePingSeries("reply time=9", 3)
+	if err != nil || replies != 1 || meanRTT != 9 {
+		t.Fatalf("end of line: replies=%d rtt=%v err=%v", replies, meanRTT, err)
 	}
 }

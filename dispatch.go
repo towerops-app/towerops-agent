@@ -23,10 +23,10 @@ type jobPools struct {
 	// One throughput worker: the job type is single-flight per agent (a
 	// second job is refused AGENT_BUSY, not queued), so the pool exists only
 	// for panic recovery and drain tracking, not concurrency.
-	throughput      *workerPool
-	notices         chan outbound
-	scheduler       *recurringScheduler
-	targets         *targetGates
+	throughput *workerPool
+	notices    chan outbound
+	scheduler  *recurringScheduler
+	targets    *targetGates
 	// pingEngine is owned by this poller: it starts in newProcessPoller and
 	// is shut down inside stop(), so a rebuilt poller never shares an engine
 	// with the one still draining.
@@ -166,11 +166,11 @@ func (p *jobPools) applyInventoryRevision(event string, revision uint64) {
 	}
 }
 
-// rejectInventory marks an authoritative inventory frame ("jobs" or
-// "check_jobs") as refused: it arrived during the self-update drain or its
-// payload failed to decode. The next heartbeat reports the name so the
-// server records the refusal instead of silently re-pushing on a schedule
-// it believes landed (issue #2755).
+// rejectInventory marks an authoritative inventory frame ("jobs",
+// "check_jobs" or "inventory_update") as refused: it arrived during the
+// self-update drain or its payload failed to decode. The next heartbeat
+// reports the name so the server records the refusal instead of silently
+// re-pushing on a schedule it believes landed (issue #2755).
 func (p *jobPools) rejectInventory(event string) {
 	if event == "" {
 		return
@@ -478,6 +478,19 @@ func submitCheck(
 	wait bool,
 	planned time.Time,
 ) bool {
+	return submitCheckReport(ctx, check, pools, out, done, wait, planned, nil)
+}
+
+func submitCheckReport(
+	ctx context.Context,
+	check *pb.Check,
+	pools *jobPools,
+	out *resultQueue,
+	done func(),
+	wait bool,
+	planned time.Time,
+	report func(uint32),
+) bool {
 	if pools.stopAccepting.Load() {
 		slog.Debug("check submission refused during self-update drain", "check", check.Id)
 		done()
@@ -497,6 +510,9 @@ func submitCheck(
 		recordJobRun()
 		if result.Status != checkOK {
 			recordJobFailure()
+		}
+		if report != nil {
+			report(result.Status)
 		}
 		slog.Debug("check complete", "check", result.CheckId, "status", result.Status)
 		sendResult(ctx, out, "check_result", result, check.Id)

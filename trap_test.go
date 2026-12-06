@@ -89,6 +89,36 @@ func TestTrapToProtoV2c(t *testing.T) {
 	}
 }
 
+func TestTrapOctetsFollowNegotiatedCapability(t *testing.T) {
+	previous := snmpOctetsEnabled.Load()
+	t.Cleanup(func() { snmpOctetsEnabled.Store(previous) })
+
+	raw := []byte{0x00, 0x1f, 0x90}
+	packet := &gosnmp.SnmpPacket{
+		Version: gosnmp.Version2c,
+		PDUType: gosnmp.SNMPv2Trap,
+		Variables: []gosnmp.SnmpPDU{
+			{Name: ".1.3.6.1.2.1.2.2.1.6.7", Type: gosnmp.OctetString, Value: raw},
+		},
+	}
+	addr := &net.UDPAddr{IP: net.ParseIP("192.0.2.10"), Port: 41234}
+	key := "1.3.6.1.2.1.2.2.1.6.7"
+
+	snmpOctetsEnabled.Store(false)
+	if trap := trapToProto(packet, addr); len(trap.VarbindOctets) != 0 {
+		t.Fatalf("unnegotiated trap carried octets: %v", trap.VarbindOctets)
+	}
+
+	snmpOctetsEnabled.Store(true)
+	trap := trapToProto(packet, addr)
+	if got := trap.VarbindOctets[key]; string(got) != string(raw) {
+		t.Fatalf("trap octets = %x, want %x", got, raw)
+	}
+	if trap.Varbinds[key] != formatHex(raw) {
+		t.Fatalf("trap text value = %q, want hex rendering", trap.Varbinds[key])
+	}
+}
+
 func TestTrapToProtoV1(t *testing.T) {
 	tests := []struct {
 		name         string
