@@ -264,7 +264,13 @@ var listenCall = func(l *gosnmp.TrapListener, addr string) error {
 
 // trapRebindDelay is how long the serve loop waits before retrying a
 // failed bind. A var so tests can compress the retry loop.
-var trapRebindDelay = time.Second
+// Atomic: tests shorten the delay while a leftover serve goroutine from
+// another test may still be reading it (see trapProbeInterval).
+var trapRebindDelay atomic.Int64 // nanoseconds
+
+func init() {
+	trapRebindDelay.Store(int64(time.Second))
+}
 
 // listenTrap runs the listener, converting a decoder panic into an error the
 // serve loop can log and rebind from (issue 5165).
@@ -301,7 +307,7 @@ func (t *trapListener) serve(listener *gosnmp.TrapListener, done chan struct{}, 
 		beginTrapRebind()
 		slog.Error("snmp trap listener stopped unexpectedly; rebinding", "error", err, "port", t.port)
 
-		timer := time.NewTimer(trapRebindDelay)
+		timer := time.NewTimer(time.Duration(trapRebindDelay.Load()))
 		select {
 		case <-t.closed:
 			timer.Stop()
