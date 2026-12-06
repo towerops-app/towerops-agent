@@ -257,6 +257,12 @@ func applyInventoryUpdate(
 	if pools == nil || scheduler == nil {
 		return
 	}
+	// A drain stopped intake: the scheduler would drop the change silently
+	// while the revision stamp told the server it applied (issue 205).
+	if pools.stopAccepting.Load() {
+		refuseInventory(out.agentCtx, pools, out, "inventory_update")
+		return
+	}
 	if update.FullSync {
 		applyFullSyncChunk(pools, scheduler, update, out)
 		return
@@ -296,9 +302,18 @@ func applyFullSyncChunk(
 	expandInventoryJobs(jobs)
 	expandInventoryChecks(checks)
 
-	// An authoritative full sync with no entries is still authoritative.
-	scheduler.replaceJobs(jobs, pools, out)
-	scheduler.replaceChecks(checks, pools, out)
+	// An authoritative full sync with no entries is still authoritative,
+	// but only when the scheduler accepted it: a paused or closed
+	// scheduler reports the rejection instead of stamping the revision
+	// (issue 205).
+	jobsOK := scheduler.replaceJobs(jobs, pools, out)
+	checksOK := scheduler.replaceChecks(checks, pools, out)
+	if !jobsOK || !checksOK {
+		pools.rejectInventory("inventory_update")
+		reportInventoryRejection(out.agentCtx, out, "inventory_update",
+			"Rejected inventory full sync: scheduler is not accepting work")
+		return
+	}
 	applySNMPConcurrencySizing(pools, len(jobs))
 	noteInventoryFootprint(distinctJobDevices(jobs), encodedBytes, maxInventoryAssemblyBytes)
 	pools.applyInventoryRevision("inventory_update", update.Revision)
@@ -339,8 +354,14 @@ func applyIncrementalUpdate(
 		removeChecks[id] = struct{}{}
 	}
 
-	scheduler.applyJobDelta(update.Upserts, removeJobs, pools, out)
-	scheduler.applyCheckDelta(update.UpsertChecks, removeChecks, pools, out)
+	jobsOK := scheduler.applyJobDelta(update.Upserts, removeJobs, pools, out)
+	checksOK := scheduler.applyCheckDelta(update.UpsertChecks, removeChecks, pools, out)
+	if !jobsOK || !checksOK {
+		pools.rejectInventory("inventory_update")
+		reportInventoryRejection(out.agentCtx, out, "inventory_update",
+			"Rejected inventory update: scheduler is not accepting work")
+		return
+	}
 	jobs, _ := scheduler.counts()
 	applySNMPConcurrencySizing(pools, jobs)
 	// No footprint update here: a delta's size divided by the schedule size

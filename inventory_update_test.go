@@ -388,3 +388,94 @@ func TestInventoryCapabilitiesLegacySchedulingOmitsInventoryUpdate(t *testing.T)
 		t.Fatal("local scheduling lost the inventory_update_v1 capability")
 	}
 }
+
+
+// A drain (or any stopAccepting state) must refuse capability inventory
+// frames instead of dropping them in a paused scheduler while reporting
+// them applied (issue 205).
+func TestInventoryUpdateRefusedDuringDrain(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pools := &jobPools{
+		snmp:     newWorkerPool(1),
+		mikrotik: newWorkerPool(1),
+		ping:     newWorkerPool(1),
+		checks:   newWorkerPool(1),
+		notices:  make(chan outbound, 8),
+		targets:  &targetGates{},
+	}
+	results := newResultQueueForAgentBytes(ctx, 8<<20)
+	scheduler := newRecurringScheduler(ctx, realScheduleClock{})
+	pools.scheduler = scheduler
+	defer scheduler.cancelAll()
+
+	pools.stopAccepting.Store(true)
+
+	applyInventoryUpdate(pools, scheduler, &pb.AgentInventoryUpdate{
+		Revision: 7, FullSync: true, ChunkIndex: 1, ChunkCount: 1,
+		Upserts: []*pb.AgentJob{{JobId: "job-1", IntervalSeconds: 300}},
+	}, results)
+	if got := pools.appliedRevision.Load(); got != 0 {
+		t.Fatalf("refused full sync advanced revision to %d", got)
+	}
+	if got, _ := pools.rejectedInventory.Load().(string); got != "inventory_update" {
+		t.Fatalf("rejected inventory = %q, want inventory_update", got)
+	}
+
+	pools.rejectedInventory.Store("")
+	applyInventoryUpdate(pools, scheduler, &pb.AgentInventoryUpdate{
+		Revision: 8,
+		Upserts:  []*pb.AgentJob{{JobId: "job-2", IntervalSeconds: 300}},
+	}, results)
+	if got := pools.appliedRevision.Load(); got != 0 {
+		t.Fatalf("refused increment advanced revision to %d", got)
+	}
+	if got, _ := pools.rejectedInventory.Load().(string); got != "inventory_update" {
+		t.Fatalf("rejected inventory = %q, want inventory_update", got)
+	}
+}
+
+// Even without the intake flag, a paused scheduler must not report an
+// inventory change as applied: the revision stamp stays back and the
+// server is told to repair it (issue 205).
+func TestInventoryUpdateRefusedWhenSchedulerPaused(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pools := &jobPools{
+		snmp:     newWorkerPool(1),
+		mikrotik: newWorkerPool(1),
+		ping:     newWorkerPool(1),
+		checks:   newWorkerPool(1),
+		notices:  make(chan outbound, 8),
+		targets:  &targetGates{},
+	}
+	results := newResultQueueForAgentBytes(ctx, 8<<20)
+	scheduler := newRecurringScheduler(ctx, realScheduleClock{})
+	pools.scheduler = scheduler
+	defer scheduler.cancelAll()
+
+	scheduler.pause()
+
+	applyInventoryUpdate(pools, scheduler, &pb.AgentInventoryUpdate{
+		Revision: 7, FullSync: true, ChunkIndex: 1, ChunkCount: 1,
+		Upserts: []*pb.AgentJob{{JobId: "job-1", IntervalSeconds: 300}},
+	}, results)
+	if got := pools.appliedRevision.Load(); got != 0 {
+		t.Fatalf("paused scheduler reported full sync applied at revision %d", got)
+	}
+	if got, _ := pools.rejectedInventory.Load().(string); got != "inventory_update" {
+		t.Fatalf("rejected inventory = %q, want inventory_update", got)
+	}
+
+	pools.rejectedInventory.Store("")
+	applyInventoryUpdate(pools, scheduler, &pb.AgentInventoryUpdate{
+		Revision: 8,
+		Upserts:  []*pb.AgentJob{{JobId: "job-2", IntervalSeconds: 300}},
+	}, results)
+	if got := pools.appliedRevision.Load(); got != 0 {
+		t.Fatalf("paused scheduler reported increment applied at revision %d", got)
+	}
+	if got, _ := pools.rejectedInventory.Load().(string); got != "inventory_update" {
+		t.Fatalf("rejected inventory = %q, want inventory_update", got)
+	}
+}

@@ -153,7 +153,7 @@ func (s *recurringScheduler) replaceJobs(
 	jobs []*pb.AgentJob,
 	pools *jobPools,
 	out *resultQueue,
-) {
+) bool {
 	specs := make([]scheduleSpec, 0, len(jobs))
 	for _, job := range jobs {
 		if job == nil || job.JobId == "" {
@@ -169,14 +169,14 @@ func (s *recurringScheduler) replaceJobs(
 			},
 		})
 	}
-	s.replace(&s.jobs, specs)
+	return s.replace(&s.jobs, specs)
 }
 
 func (s *recurringScheduler) replaceChecks(
 	checks []*pb.Check,
 	pools *jobPools,
 	out *resultQueue,
-) {
+) bool {
 	specs := make([]scheduleSpec, 0, len(checks))
 	for _, check := range checks {
 		if check == nil || check.Id == "" {
@@ -192,7 +192,7 @@ func (s *recurringScheduler) replaceChecks(
 			},
 		})
 	}
-	s.replace(&s.checks, specs)
+	return s.replace(&s.checks, specs)
 }
 
 // applyJobDelta applies the job side of an incremental inventory update,
@@ -202,7 +202,7 @@ func (s *recurringScheduler) applyJobDelta(
 	removes map[string]struct{},
 	pools *jobPools,
 	out *resultQueue,
-) {
+) bool {
 	specs := make([]scheduleSpec, 0, len(jobs))
 	for _, job := range jobs {
 		if job == nil || job.JobId == "" {
@@ -218,7 +218,7 @@ func (s *recurringScheduler) applyJobDelta(
 			},
 		})
 	}
-	s.applyDelta(&s.jobs, specs, removes)
+	return s.applyDelta(&s.jobs, specs, removes)
 }
 
 // applyCheckDelta applies the check side of an incremental inventory update,
@@ -228,7 +228,7 @@ func (s *recurringScheduler) applyCheckDelta(
 	removes map[string]struct{},
 	pools *jobPools,
 	out *resultQueue,
-) {
+) bool {
 	specs := make([]scheduleSpec, 0, len(checks))
 	for _, check := range checks {
 		if check == nil || check.Id == "" {
@@ -244,7 +244,7 @@ func (s *recurringScheduler) applyCheckDelta(
 			},
 		})
 	}
-	s.applyDelta(&s.checks, specs, removes)
+	return s.applyDelta(&s.checks, specs, removes)
 }
 
 func interval(seconds uint32) time.Duration {
@@ -337,7 +337,7 @@ func (s *recurringScheduler) removeLocked(
 	delete(*group, id)
 }
 
-func (s *recurringScheduler) replace(group *map[string]*scheduleEntry, specs []scheduleSpec) {
+func (s *recurringScheduler) replace(group *map[string]*scheduleEntry, specs []scheduleSpec) bool {
 	next := make(map[string]scheduleSpec, len(specs))
 	for _, spec := range specs {
 		next[spec.id] = spec
@@ -346,7 +346,7 @@ func (s *recurringScheduler) replace(group *map[string]*scheduleEntry, specs []s
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.paused.Load() {
-		return
+		return false
 	}
 	retiring := s.retiringChecks
 	if group == &s.jobs {
@@ -393,6 +393,7 @@ func (s *recurringScheduler) replace(group *map[string]*scheduleEntry, specs []s
 		}
 		s.admitLocked(group, retiring, spec, fingerprint, immediate)
 	}
+	return true
 }
 
 // applyDelta folds an incremental inventory update into one group: only the
@@ -403,7 +404,7 @@ func (s *recurringScheduler) applyDelta(
 	group *map[string]*scheduleEntry,
 	upserts []scheduleSpec,
 	removes map[string]struct{},
-) {
+) bool {
 	type deltaChange struct {
 		spec        scheduleSpec
 		fingerprint []byte
@@ -418,7 +419,7 @@ func (s *recurringScheduler) applyDelta(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.paused.Load() {
-		return
+		return false
 	}
 	retiring := s.retiringChecks
 	if group == &s.jobs {
@@ -450,6 +451,7 @@ func (s *recurringScheduler) applyDelta(
 	for _, change := range changes {
 		s.admitLocked(group, retiring, change.spec, change.fingerprint, immediate)
 	}
+	return true
 }
 
 // counts reports the live group sizes for concurrency sizing and footprint

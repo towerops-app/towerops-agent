@@ -54,6 +54,10 @@ type processPoller struct {
 
 	attached atomic.Bool
 	stopped  atomic.Bool
+	// drained is set when a self-update drain stops intake: the pause has
+	// no resume, so the connect loop must rebuild the poller whichever
+	// error the drained session returns (issue 205).
+	drained atomic.Bool
 
 	graceMu    sync.Mutex
 	graceTimer *time.Timer

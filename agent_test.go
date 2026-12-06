@@ -3337,6 +3337,34 @@ func TestRunSessionLegacySchedulingHeartbeat(t *testing.T) {
 	}
 }
 
+// A session handed a drained poller must refuse to attach: the drain pause
+// never resumes, so attaching would poll nothing while reporting healthy
+// inventory (issue 205).
+func TestRunSessionRefusesDrainedPoller(t *testing.T) {
+	ln := agtListen(t)
+	done := make(chan error, 1)
+	go func() {
+		results := newResultQueue(1)
+		poller := newProcessPoller(context.Background(), results, true)
+		defer poller.stop()
+		poller.drained.Store(true)
+		done <- runSessionWithPoller(
+			context.Background(),
+			agtURL(ln),
+			"token",
+			nil,
+			results,
+			poller,
+		)
+	}()
+
+	conn, _ := agtAccept(t, ln)
+	_ = conn.Close()
+	if err := <-done; !errors.Is(err, errSelfUpdateAborted) {
+		t.Fatalf("runSession error = %v, want %v", err, errSelfUpdateAborted)
+	}
+}
+
 func TestRunSessionHeartbeats(t *testing.T) {
 	origHB := heartbeatInterval
 	origCHB := channelHeartbeatInterval
@@ -6277,6 +6305,23 @@ func TestDrainResults(t *testing.T) {
 			}
 		case <-time.After(2 * time.Second):
 			t.Fatal("drain did not finish after the job completed")
+		}
+	})
+
+	t.Run("marks the process poller for rebuild", func(t *testing.T) {
+		t.Cleanup(func() { drainedSession.Store(nil) })
+		results := newResultQueue(4)
+		s := newDrainableSession(t, results)
+		poller := &processPoller{}
+		s.poller = poller
+
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if !s.drainResults(ctx) {
+			t.Fatal("empty spool did not drain")
+		}
+		if !poller.drained.Load() {
+			t.Fatal("drain did not mark the process poller for rebuild")
 		}
 	})
 
