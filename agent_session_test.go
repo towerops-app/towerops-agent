@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -593,5 +594,79 @@ func TestSpoolEmptyCoversDelayedRetry(t *testing.T) {
 	results.ack(result)
 	if !results.empty() {
 		t.Fatal("spool not empty after the delayed retry was acked")
+	}
+}
+
+// connected() must report a poller the grace timer already stopped, so the
+// session is abandoned instead of heartbeatting on dead scheduling (issue
+// 195).
+func TestConnectedReportsStoppedPoller(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	poller := newProcessPoller(ctx, newResultQueue(4), true)
+	if !poller.connected() {
+		t.Fatal("connected() on a live poller must succeed")
+	}
+	poller.stop()
+	if poller.connected() {
+		t.Fatal("connected() on a stopped poller must report false")
+	}
+	if poller.attached.Load() {
+		t.Fatal("attached must stay false on a stopped poller")
+	}
+}
+
+// Whichever of connected() and stop() takes graceMu first decides the race:
+// repeated concurrent attach/stop cycles never end with attached true on a
+// stopped poller (issue 195).
+func TestConnectedStopRaceNeverAttachesToStoppedPoller(t *testing.T) {
+	for range 200 {
+		ctx, cancel := context.WithCancel(context.Background())
+		poller := newProcessPoller(ctx, newResultQueue(4), true)
+		attach := make(chan bool, 1)
+		go func() { attach <- poller.connected() }()
+		go poller.stop()
+		attached := <-attach
+		// stop() always runs to completion here; connected may win or lose.
+		<-poller.stopDone
+		if poller.stopped.Load() && poller.attached.Load() {
+			cancel()
+			t.Fatalf("attached=%v stopped=true: a session would poll nothing", attached)
+		}
+		cancel()
+	}
+}
+
+// An inventory frame that reaches a stopped poller ends the session with a
+// reason instead of disappearing silently (issue 195).
+func TestInventoryDecodeOnStoppedPollerFailsSession(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	poller := newProcessPoller(ctx, newResultQueue(4), true)
+	sessCtx, sessCancel := context.WithCancel(ctx)
+	defer sessCancel()
+	s := &session{
+		ctx:      sessCtx,
+		cancel:   sessCancel,
+		poller:   poller,
+		abortCh:  make(chan error, 1),
+		jobCtx:   ctx,
+		scheduler: poller.scheduler,
+	}
+	poller.stop()
+
+	s.applyInventoryDecode(inventoryDecodeResult{
+		decoded: true,
+		event:   "inventory_update",
+		update:  &pb.AgentInventoryUpdate{Revision: 3, FullSync: true},
+	}, poller.pools, newResultQueue(4))
+
+	select {
+	case err := <-s.abortCh:
+		if !errors.Is(err, errPollerStopped) {
+			t.Fatalf("session abort = %v, want errPollerStopped", err)
+		}
+	default:
+		t.Fatal("inventory frame on a stopped poller did not fail the session")
 	}
 }
