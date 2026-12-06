@@ -264,11 +264,14 @@ func runAgentWithScheduling(
 		if ctx.Err() != nil {
 			return
 		}
-		if errors.Is(err, errRestartRequested) || errors.Is(err, errSelfUpdateAborted) {
+		if errors.Is(err, errRestartRequested) || errors.Is(err, errSelfUpdateAborted) || poller.drained.Load() {
 			slog.Info("restart requested, reconnecting immediately", "reason", err)
 			backoff = initialRetryDelay
 			// A self-update drain paused the poller permanently and a
-			// restart may have invalidated its inventory: rebuild either way.
+			// restart may have invalidated its inventory: rebuild either
+			// way. The drained flag covers a session that ended with an
+			// ordinary error mid-drain, which cleared the session marker
+			// before the update returned (issue 205).
 			poller.stop()
 			poller = nil
 			continue
@@ -480,6 +483,11 @@ func runSessionWithPoller(
 	// forever on dead scheduling (issue 195).
 	if !poller.connected() {
 		return errPollerStopped
+	}
+	// A drained poller never resumes intake; a fresh session must not
+	// attach to it and poll nothing (issue 205).
+	if poller.drained.Load() {
+		return errSelfUpdateAborted
 	}
 	s.pools = poller.pools
 	s.scheduler = poller.scheduler
@@ -1173,6 +1181,9 @@ func (s *session) prunePending() {
 // the re-exec does not happen.
 func (s *session) drainResults(ctx context.Context) bool {
 	drainedSession.Store(s)
+	if s.poller != nil {
+		s.poller.drained.Store(true)
+	}
 	return s.drainSpool(ctx)
 }
 
