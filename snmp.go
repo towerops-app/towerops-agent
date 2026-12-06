@@ -44,12 +44,13 @@ const (
 	probeMaxDescrBytes = 2048
 )
 
-// Probe pacing defaults and floors. The inter-attempt floor keeps a probe
-// from hammering a device when the server asks for no delay.
+// probeAttemptTimeout bounds one whole candidate attempt (proof GET plus the
+// identity GET). The proof GET itself is bounded earlier by the session
+// request timeout and retry count. The inter-candidate floor keeps a probe
+// from hammering a device.
 const (
-	defaultProbeAttemptTimeout = 10 * time.Second
-	minProbeAttemptDelay       = 250 * time.Millisecond
-	maxProbeAttemptRetries     = 10
+	probeAttemptTimeout  = 10 * time.Second
+	minProbeAttemptDelay = 250 * time.Millisecond
 )
 
 // snmpQuerier abstracts SNMP request operations for testability. Walks are
@@ -179,7 +180,8 @@ func executeSnmpJob(ctx context.Context, job *pb.AgentJob, out *resultQueue) {
 	// finished. GET batches share one bucket: their OIDs are scalar reads,
 	// not subtree walks, so they are not listed in completed_roots.
 	getValues := make(map[string]string)
-	buckets := []snmpResultBucket{{label: "", values: getValues}}
+	getOctets := make(map[string][]byte)
+	buckets := []snmpResultBucket{{label: "", values: getValues, octets: getOctets}}
 
 	var completedRoots []string
 	var queryErrors []string
@@ -208,7 +210,7 @@ queryLoop:
 				end := min(offset+size, len(q.Oids))
 				batch := q.Oids[offset:end]
 				start := time.Now()
-				absent, err := snmpGetWithRecovery(ctx, conn, dev, state, batch, getValues)
+				absent, err := snmpGetWithRecoveryOctets(ctx, conn, dev, state, batch, getValues, getOctets)
 				buckets[0].duration += time.Since(start)
 				absentOIDs += absent
 				if err != nil {
@@ -418,6 +420,7 @@ func repeatedStringSize(s string) int64 {
 type snmpResultBucket struct {
 	label     string
 	values    map[string]string
+	octets    map[string][]byte
 	completed bool
 	duration  time.Duration
 }
@@ -435,6 +438,7 @@ func buildSnmpResultFrames(
 	buckets []snmpResultBucket,
 	partial bool,
 ) []*pb.SnmpResult {
+	octetsEnabled := snmpOctetsEnabled.Load()
 	maxPayload := int64(job.MaxResultBytes)
 	if maxPayload <= 0 {
 		maxPayload = defaultMaxResultBytes
@@ -445,7 +449,7 @@ func buildSnmpResultFrames(
 	maxDecoded = max(maxDecoded, 1024)
 
 	newFrame := func() *pb.SnmpResult {
-		return &pb.SnmpResult{
+		frame := &pb.SnmpResult{
 			DeviceId:  job.DeviceId,
 			JobType:   job.JobType,
 			JobId:     job.JobId,
@@ -453,6 +457,10 @@ func buildSnmpResultFrames(
 			Timestamp: time.Now().Unix(),
 			Partial:   partial,
 		}
+		if octetsEnabled {
+			frame.OidOctets = make(map[string][]byte)
+		}
+		return frame
 	}
 
 	var frames []*pb.SnmpResult
@@ -474,10 +482,28 @@ func buildSnmpResultFrames(
 		frameRoots = nil
 	}
 
+	packOctet := func(frame *pb.SnmpResult, bucket snmpResultBucket, key string) {
+		if !octetsEnabled {
+			return
+		}
+		if raw, ok := bucket.octets[key]; ok {
+			frame.OidOctets[key] = raw
+		}
+	}
+
 	for _, bucket := range buckets {
 		bucketSize := int64(0)
+		entrySize := func(key, value string) int64 {
+			size := oidEntrySize(key, value)
+			if octetsEnabled {
+				if raw, ok := bucket.octets[key]; ok {
+					size += octetEntrySize(key, raw)
+				}
+			}
+			return size
+		}
 		for k, v := range bucket.values {
-			bucketSize += oidEntrySize(k, v)
+			bucketSize += entrySize(k, v)
 		}
 		if bucketSize <= maxDecoded {
 			// Keep a whole bucket together when possible. A bucket exceeding
@@ -502,7 +528,8 @@ func buildSnmpResultFrames(
 					flush()
 				}
 				frame.OidValues[k] = v
-				frameSize += oidEntrySize(k, v)
+				packOctet(frame, bucket, k)
+				frameSize += entrySize(k, v)
 				pieceValues++
 			}
 			frameDuration += remainingDuration
@@ -543,12 +570,13 @@ func buildSnmpResultFrames(
 		slices.SortFunc(keys, snmpOIDCompare)
 		dropped := 0
 		for _, k := range keys {
-			entry := oidEntrySize(k, bucket.values[k])
+			entry := entrySize(k, bucket.values[k])
 			if frameSize+entry > maxDecoded || len(frame.OidValues) == maxResultOIDValues {
 				dropped = len(keys) - len(frame.OidValues)
 				break
 			}
 			frame.OidValues[k] = bucket.values[k]
+			packOctet(frame, bucket, k)
 			frameSize += entry
 		}
 		slog.Debug("snmp result truncated to fit max_result_bytes",
@@ -596,6 +624,12 @@ func snmpDurationMillis(elapsed time.Duration) uint32 {
 // oidEntrySize returns the encoded size of one oid_values map entry: a
 // length-delimited field 3 record wrapping the key/value entry message.
 func oidEntrySize(key, value string) int64 {
+	entry := int64(1 + varintLen(len(key)) + len(key) + 1 + varintLen(len(value)) + len(value))
+	return int64(1+varintLen(int(entry))) + entry
+}
+
+// octetEntrySize returns the encoded size of one varbind_octets map entry.
+func octetEntrySize(key string, value []byte) int64 {
 	entry := int64(1 + varintLen(len(key)) + len(key) + 1 + varintLen(len(value)) + len(value))
 	return int64(1+varintLen(int(entry))) + entry
 }
@@ -822,7 +856,11 @@ func isSnmpV1(version string) bool { return version == "1" || version == "v1" }
 // "object absent" from "OID outside the credential's view" — both read as
 // noSuchObject/noSuchInstance (v1: noSuchName) — so the caller must surface
 // the absent count: a scoped credential otherwise prunes rows silently.
-func snmpGetInto(conn snmpQuerier, dev *pb.SnmpDevice, state *snmpDeviceState, oids []string, into map[string]string) (absent int, err error) {
+func snmpGetInto(conn snmpQuerier, dev *pb.SnmpDevice, state *snmpDeviceState, oids []string, into map[string]string) (int, error) {
+	return snmpGetIntoOctets(conn, dev, state, oids, into, nil)
+}
+
+func snmpGetIntoOctets(conn snmpQuerier, dev *pb.SnmpDevice, state *snmpDeviceState, oids []string, into map[string]string, octets map[string][]byte) (absent int, err error) {
 	// Copy only when an indexed removal first needs to modify this batch.
 	// Subsequent removals reuse that buffer; every retry strictly shrinks.
 	owned := false
@@ -842,7 +880,13 @@ func snmpGetInto(conn snmpQuerier, dev *pb.SnmpDevice, state *snmpDeviceState, o
 					absent++
 					continue
 				}
-				into[canonicalOID(v.Name)] = snmpValueToString(v)
+				name := canonicalOID(v.Name)
+				into[name] = snmpValueToString(v)
+				if octets != nil {
+					if raw, ok := snmpValueRawOctets(v); ok {
+						octets[name] = raw
+					}
+				}
 			}
 			absent += recordOmittedOIDs(result.Variables, oids, into)
 			return absent, nil
@@ -881,8 +925,8 @@ func snmpGetInto(conn snmpQuerier, dev *pb.SnmpDevice, state *snmpDeviceState, o
 				state.noteGetFailure(len(oids))
 			}
 			mid := len(oids) / 2
-			loAbsent, loErr := snmpGetInto(conn, dev, state, oids[:mid], into)
-			hiAbsent, hiErr := snmpGetInto(conn, dev, state, oids[mid:], into)
+			loAbsent, loErr := snmpGetIntoOctets(conn, dev, state, oids[:mid], into, octets)
+			hiAbsent, hiErr := snmpGetIntoOctets(conn, dev, state, oids[mid:], into, octets)
 			if state != nil && result.Error == gosnmp.TooBig && loErr == nil && hiErr == nil {
 				state.rememberGETSize(mid)
 			}
@@ -897,8 +941,8 @@ func snmpGetInto(conn snmpQuerier, dev *pb.SnmpDevice, state *snmpDeviceState, o
 			if len(oids) > 1 && result.ErrorIndex > 0 && int(result.ErrorIndex) <= len(oids) {
 				slog.Debug("snmp get batch split", "device", dev.Ip, "batch_size", len(oids), "status", result.Error, "error_index", result.ErrorIndex)
 				mid := len(oids) / 2
-				loAbsent, loErr := snmpGetInto(conn, dev, state, oids[:mid], into)
-				hiAbsent, hiErr := snmpGetInto(conn, dev, state, oids[mid:], into)
+				loAbsent, loErr := snmpGetIntoOctets(conn, dev, state, oids[:mid], into, octets)
+				hiAbsent, hiErr := snmpGetIntoOctets(conn, dev, state, oids[mid:], into, octets)
 				return absent + loAbsent + hiAbsent, errors.Join(loErr, hiErr)
 			}
 			return absent, snmpGetError(oids, time.Since(started), fmt.Errorf("status %s at index %d", result.Error, result.ErrorIndex))
@@ -1047,64 +1091,38 @@ func executeCredentialProbe(ctx context.Context, job *pb.AgentJob, out *resultQu
 		return
 	}
 
-	timeout := defaultProbeAttemptTimeout
-	if probe.AttemptTimeoutMs > 0 {
-		timeout = time.Duration(probe.AttemptTimeoutMs) * time.Millisecond
-	}
-	delay := max(time.Duration(probe.InterAttemptDelayMs)*time.Millisecond, minProbeAttemptDelay)
-	attempts := 1 + int(min(probe.AttemptRetries, maxProbeAttemptRetries))
-
-	first := true
-	matched := false
 	for i, candidate := range probe.Candidates {
-		for attempt := 0; attempt < attempts; attempt++ {
+		if ctx.Err() != nil {
+			return
+		}
+		if i > 0 {
+			// jitterDispatch returns early on cancellation.
+			jitterDispatch(ctx, minProbeAttemptDelay)
 			if ctx.Err() != nil {
 				return
 			}
-			if !first {
-				// jitterDispatch returns early on cancellation.
-				jitterDispatch(ctx, delay)
-				if ctx.Err() != nil {
-					return
-				}
-			}
-			first = false
+		}
 
-			values, err := probeCandidate(ctx, candidate, timeout)
-			if err != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				if !matched {
-					result.ErrorMessage = err.Error()
-				}
-				continue
-			}
-			// The first match wins: candidates are priority-ordered, so the
-			// earliest success is the credential the server should pin even
-			// when the probe keeps validating the rest of the list.
-			if !matched {
-				result.MatchedIndex = int32(i)
-				result.SysObjectId = truncateBytes(values[oidSysObjectID], probeMaxOIDBytes)
-				result.SysDescr = truncateBytes(values[oidSysDescr], probeMaxDescrBytes)
-				result.SysName = truncateBytes(values[oidSysName], probeMaxNameBytes)
-				result.ErrorMessage = ""
-				matched = true
-			}
-
-			if probe.StopOnFirstSuccess {
-				send()
+		values, err := probeCandidate(ctx, candidate, probeAttemptTimeout)
+		if err != nil {
+			if ctx.Err() != nil {
 				return
 			}
-			break
+			result.ErrorMessage = err.Error()
+			continue
 		}
+		result.MatchedIndex = int32(i)
+		result.SysObjectId = truncateBytes(values[oidSysObjectID], probeMaxOIDBytes)
+		result.SysDescr = truncateBytes(values[oidSysDescr], probeMaxDescrBytes)
+		result.SysName = truncateBytes(values[oidSysName], probeMaxNameBytes)
+		result.ErrorMessage = ""
+		send()
+		return
 	}
 
-	if !matched {
-		slog.Debug("credential probe found no working credential",
-			"probe_id", result.ProbeId,
-			"candidates", len(probe.Candidates))
-	}
+	slog.Debug("credential probe found no working credential",
+		"probe_id", result.ProbeId,
+		"candidates", len(probe.Candidates))
 	send()
 }
 
@@ -1249,7 +1267,24 @@ func mapPrivProtocol(p string) (gosnmp.SnmpV3PrivProtocol, error) {
 	}
 }
 
-const oidIfPhysAddress = "1.3.6.1.2.1.2.2.1.6"
+// snmpValueRawOctets returns the exact wire bytes of OCTET STRING and Opaque
+// varbinds before any display heuristic rewrites them.
+func snmpValueRawOctets(pdu gosnmp.SnmpPDU) ([]byte, bool) {
+	switch pdu.Type {
+	case gosnmp.OctetString, gosnmp.Opaque:
+		raw, ok := pdu.Value.([]byte)
+		return raw, ok
+	default:
+		return nil, false
+	}
+}
+
+const (
+	oidIfPhysAddress                  = "1.3.6.1.2.1.2.2.1.6"
+	oidIPNetToMediaPhysAddress        = "1.3.6.1.2.1.4.22.1.2"
+	oidIPNetToPhysicalPhysAddress     = "1.3.6.1.2.1.4.35.1.4"
+	oidDot1dBaseBridgeAddressInstance = "1.3.6.1.2.1.17.1.1.0"
+)
 
 // snmpValueToString converts a gosnmp PDU value to a string.
 func snmpValueToString(pdu gosnmp.SnmpPDU) string {
@@ -1261,7 +1296,11 @@ func snmpValueToString(pdu gosnmp.SnmpPDU) string {
 		if !ok {
 			return fmt.Sprintf("%v", pdu.Value)
 		}
-		if strings.HasPrefix(canonicalOID(pdu.Name), oidIfPhysAddress+".") {
+		name := canonicalOID(pdu.Name)
+		if strings.HasPrefix(name, oidIfPhysAddress+".") ||
+			strings.HasPrefix(name, oidIPNetToMediaPhysAddress+".") ||
+			strings.HasPrefix(name, oidIPNetToPhysicalPhysAddress+".") ||
+			name == oidDot1dBaseBridgeAddressInstance {
 			return formatHex(b)
 		}
 		if !utf8.Valid(b) {

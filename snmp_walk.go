@@ -30,6 +30,7 @@ type snmpWalkRootState struct {
 	root       string
 	last       string
 	values     map[string]string
+	octets     map[string][]byte
 	started    bool
 	done       bool
 	duration   time.Duration
@@ -48,7 +49,7 @@ func newSnmpWalkRootState(rootOid string) *snmpWalkRootState {
 		rootOid = ".1.3.6.1"
 	}
 	root := "." + strings.TrimPrefix(rootOid, ".")
-	return &snmpWalkRootState{root: root, last: root, values: make(map[string]string)}
+	return &snmpWalkRootState{root: root, last: root, values: make(map[string]string), octets: make(map[string][]byte)}
 }
 
 // snmpWalkRoots walks every root of one WALK query. SNMPv1 keeps the proven
@@ -269,7 +270,7 @@ func snmpWalkRoots(ctx context.Context, conn snmpQuerier, roots []string, v1 boo
 	errs := make([]snmpWalkRootError, 0, len(states))
 	for _, st := range states {
 		buckets = append(buckets, snmpResultBucket{
-			label: canonicalOID(st.root), values: st.values, completed: st.err == nil, duration: st.duration,
+			label: canonicalOID(st.root), values: st.values, octets: st.octets, completed: st.err == nil, duration: st.duration,
 		})
 		errs = append(errs, snmpWalkRootError{root: canonicalOID(st.root), err: st.err, noResponse: st.noResponse, elapsed: queryElapsed})
 	}
@@ -378,7 +379,7 @@ func (st *snmpWalkRootState) absorb(pdu gosnmp.SnmpPDU) (done, exact bool, err e
 			// The device answered the leaf itself: the value is already
 			// stored, so a follow-up GET could only repeat it.
 			if pdu.Type != gosnmp.NoSuchInstance {
-				snmpStorePDU(st.values, pdu)
+				snmpStorePDUPair(st.values, st.octets, pdu)
 			}
 			return true, false, nil
 		}
@@ -390,7 +391,7 @@ func (st *snmpWalkRootState) absorb(pdu gosnmp.SnmpPDU) (done, exact bool, err e
 	if !snmpOIDLess(st.last, pdu.Name) {
 		return true, false, fmt.Errorf("device answered a non-increasing OID %s after %s", canonicalOID(pdu.Name), canonicalOID(st.last))
 	}
-	snmpStorePDU(st.values, pdu)
+	snmpStorePDUPair(st.values, st.octets, pdu)
 	st.last = pdu.Name
 	return false, false, nil
 }
@@ -451,7 +452,7 @@ func exactRootsGet(conn snmpQuerier, batch []*snmpWalkRootState) error {
 		}
 		for _, pdu := range packet.Variables {
 			if st := byName[pdu.Name]; st != nil {
-				snmpStorePDU(st.values, pdu)
+				snmpStorePDUPair(st.values, st.octets, pdu)
 			}
 		}
 	case gosnmp.TooBig, gosnmp.NoSuchName:
@@ -485,12 +486,12 @@ func snmpWalkRootsV1(ctx context.Context, conn snmpQuerier, roots []string, stat
 		results, err := snmpWalkV1(ctx, conn, root)
 		st.duration = time.Since(started)
 		for _, pdu := range results {
-			snmpStorePDU(st.values, pdu)
+			snmpStorePDUPair(st.values, st.octets, pdu)
 		}
 		st.err = err
 		st.noResponse = err != nil && isSNMPTimeout(err)
 		buckets = append(buckets, snmpResultBucket{
-			label: canonicalOID(st.root), values: st.values, completed: st.err == nil, duration: st.duration,
+			label: canonicalOID(st.root), values: st.values, octets: st.octets, completed: st.err == nil, duration: st.duration,
 		})
 		errs = append(errs, snmpWalkRootError{root: canonicalOID(st.root), err: st.err, noResponse: st.noResponse, elapsed: st.duration})
 		if err != nil {
@@ -500,12 +501,16 @@ func snmpWalkRootsV1(ctx context.Context, conn snmpQuerier, roots []string, stat
 	return buckets, errs
 }
 
-// snmpStorePDU writes one usable walk binding straight into the bucket map.
-// Unusable bindings (Null, NoSuchObject, NoSuchInstance, EndOfMibView) never
-// become map traffic.
-func snmpStorePDU(into map[string]string, pdu gosnmp.SnmpPDU) {
-	if snmpValueUsable(pdu) {
-		into[canonicalOID(pdu.Name)] = snmpValueToString(pdu)
+// snmpStorePDUPair writes one usable walk binding into the text map and its
+// raw OCTET STRING/Opaque bytes into the parallel octet map.
+func snmpStorePDUPair(values map[string]string, octets map[string][]byte, pdu gosnmp.SnmpPDU) {
+	if !snmpValueUsable(pdu) {
+		return
+	}
+	name := canonicalOID(pdu.Name)
+	values[name] = snmpValueToString(pdu)
+	if raw, ok := snmpValueRawOctets(pdu); ok {
+		octets[name] = raw
 	}
 }
 
@@ -521,7 +526,11 @@ func (q *snmpJobQuerier) responded() bool { return q.observation.responded }
 // batch is retried in halves. The largest successful half size is remembered
 // per device, so later ticks start at the size the link actually delivers.
 func snmpGetWithRecovery(ctx context.Context, conn snmpQuerier, dev *pb.SnmpDevice, state *snmpDeviceState, oids []string, into map[string]string) (int, error) {
-	absent, err := snmpGetInto(conn, dev, state, oids, into)
+	return snmpGetWithRecoveryOctets(ctx, conn, dev, state, oids, into, nil)
+}
+
+func snmpGetWithRecoveryOctets(ctx context.Context, conn snmpQuerier, dev *pb.SnmpDevice, state *snmpDeviceState, oids []string, into map[string]string, octets map[string][]byte) (int, error) {
+	absent, err := snmpGetIntoOctets(conn, dev, state, oids, into, octets)
 	if err == nil {
 		if state != nil {
 			state.noteGetBatchOK()
@@ -541,13 +550,13 @@ func snmpGetWithRecovery(ctx context.Context, conn snmpQuerier, dev *pb.SnmpDevi
 	}
 
 	mid := len(oids) / 2
-	loAbsent, loErr := snmpGetWithRecovery(ctx, conn, dev, state, oids[:mid], into)
+	loAbsent, loErr := snmpGetWithRecoveryOctets(ctx, conn, dev, state, oids[:mid], into, octets)
 	if loErr != nil {
 		// The first zero-response half ends recovery: the remaining half
 		// would wait through the same silence (A3).
 		return absent + loAbsent, loErr
 	}
-	hiAbsent, hiErr := snmpGetWithRecovery(ctx, conn, dev, state, oids[mid:], into)
+	hiAbsent, hiErr := snmpGetWithRecoveryOctets(ctx, conn, dev, state, oids[mid:], into, octets)
 	if loErr == nil && hiErr == nil && state != nil {
 		state.rememberGETSize(mid)
 	}

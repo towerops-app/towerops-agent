@@ -646,6 +646,7 @@ func (s *session) join(token string) error {
 		// confirmed application capabilities only select raw protobuf lanes.
 		s.resultBatches = s.hasCapability(capabilityResultBatch)
 		s.inventoryUpdates = s.hasCapability(capabilityInventoryUpdate)
+		snmpOctetsEnabled.Store(s.hasCapability(capabilitySNMPOctets))
 		slog.Info("channel joined",
 			"capabilities", len(capabilities))
 		return nil
@@ -1461,6 +1462,8 @@ func (s *session) heartbeat() *pb.AgentHeartbeat {
 		// The server only dispatches THROUGHPUT_TEST to agents that advertise
 		// this flag; results arrive on "throughput_test_result".
 		SupportsThroughputTest: true,
+		// The server gates optional UBNT_DISCOVERY dispatch on this flag.
+		SupportsUbntDiscovery: true,
 	}
 
 	// Load telemetry (C6): one consistent snapshot of the process counters,
@@ -2053,18 +2056,18 @@ func reportOneShotRejection(ctx context.Context, out *resultQueue, event string)
 // reportInventoryRejection) whose protobuf payload failed to decode (issue
 // #2755). One-shot frames use reportOneShotRejection instead.
 // `inventory_rejection` marks the refusal as a schedule rejection — an
-// authoritative "jobs" or "check_jobs" frame the agent could not accept —
-// so the server records it and the applied-revision lag stays attributable
-// to a cause instead of a silent drop.
+// authoritative "jobs", "check_jobs" or "inventory_update" frame the agent
+// could not accept — so the server records it and the applied-revision lag
+// stays attributable to a cause instead of a silent drop.
 func reportPayloadRejection(ctx context.Context, out *resultQueue, event string) {
 	reportInventoryRejection(ctx, out, event, "Rejected malformed or oversized "+event+" payload")
 }
 
 // reportInventoryRejection reports a refused inventory frame — an
-// authoritative "jobs" or "check_jobs" push the agent could not accept,
-// either because the self-update drain stopped submissions or because its
-// payload failed to decode. The frame name rides both the error notice
-// and the heartbeat so the server can re-push the schedule.
+// authoritative "jobs", "check_jobs" or "inventory_update" push the agent
+// could not accept, either because the self-update drain stopped submissions
+// or because its payload failed to decode. The frame name rides both the
+// error notice and the heartbeat so the server can re-push the schedule.
 func reportInventoryRejection(ctx context.Context, out *resultQueue, event, message string) {
 	frame := newAgentError("", "", message)
 	frame.InventoryRejection = event

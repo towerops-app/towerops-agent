@@ -1449,20 +1449,18 @@ func TestPropDevParsePingSeries(t *testing.T) {
 		if err != nil || replies != min(marked, count) || replies < 1 || replies > count {
 			t.Fatalf("parsePingSeries(%q, %d) = (%d, %v), want %d replies", output, count, replies, err, min(marked, count))
 		}
-		// The first RTT comes from the first time= reply, in the order
-		// the replies arrived, unless a time< reply came first.
-		firstMarked := ""
+		// The round latency is the mean over every marked reply; malformed
+		// measurements and time< replies contribute zero just like production.
+		sum := 0.0
 		for _, l := range lines {
 			if strings.Contains(l, "time=") || strings.Contains(l, "time<") {
-				firstMarked = l
-				break
+				if value, parseErr := parsePingTime(l); parseErr == nil {
+					sum += value
+				}
 			}
 		}
-		if strings.Contains(firstMarked, "time=") {
-			want, _ := parsePingTime(firstTimed)
-			if rtt != want {
-				t.Fatalf("first RTT %v, want %v from %q", rtt, want, firstTimed)
-			}
+		if want := sum / float64(marked); rtt != want {
+			t.Fatalf("mean RTT %v, want %v", rtt, want)
 		}
 		if rtt < 0 {
 			t.Fatalf("negative RTT %v", rtt)
@@ -1601,7 +1599,7 @@ func TestPropDevPingRoundModel(t *testing.T) {
 		ok := rapid.SliceOfN(rapid.Bool(), pingProbeCount, pingProbeCount).Draw(t, "ok")
 		rttUs := rapid.SliceOfN(rapid.Int64Range(0, 5_000_000), pingProbeCount, pingProbeCount).Draw(t, "rttUs")
 		order := rapid.Permutation([]int{0, 1, 2}).Draw(t, "order")
-		var firstOK = -1
+		var rttSumMs float64
 		replies := 0
 		for _, idx := range order {
 			if rapid.Bool().Draw(t, fmt.Sprintf("stray%d", idx)) {
@@ -1612,9 +1610,7 @@ func TestPropDevPingRoundModel(t *testing.T) {
 				reply.err = errors.New("propdev unreachable")
 			} else {
 				replies++
-				if firstOK < 0 {
-					firstOK = idx
-				}
+				rttSumMs += float64(rttUs[idx]) / 1000
 			}
 			e.handleReply(pingSocketEvent{w: waiters[idx], reply: reply})
 			// A duplicate delivery for the same waiter is ignored.
@@ -1630,7 +1626,7 @@ func TestPropDevPingRoundModel(t *testing.T) {
 		}
 		result := propDevReceiveMonitoring(t, out)
 		wantLoss := float64(pingProbeCount-replies) * 100 / pingProbeCount
-		if result.PacketLossPercent != wantLoss || result.DeviceId != deviceID {
+		if result.GetPacketLossPercent() != wantLoss || result.DeviceId != deviceID {
 			t.Fatalf("result %+v, want loss %v", result, wantLoss)
 		}
 		if replies == 0 {
@@ -1638,7 +1634,7 @@ func TestPropDevPingRoundModel(t *testing.T) {
 				t.Fatalf("all-loss round = %+v", result)
 			}
 		} else {
-			wantRTT := float64(rttUs[firstOK]) / 1000
+			wantRTT := rttSumMs / float64(replies)
 			if result.Status != "success" || result.ResponseTimeMs != wantRTT {
 				t.Fatalf("result %+v, want success with RTT %v", result, wantRTT)
 			}

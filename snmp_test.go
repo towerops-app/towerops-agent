@@ -11,6 +11,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -89,6 +90,40 @@ func TestSnmpResultFrameDurations(t *testing.T) {
 			t.Fatalf("unmeasured frames = %v", frames)
 		}
 	})
+}
+
+func TestSnmpOctetsFollowNegotiatedCapability(t *testing.T) {
+	previous := snmpOctetsEnabled.Load()
+	t.Cleanup(func() { snmpOctetsEnabled.Store(previous) })
+
+	raw := []byte{0x24, 0x5a, 0x4c, 0x41, 0x42}
+	pdu := gosnmp.SnmpPDU{Name: ".1.3.6.1.2.1.2.2.1.6.7", Type: gosnmp.OctetString, Value: raw}
+	values := make(map[string]string)
+	octets := make(map[string][]byte)
+	snmpStorePDUPair(values, octets, pdu)
+	key := canonicalOID(pdu.Name)
+	if got := octets[key]; string(got) != string(raw) {
+		t.Fatalf("collected octets = %x, want %x", got, raw)
+	}
+	if values[key] != formatHex(raw) {
+		t.Fatalf("ifPhysAddress text = %q, want hex rendering", values[key])
+	}
+
+	bucket := snmpResultBucket{label: "1.3.6.1.2.1.2", values: values, octets: octets, completed: true}
+	snmpOctetsEnabled.Store(false)
+	frames := buildSnmpResultFrames(&pb.AgentJob{JobType: pb.JobType_POLL}, []snmpResultBucket{bucket}, false)
+	if len(frames[0].OidOctets) != 0 {
+		t.Fatalf("unnegotiated frame carried octets: %v", frames[0].OidOctets)
+	}
+
+	snmpOctetsEnabled.Store(true)
+	frames = buildSnmpResultFrames(&pb.AgentJob{JobType: pb.JobType_POLL}, []snmpResultBucket{bucket}, false)
+	if got := frames[0].OidOctets[key]; string(got) != string(raw) {
+		t.Fatalf("frame octets = %x, want %x", got, raw)
+	}
+	if frames[0].OidValues[key] != values[key] {
+		t.Fatalf("frame text value = %q, want %q", frames[0].OidValues[key], values[key])
+	}
 }
 
 func TestSnmpDurationMillis(t *testing.T) {
@@ -706,6 +741,33 @@ func TestSnmpValueToString(t *testing.T) {
 				Value: []byte("Hello!"),
 			},
 			want: "48:65:6c:6c:6f:21",
+		},
+		{
+			name: "printable arp physical address",
+			pdu: gosnmp.SnmpPDU{
+				Name:  "." + oidIPNetToMediaPhysAddress + ".1.192.0.2.1",
+				Type:  gosnmp.OctetString,
+				Value: []byte("$ZLABC"),
+			},
+			want: "24:5a:4c:41:42:43",
+		},
+		{
+			name: "printable ndp physical address",
+			pdu: gosnmp.SnmpPDU{
+				Name:  "." + oidIPNetToPhysicalPhysAddress + ".1.2.16",
+				Type:  gosnmp.OctetString,
+				Value: []byte("$ZLABC"),
+			},
+			want: "24:5a:4c:41:42:43",
+		},
+		{
+			name: "printable bridge address",
+			pdu: gosnmp.SnmpPDU{
+				Name:  "." + oidDot1dBaseBridgeAddressInstance,
+				Type:  gosnmp.OctetString,
+				Value: []byte("$ZLABC"),
+			},
+			want: "24:5a:4c:41:42:43",
 		},
 		{
 			name: "delete control byte",
@@ -1983,6 +2045,25 @@ func probeSystemPacket() *gosnmp.SnmpPacket {
 	}
 }
 
+type cancelOnErrCallContext struct {
+	context.Context
+	cancel context.CancelFunc
+	mu     sync.Mutex
+	calls  int
+	target int
+}
+
+func (c *cancelOnErrCallContext) Err() error {
+	c.mu.Lock()
+	c.calls++
+	fire := c.calls == c.target
+	c.mu.Unlock()
+	if fire {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
 func TestExecuteCredentialProbe(t *testing.T) {
 	t.Run("nil probe", func(t *testing.T) {
 		out := newResultQueue(1)
@@ -2011,14 +2092,14 @@ func TestExecuteCredentialProbe(t *testing.T) {
 		}
 	})
 
-	t.Run("second candidate answers", func(t *testing.T) {
+	t.Run("two failing candidates then one answers once each", func(t *testing.T) {
 		orig := snmpDial
 		defer func() { snmpDial = orig }()
 
 		var dialed []string
 		snmpDial = func(_ context.Context, job *pb.AgentJob) (snmpQuerier, func(), error) {
 			dialed = append(dialed, job.SnmpDevice.Community)
-			if job.SnmpDevice.Community == "bad" {
+			if job.SnmpDevice.Community != "good" {
 				return nil, nil, fmt.Errorf("connection refused")
 			}
 			return &mockSnmpQuerier{
@@ -2034,17 +2115,15 @@ func TestExecuteCredentialProbe(t *testing.T) {
 			CredentialProbe: &pb.CredentialProbe{
 				Candidates: []*pb.SnmpDevice{
 					{Ip: "10.0.0.9", Community: "bad", Version: "2c"},
+					{Ip: "10.0.0.9", Community: "also-bad", Version: "2c"},
 					{Ip: "10.0.0.9", Community: "good", Version: "2c"},
-					{Ip: "10.0.0.9", Community: "never-tried", Version: "2c"},
 				},
-				StopOnFirstSuccess: true,
-				AttemptTimeoutMs:   5000,
 			},
 		}, out)
 
 		result := decodeQueuedResult[*pb.CredentialProbeResult](t, (<-out.items))
-		if result.MatchedIndex != 1 {
-			t.Fatalf("MatchedIndex = %d, want 1", result.MatchedIndex)
+		if result.MatchedIndex != 2 {
+			t.Fatalf("MatchedIndex = %d, want 2", result.MatchedIndex)
 		}
 		if result.SysObjectId != "1.3.6.1.4.1.9.1.1234" {
 			t.Errorf("SysObjectId = %q", result.SysObjectId)
@@ -2058,8 +2137,8 @@ func TestExecuteCredentialProbe(t *testing.T) {
 		if result.ErrorMessage != "" {
 			t.Errorf("ErrorMessage = %q, want empty on match", result.ErrorMessage)
 		}
-		if len(dialed) != 2 {
-			t.Errorf("dialed %d candidates, want 2 (stop on first success)", len(dialed))
+		if len(dialed) != 3 {
+			t.Errorf("dialed %d candidates, want 3 (each once, stop on first success)", len(dialed))
 		}
 	})
 
@@ -2090,7 +2169,6 @@ func TestExecuteCredentialProbe(t *testing.T) {
 					{Ip: "10.0.0.9", Community: "get-error", Version: "2c"},
 					{Ip: "10.0.0.9", Community: "status-error", Version: "2c"},
 				},
-				StopOnFirstSuccess: true,
 			},
 		}, out)
 
@@ -2103,43 +2181,7 @@ func TestExecuteCredentialProbe(t *testing.T) {
 		}
 	})
 
-	t.Run("retries then succeeds", func(t *testing.T) {
-		orig := snmpDial
-		defer func() { snmpDial = orig }()
-
-		calls := 0
-		snmpDial = func(_ context.Context, job *pb.AgentJob) (snmpQuerier, func(), error) {
-			calls++
-			if calls == 1 {
-				return nil, nil, fmt.Errorf("flaky")
-			}
-			return &mockSnmpQuerier{
-				getFunc: func(_ []string) (*gosnmp.SnmpPacket, error) {
-					return probeSystemPacket(), nil
-				},
-			}, func() {}, nil
-		}
-
-		out := newResultQueue(1)
-		executeCredentialProbe(context.Background(), &pb.AgentJob{
-			JobId: "p-retry",
-			CredentialProbe: &pb.CredentialProbe{
-				Candidates:         []*pb.SnmpDevice{{Ip: "10.0.0.9", Community: "good", Version: "2c"}},
-				StopOnFirstSuccess: true,
-				AttemptRetries:     1,
-			},
-		}, out)
-
-		result := decodeQueuedResult[*pb.CredentialProbeResult](t, (<-out.items))
-		if result.MatchedIndex != 0 {
-			t.Fatalf("MatchedIndex = %d, want 0 after retry", result.MatchedIndex)
-		}
-		if calls != 2 {
-			t.Errorf("dial calls = %d, want 2", calls)
-		}
-	})
-
-	t.Run("cancelled during inter-attempt delay", func(t *testing.T) {
+	t.Run("cancelled probe stops before the next candidate", func(t *testing.T) {
 		orig := snmpDial
 		defer func() { snmpDial = orig }()
 
@@ -2157,25 +2199,52 @@ func TestExecuteCredentialProbe(t *testing.T) {
 			executeCredentialProbe(ctx, &pb.AgentJob{
 				JobId: "p-cancel",
 				CredentialProbe: &pb.CredentialProbe{
-					Candidates:          []*pb.SnmpDevice{{Ip: "10.0.0.9", Community: "x", Version: "2c"}},
-					AttemptRetries:      5,
-					InterAttemptDelayMs: 60_000,
-					StopOnFirstSuccess:  true,
+					Candidates: []*pb.SnmpDevice{
+						{Ip: "10.0.0.9", Community: "x", Version: "2c"},
+						{Ip: "10.0.0.9", Community: "y", Version: "2c"},
+					},
 				},
 			}, out)
 		}()
 
 		<-dialed
-		// Let the probe reach the inter-attempt delay before cancelling: cancelling
-		// while the dial error is still unwinding trips the ctx.Err() check
-		// instead of the delay return this test targets.
-		time.Sleep(50 * time.Millisecond)
 		cancel()
 		select {
 		case <-done:
 		case <-time.After(2 * time.Second):
 			t.Fatal("probe did not stop after cancellation during delay")
 		}
+		select {
+		case o := <-out.items:
+			t.Fatalf("cancelled probe queued result %q", o.event)
+		default:
+		}
+	})
+
+	t.Run("cancelled during inter-candidate pacing", func(t *testing.T) {
+		orig := snmpDial
+		defer func() { snmpDial = orig }()
+		snmpDial = func(_ context.Context, job *pb.AgentJob) (snmpQuerier, func(), error) {
+			return nil, nil, fmt.Errorf("refused")
+		}
+
+		base, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		// Err is consulted on the first candidate, after its failure, at the
+		// top of the second iteration, and immediately after the pacing wait.
+		// Cancelling on the fourth consultation deterministically exercises the
+		// post-jitter cancellation branch.
+		ctx := &cancelOnErrCallContext{Context: base, cancel: cancel, target: 4}
+		out := newResultQueue(1)
+		executeCredentialProbe(ctx, &pb.AgentJob{
+			JobId: "p-cancel-paced",
+			CredentialProbe: &pb.CredentialProbe{
+				Candidates: []*pb.SnmpDevice{
+					{Ip: "10.0.0.9", Community: "x", Version: "2c"},
+					{Ip: "10.0.0.9", Community: "y", Version: "2c"},
+				},
+			},
+		}, out)
 		select {
 		case o := <-out.items:
 			t.Fatalf("cancelled probe queued result %q", o.event)
@@ -2199,68 +2268,6 @@ func TestExecuteCredentialProbe(t *testing.T) {
 		case o := <-out.items:
 			t.Fatalf("pre-cancelled probe queued result %q", o.event)
 		default:
-		}
-	})
-
-	t.Run("retries capped", func(t *testing.T) {
-		orig := snmpDial
-		defer func() { snmpDial = orig }()
-
-		calls := 0
-		snmpDial = func(_ context.Context, job *pb.AgentJob) (snmpQuerier, func(), error) {
-			calls++
-			return nil, nil, fmt.Errorf("refused")
-		}
-
-		out := newResultQueue(1)
-		executeCredentialProbe(context.Background(), &pb.AgentJob{
-			JobId: "p-cap",
-			CredentialProbe: &pb.CredentialProbe{
-				Candidates:     []*pb.SnmpDevice{{Ip: "10.0.0.9", Community: "x", Version: "2c"}},
-				AttemptRetries: 1000,
-			},
-		}, out)
-
-		result := decodeQueuedResult[*pb.CredentialProbeResult](t, (<-out.items))
-		if result.MatchedIndex != -1 {
-			t.Fatalf("MatchedIndex = %d, want -1", result.MatchedIndex)
-		}
-		if calls != 1+maxProbeAttemptRetries {
-			t.Errorf("dial calls = %d, want %d (capped retries)", calls, 1+maxProbeAttemptRetries)
-		}
-	})
-	t.Run("keeps probing after success when not stopping", func(t *testing.T) {
-		orig := snmpDial
-		defer func() { snmpDial = orig }()
-
-		var dialed []string
-		snmpDial = func(_ context.Context, job *pb.AgentJob) (snmpQuerier, func(), error) {
-			dialed = append(dialed, job.SnmpDevice.Community)
-			return &mockSnmpQuerier{
-				getFunc: func(_ []string) (*gosnmp.SnmpPacket, error) {
-					return probeSystemPacket(), nil
-				},
-			}, func() {}, nil
-		}
-
-		out := newResultQueue(1)
-		executeCredentialProbe(context.Background(), &pb.AgentJob{
-			JobId: "p-all",
-			CredentialProbe: &pb.CredentialProbe{
-				Candidates: []*pb.SnmpDevice{
-					{Ip: "10.0.0.9", Community: "first", Version: "2c"},
-					{Ip: "10.0.0.9", Community: "second", Version: "2c"},
-				},
-				StopOnFirstSuccess: false,
-			},
-		}, out)
-
-		result := decodeQueuedResult[*pb.CredentialProbeResult](t, (<-out.items))
-		if result.MatchedIndex != 0 {
-			t.Errorf("MatchedIndex = %d, want first match 0", result.MatchedIndex)
-		}
-		if len(dialed) != 2 {
-			t.Errorf("dialed %d candidates, want all 2 probed", len(dialed))
 		}
 	})
 

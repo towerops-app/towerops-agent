@@ -603,7 +603,7 @@ func (e *errICMPUnavailable) Unwrap() error { return e.err }
 // covers the final reply's wait; the parent context carries the job's own
 // deadline so the round cannot outlive its configured timeout. It is a
 // variable so tests can substitute a stub for the subprocess.
-var execPingSeries = func(parent context.Context, ip string, count, timeoutMs int) (replies int, firstRTT float64, err error) {
+var execPingSeries = func(parent context.Context, ip string, count, timeoutMs int) (replies int, meanRTT float64, err error) {
 	parsedIP := net.ParseIP(ip)
 	if parsedIP == nil {
 		return 0, 0, fmt.Errorf("invalid IP address: %s", ip)
@@ -641,29 +641,30 @@ var execPingSeries = func(parent context.Context, ip string, count, timeoutMs in
 // counted; only reply lines match those markers.
 func parsePingSeries(output string, count int) (int, float64, error) {
 	replies := 0
-	var firstRTT float64
+	var rttSum float64
 	for _, line := range strings.Split(output, "\n") {
 		if idx := strings.Index(line, "time="); idx >= 0 {
 			replies++
-			if replies == 1 {
-				timeStr := line[idx+5:]
-				end := strings.Index(timeStr, " ms")
-				if end < 0 {
-					end = strings.IndexByte(timeStr, ' ')
-				}
-				if end < 0 {
-					end = len(timeStr)
-				}
-				firstRTT, _ = strconv.ParseFloat(timeStr[:end], 64)
+			timeStr := line[idx+5:]
+			end := strings.Index(timeStr, " ms")
+			if end < 0 {
+				end = strings.IndexByte(timeStr, ' ')
 			}
+			if end < 0 {
+				end = len(timeStr)
+			}
+			rtt, _ := strconv.ParseFloat(timeStr[:end], 64)
+			rttSum += rtt
 			continue
 		}
 		if strings.Contains(line, "time<") {
+			// A sub-millisecond reply is still an answered probe; its
+			// contribution to the mean is effectively zero.
 			replies++
 		}
 	}
 	if replies > 0 {
-		return min(replies, count), firstRTT, nil
+		return min(replies, count), rttSum / float64(replies), nil
 	}
 	return 0, 0, fmt.Errorf("no replies in ping output")
 }

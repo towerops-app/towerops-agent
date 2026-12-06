@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/towerops-app/towerops-agent/pb"
 	"google.golang.org/protobuf/proto"
@@ -19,7 +20,13 @@ const (
 	capabilityInventoryUpdate = "inventory_update_v1"
 	capabilityResultBatch     = "result_batch_v1"
 	capabilityResultAck       = "result_ack_v1"
+	capabilitySNMPOctets      = "snmp_octets_v1"
 )
+
+// snmpOctetsEnabled records whether the joined server confirmed raw OCTET
+// STRING lanes. Jobs keep running across reconnects, so collection reads the
+// latest negotiation rather than capturing a session pointer.
+var snmpOctetsEnabled atomic.Bool
 
 // inventoryCapabilities is the canonical agent capability list: exactly the
 // tokens the server implements and confirms. The inventory capacity signal
@@ -32,6 +39,7 @@ func inventoryCapabilities() []string {
 		capabilityInventoryUpdate,
 		capabilityResultBatch,
 		capabilityResultAck,
+		capabilitySNMPOctets,
 	}
 }
 

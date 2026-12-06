@@ -77,7 +77,61 @@ type scheduleSpec struct {
 	// submit carries the tick's planned instant so the executor-start lag
 	// sample can include the gate and pool queue waits, not just the
 	// scheduler wake-up (issue 201).
-	submit func(context.Context, time.Time, func()) bool
+	submit     func(context.Context, time.Time, func()) bool
+	checkState *checkRetryState
+}
+
+// checkRetryState carries the consecutive-failure/recovery position of one
+// scheduled service check. It is nil for SNMP/device jobs, whose cadence is
+// result-independent.
+type checkRetryState struct {
+	mu             sync.Mutex
+	consecutiveBad int
+	recovering     int
+}
+
+func maxOne(v uint32) int {
+	return max(int(v), 1)
+}
+
+// recordStatus advances the failure/recovery counters from one check result.
+func (st *checkRetryState) recordStatus(check *pb.Check, status uint32) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	maxAttempts := maxOne(check.MaxCheckAttempts)
+	recoveryAttempts := maxOne(check.RecoveryAttempts)
+	if status != checkOK {
+		st.consecutiveBad++
+		st.recovering = 0
+		return
+	}
+	if st.consecutiveBad >= maxAttempts {
+		st.recovering++
+		if st.recovering >= recoveryAttempts {
+			st.consecutiveBad = 0
+			st.recovering = 0
+		}
+		return
+	}
+	st.consecutiveBad = 0
+	st.recovering = 0
+}
+
+// retryDelay reports whether the last result leaves the check in its fast
+// confirmation or recovery cadence.
+func (st *checkRetryState) retryDelay(check *pb.Check) (time.Duration, bool) {
+	if check.RetryIntervalSeconds == 0 {
+		return 0, false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.recovering > 0 && st.recovering < maxOne(check.RecoveryAttempts) {
+		return interval(check.RetryIntervalSeconds), true
+	}
+	if st.consecutiveBad > 0 && st.consecutiveBad < maxOne(check.MaxCheckAttempts) {
+		return interval(check.RetryIntervalSeconds), true
+	}
+	return 0, false
 }
 
 type scheduleEntry struct {
@@ -169,7 +223,8 @@ func jobSpecs(jobs []*pb.AgentJob, pools *jobPools, out *resultQueue) []schedule
 	return specs
 }
 
-// checkSpecs builds the scheduler specification for every valid service check.
+// checkSpecs builds schedule specs for service checks, dropping any without a
+// stable id. Each spec owns a fresh retry state that its result callback feeds.
 func checkSpecs(checks []*pb.Check, pools *jobPools, out *resultQueue) []scheduleSpec {
 	specs := make([]scheduleSpec, 0, len(checks))
 	for _, check := range checks {
@@ -177,13 +232,17 @@ func checkSpecs(checks []*pb.Check, pools *jobPools, out *resultQueue) []schedul
 			slog.Error("recurring check dropped, stable check ID is required")
 			continue
 		}
+		state := &checkRetryState{}
 		specs = append(specs, scheduleSpec{
 			id:       check.Id,
 			interval: interval(check.IntervalSeconds),
 			payload:  check,
 			submit: func(ctx context.Context, planned time.Time, done func()) bool {
-				return submitCheck(ctx, check, pools, out, done, true, planned)
+				return submitCheckReport(ctx, check, pools, out, done, true, planned, func(status uint32) {
+					state.recordStatus(check, status)
+				})
 			},
+			checkState: state,
 		})
 	}
 	return specs
@@ -537,6 +596,38 @@ func (s *recurringScheduler) run(ctx context.Context, entry *scheduleEntry) {
 		planned = planned.Add(phaseInterval)
 	}
 
+	retryPhase := false
+	var retryWait time.Duration
+	replanAfterTick := func() {
+		if spec.checkState == nil {
+			return
+		}
+		check, ok := spec.payload.(*pb.Check)
+		if !ok {
+			return
+		}
+		if retry, yes := spec.checkState.retryDelay(check); yes {
+			retryPhase = true
+			retryWait = retry
+			if wall {
+				planned = s.now().Add(retry)
+			}
+			return
+		}
+		if retryPhase {
+			retryPhase = false
+			retryWait = 0
+			if wall {
+				now := s.now()
+				wait := wallClockPhaseDelay(spec.id, phaseInterval, now)
+				if wait == 0 {
+					wait = phaseInterval
+				}
+				planned = now.Add(wait)
+			}
+		}
+	}
+
 	for {
 		// A paused scheduler starts no tick; the entry parks until cancelAll,
 		// but a tick already running still finishes and delivers its result.
@@ -554,7 +645,11 @@ func (s *recurringScheduler) run(ctx context.Context, entry *scheduleEntry) {
 			wait = max(wait, 0)
 			timer = s.clock.NewTimer(wait)
 		} else {
-			timer = s.clock.NewTimer(phaseInterval)
+			wait := phaseInterval
+			if retryPhase && retryWait > 0 {
+				wait = retryWait
+			}
+			timer = s.clock.NewTimer(wait)
 		}
 		// Hold the phase instant until the timer fires, but drop the active
 		// marker as soon as the running tick finishes so the next phase runs
@@ -576,6 +671,7 @@ func (s *recurringScheduler) run(ctx context.Context, entry *scheduleEntry) {
 			// fires.
 			timer.Stop()
 			active = nil
+			replanAfterTick()
 			continue
 		case <-timer.C():
 			timer.Stop()
@@ -589,13 +685,13 @@ func (s *recurringScheduler) run(ctx context.Context, entry *scheduleEntry) {
 			// of a full interval: the work for this phase is at least that
 			// late (issue 201).
 			processMetrics.skippedTicks.Add(1)
-			if wall {
+			if wall && !retryPhase {
 				processMetrics.recordScheduleLag(phaseInterval)
 				planned = planned.Add(phaseInterval)
 			}
 		} else {
 			startTick()
-			if wall {
+			if wall && !retryPhase {
 				planned = planned.Add(phaseInterval)
 			}
 		}

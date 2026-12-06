@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/towerops-app/towerops-agent/pb"
+	"google.golang.org/protobuf/proto"
 )
 
 type manualScheduleClock struct {
@@ -38,6 +39,13 @@ func (c *manualScheduleClock) NewTimer(interval time.Duration) scheduleTimer {
 
 func (t *manualScheduleTimer) C() <-chan time.Time { return t.ch }
 func (t *manualScheduleTimer) Stop() bool          { return true }
+
+type manualWallScheduleClock struct {
+	*manualScheduleClock
+	now time.Time
+}
+
+func (c *manualWallScheduleClock) Now() time.Time { return c.now }
 
 type scheduleInvocation struct {
 	ctx  context.Context
@@ -638,5 +646,209 @@ func TestRecurringSchedulerChangedPayloadRunsImmediately(t *testing.T) {
 	scheduler.cancelAll()
 	if !scheduler.wait(time.Second) {
 		t.Fatal("scheduler did not stop")
+	}
+}
+
+func TestRecurringSchedulerServiceCheckRetryAndRecoveryCadence(t *testing.T) {
+	clock := newManualScheduleClock()
+	scheduler := newRecurringScheduler(context.Background(), clock)
+	runs := make(chan scheduleInvocation, 8)
+	check := &pb.Check{
+		Id:                   "check-daily",
+		CheckType:            "http",
+		IntervalSeconds:      86400,
+		RetryIntervalSeconds: 60,
+		MaxCheckAttempts:     3,
+		RecoveryAttempts:     2,
+	}
+	state := &checkRetryState{}
+	spec := testScheduleSpec(check.Id, check.CheckType, 24*time.Hour, runs)
+	spec.payload = check
+	spec.checkState = state
+
+	scheduler.replace(&scheduler.checks, []scheduleSpec{spec})
+	fireFirstTickDelay(t, clock, 24*time.Hour)
+
+	finishRun := func(status uint32) manualTimerRequest {
+		run := nextInvocation(t, runs)
+		state.recordStatus(check, status)
+		<-clock.requests
+		close(run.done)
+		return nextManualTimer(t, clock)
+	}
+	fireAndFinish := func(timer manualTimerRequest, status uint32) manualTimerRequest {
+		fireManualTimer(t, timer.timer)
+		return finishRun(status)
+	}
+
+	// Two unconfirmed failures re-run at the retry interval; the third
+	// confirms the problem and returns to the normal daily cadence.
+	timer := finishRun(1)
+	if timer.interval != time.Minute {
+		t.Fatalf("first failure timer = %s, want 1m retry", timer.interval)
+	}
+	timer = fireAndFinish(timer, 1)
+	if timer.interval != time.Minute {
+		t.Fatalf("second failure timer = %s, want 1m retry", timer.interval)
+	}
+	timer = fireAndFinish(timer, 1)
+	if timer.interval != 24*time.Hour {
+		t.Fatalf("confirmed failure timer = %s, want 24h interval", timer.interval)
+	}
+
+	// During recovery the first OK re-runs at the retry interval; the second
+	// consecutive OK confirms recovery and restores the daily cadence.
+	timer = fireAndFinish(timer, checkOK)
+	if timer.interval != time.Minute {
+		t.Fatalf("first recovery OK timer = %s, want 1m retry", timer.interval)
+	}
+	timer = fireAndFinish(timer, checkOK)
+	if timer.interval != 24*time.Hour {
+		t.Fatalf("confirmed recovery timer = %s, want 24h interval", timer.interval)
+	}
+
+	scheduler.cancelAll()
+	if !scheduler.wait(time.Second) {
+		t.Fatal("scheduler did not stop")
+	}
+}
+
+func TestCheckRetryStateResetAndDisabledRetry(t *testing.T) {
+	check := &pb.Check{MaxCheckAttempts: 3, RecoveryAttempts: 2}
+	state := &checkRetryState{consecutiveBad: 1, recovering: 0}
+	state.recordStatus(check, checkOK)
+	if state.consecutiveBad != 0 || state.recovering != 0 {
+		t.Fatalf("state after unconfirmed success = (%d, %d), want reset", state.consecutiveBad, state.recovering)
+	}
+	if _, ok := state.retryDelay(check); ok {
+		t.Fatal("retryDelay must be disabled when retry_interval_seconds is zero")
+	}
+}
+
+func TestReplaceChecksSubmitReportsStatus(t *testing.T) {
+	clock := newManualScheduleClock()
+	scheduler := newRecurringScheduler(context.Background(), clock)
+	pools := &jobPools{notices: make(chan outbound, 1)}
+	pools.stopAccepting.Store(true)
+	out := newResultQueue(1)
+	if !scheduler.replaceChecks([]*pb.Check{{Id: "check-submit", CheckType: "tcp", IntervalSeconds: 60}}, pools, out) {
+		t.Fatal("replaceChecks refused the initial check")
+	}
+	entry := scheduler.checks["check-submit"]
+	if entry == nil {
+		t.Fatal("check entry was not installed")
+	}
+	done := make(chan struct{})
+	if entry.spec.submit(context.Background(), time.Time{}, func() { close(done) }) {
+		t.Fatal("draining pools must refuse the check submission")
+	}
+	select {
+	case <-done:
+	default:
+		t.Fatal("refused submission must still call done")
+	}
+	scheduler.cancelAll()
+}
+
+func TestRecurringSchedulerWallRetryReplan(t *testing.T) {
+	const id = "wall-retry-check"
+	interval := time.Hour
+	base := time.Unix(0, int64(schedulePhase(id, interval)))
+	clock := &manualWallScheduleClock{manualScheduleClock: newManualScheduleClock(), now: base}
+	scheduler := newRecurringScheduler(context.Background(), clock)
+	runs := make(chan scheduleInvocation, 8)
+	check := &pb.Check{
+		Id:                   id,
+		CheckType:            "http",
+		IntervalSeconds:      3600,
+		RetryIntervalSeconds: 60,
+		MaxCheckAttempts:     3,
+		RecoveryAttempts:     2,
+	}
+	state := &checkRetryState{}
+	spec := testScheduleSpec(id, check.CheckType, interval, runs)
+	spec.payload = check
+	spec.checkState = state
+
+	scheduler.replace(&scheduler.checks, []scheduleSpec{spec})
+
+	// The phase-aligned clock makes the first tick immediate. A failure enters
+	// the retry phase and replans against wall time.
+	first := nextInvocation(t, runs)
+	// The first post-tick timer is created before the run finishes; discard it
+	// so the next request is the replanned retry timer.
+	_ = nextManualTimer(t, clock.manualScheduleClock)
+	state.recordStatus(check, 1)
+	close(first.done)
+	retryTimer := nextManualTimer(t, clock.manualScheduleClock)
+	if retryTimer.interval != time.Minute {
+		t.Fatalf("wall retry timer = %s, want 1m", retryTimer.interval)
+	}
+
+	// Ending the retry phase replans back onto the wall-clock grid. Keep the
+	// clock exactly on the phase so the zero-delay branch widens to a whole
+	// interval instead of scheduling a zero timer.
+	fireManualTimer(t, retryTimer.timer)
+	second := nextInvocation(t, runs)
+	// Discard the timer created while the retry tick is still active.
+	_ = nextManualTimer(t, clock.manualScheduleClock)
+	state.recordStatus(check, checkOK)
+	clock.now = time.Unix(0, int64(schedulePhase(id, interval)))
+	close(second.done)
+	intervalTimer := nextManualTimer(t, clock.manualScheduleClock)
+	if intervalTimer.interval != interval {
+		t.Fatalf("post-retry timer = %s, want %s", intervalTimer.interval, interval)
+	}
+
+	scheduler.cancelAll()
+	if !scheduler.wait(time.Second) {
+		t.Fatal("scheduler did not stop")
+	}
+}
+
+func TestRecurringSchedulerReplanSkipsNonCheckSpecs(t *testing.T) {
+	interval := time.Hour
+	for _, tc := range []struct {
+		name       string
+		checkState *checkRetryState
+		payload    proto.Message
+	}{
+		{name: "nil state", payload: &pb.Check{Id: "nil-state"}},
+		{name: "non-check payload", checkState: &checkRetryState{}, payload: &pb.AgentJob{JobId: "job"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := "replan-" + tc.name
+			base := time.Unix(0, int64(schedulePhase(id, interval)))
+			clock := &manualWallScheduleClock{manualScheduleClock: newManualScheduleClock(), now: base}
+			ctx, cancel := context.WithCancel(context.Background())
+			scheduler := newRecurringScheduler(ctx, clock)
+			entry := &scheduleEntry{
+				stopped:   make(chan struct{}),
+				immediate: true,
+				spec: scheduleSpec{
+					id:         id,
+					interval:   interval,
+					payload:    tc.payload,
+					checkState: tc.checkState,
+					submit: func(ctx context.Context, planned time.Time, done func()) bool {
+						done()
+						return true
+					},
+				},
+			}
+			scheduler.wg.Add(1)
+			go scheduler.run(ctx, entry)
+			// The first timer is armed while the tick runs. The second is
+			// armed only after the finished tick has gone through
+			// replanAfterTick, so cancelling earlier could skip the replan.
+			_ = nextManualTimer(t, clock.manualScheduleClock)
+			_ = nextManualTimer(t, clock.manualScheduleClock)
+			cancel()
+			select {
+			case <-entry.stopped:
+			case <-time.After(time.Second):
+				t.Fatal("entry did not stop")
+			}
+		})
 	}
 }
