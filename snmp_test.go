@@ -3763,3 +3763,17 @@ func TestSnmpResultTruncatedRootAfterPackedFrame(t *testing.T) {
 		t.Fatalf("truncated_roots = %v, want [1.3.6.1.2.1.4.22]", second.TruncatedRoots)
 	}
 }
+
+func TestSnmpOIDCompare(t *testing.T) {
+	if got := snmpOIDCompare(".1.3.6.1.2.1.1.1", ".1.3.6.1.2.1.1.2"); got != -1 {
+		t.Fatalf("snmpOIDCompare(less) = %d, want -1", got)
+	}
+	if got := snmpOIDCompare(".1.3.6.1.2.1.1.2", ".1.3.6.1.2.1.1.1"); got != 1 {
+		t.Fatalf("snmpOIDCompare(greater) = %d, want 1", got)
+	}
+	// Distinct map keys can still be the same OID when one carries a
+	// leading dot; the truncation sort must treat them as equal.
+	if got := snmpOIDCompare(".1.3.6.1.2.1.1.1", "1.3.6.1.2.1.1.1"); got != 0 {
+		t.Fatalf("snmpOIDCompare(dot-variant equal) = %d, want 0", got)
+	}
+}

@@ -536,16 +536,7 @@ func buildSnmpResultFrames(
 		for k := range bucket.values {
 			keys = append(keys, k)
 		}
-		slices.SortFunc(keys, func(a, b string) int {
-			switch {
-			case snmpOIDLess(a, b):
-				return -1
-			case snmpOIDLess(b, a):
-				return 1
-			default:
-				return 0
-			}
-		})
+		slices.SortFunc(keys, snmpOIDCompare)
 		dropped := 0
 		for _, k := range keys {
 			entry := oidEntrySize(k, bucket.values[k])
@@ -719,6 +710,19 @@ requestLoop:
 // arcs numerically. It guards the walk loop against devices that repeat or
 // wind back OIDs, which would otherwise never terminate. Arcs are scanned in
 // place: a walk over tens of thousands of varbinds allocates nothing here.
+// snmpOIDCompare orders OIDs for the deterministic truncation prefix;
+// keys that differ only by a leading dot are semantically equal.
+func snmpOIDCompare(a, b string) int {
+	switch {
+	case snmpOIDLess(a, b):
+		return -1
+	case snmpOIDLess(b, a):
+		return 1
+	default:
+		return 0
+	}
+}
+
 func snmpOIDLess(a, b string) bool {
 	ai, bi := 0, 0
 	if len(a) > 0 && a[0] == '.' {
