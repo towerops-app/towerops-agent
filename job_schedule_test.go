@@ -640,3 +640,67 @@ func TestRecurringSchedulerChangedPayloadRunsImmediately(t *testing.T) {
 		t.Fatal("scheduler did not stop")
 	}
 }
+
+func TestRecurringSchedulerServiceCheckRetryAndRecoveryCadence(t *testing.T) {
+	clock := newManualScheduleClock()
+	scheduler := newRecurringScheduler(context.Background(), clock)
+	runs := make(chan scheduleInvocation, 8)
+	check := &pb.Check{
+		Id:                   "check-daily",
+		CheckType:            "http",
+		IntervalSeconds:      86400,
+		RetryIntervalSeconds: 60,
+		MaxCheckAttempts:     3,
+		RecoveryAttempts:     2,
+	}
+	state := &checkRetryState{}
+	spec := testScheduleSpec(check.Id, check.CheckType, 24*time.Hour, runs)
+	spec.payload = check
+	spec.checkState = state
+
+	scheduler.replace(&scheduler.checks, []scheduleSpec{spec})
+	fireFirstTickDelay(t, clock, 24*time.Hour)
+
+	finishRun := func(status uint32) manualTimerRequest {
+		run := nextInvocation(t, runs)
+		state.recordStatus(check, status)
+		<-clock.requests
+		close(run.done)
+		return nextManualTimer(t, clock)
+	}
+	fireAndFinish := func(timer manualTimerRequest, status uint32) manualTimerRequest {
+		fireManualTimer(t, timer.timer)
+		return finishRun(status)
+	}
+
+	// Two unconfirmed failures re-run at the retry interval; the third
+	// confirms the problem and returns to the normal daily cadence.
+	timer := finishRun(1)
+	if timer.interval != time.Minute {
+		t.Fatalf("first failure timer = %s, want 1m retry", timer.interval)
+	}
+	timer = fireAndFinish(timer, 1)
+	if timer.interval != time.Minute {
+		t.Fatalf("second failure timer = %s, want 1m retry", timer.interval)
+	}
+	timer = fireAndFinish(timer, 1)
+	if timer.interval != 24*time.Hour {
+		t.Fatalf("confirmed failure timer = %s, want 24h interval", timer.interval)
+	}
+
+	// During recovery the first OK re-runs at the retry interval; the second
+	// consecutive OK confirms recovery and restores the daily cadence.
+	timer = fireAndFinish(timer, checkOK)
+	if timer.interval != time.Minute {
+		t.Fatalf("first recovery OK timer = %s, want 1m retry", timer.interval)
+	}
+	timer = fireAndFinish(timer, checkOK)
+	if timer.interval != 24*time.Hour {
+		t.Fatalf("confirmed recovery timer = %s, want 24h interval", timer.interval)
+	}
+
+	scheduler.cancelAll()
+	if !scheduler.wait(time.Second) {
+		t.Fatal("scheduler did not stop")
+	}
+}

@@ -604,24 +604,24 @@ func TestSnmpWalkAbsorbPaths(t *testing.T) {
 	}
 }
 
-func TestSnmpWalkFinishExact(t *testing.T) {
+func TestSnmpWalkExactRootsGetErrors(t *testing.T) {
 	st := newSnmpWalkRootState(".1.3.6.1.2.1.1.1.0")
 
 	// GET error records timeout-ness.
 	st.err = nil
-	st.finishExact(&mockSnmpQuerier{getFunc: func(oids []string) (*gosnmp.SnmpPacket, error) {
+	_ = exactRootsGet(&mockSnmpQuerier{getFunc: func(oids []string) (*gosnmp.SnmpPacket, error) {
 		return nil, context.DeadlineExceeded
-	}})
-	if st.err == nil || !st.noResponse || !st.done {
+	}}, []*snmpWalkRootState{st})
+	if st.err == nil || !st.noResponse {
 		t.Errorf("timeout exact: %+v", st)
 	}
 
 	// Packet error status.
 	st = newSnmpWalkRootState(".1.3.6.1.2.1.1.1.0")
-	st.finishExact(&mockSnmpQuerier{getFunc: func(oids []string) (*gosnmp.SnmpPacket, error) {
+	_ = exactRootsGet(&mockSnmpQuerier{getFunc: func(oids []string) (*gosnmp.SnmpPacket, error) {
 		return &gosnmp.SnmpPacket{Error: gosnmp.NoSuchName, ErrorIndex: 1}, nil
-	}})
-	if st.err == nil || !st.done {
+	}}, []*snmpWalkRootState{st})
+	if st.err == nil {
 		t.Errorf("status exact: %+v", st)
 	}
 }

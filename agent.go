@@ -305,10 +305,10 @@ func runAgentWithScheduling(
 // serialize its I/O, the worker pools that execute jobs for it, and the queue
 // their results come back on. Everything it owns is torn down by stop.
 type session struct {
-	ws              *wsConn
-	topic           string
-	hostname        string
-	traps           <-chan *pb.SnmpTrap
+	ws       *wsConn
+	topic    string
+	hostname string
+	traps    <-chan *pb.SnmpTrap
 
 	// ctx is the session I/O context. It is detached from the agent context so
 	// a process shutdown can keep writing spooled results while the session
@@ -436,22 +436,22 @@ func runSessionWithPoller(
 	// text arrays; with them raw protobuf rides kind-zero binary frames.
 	v2Framing := true
 	s := &session{
-		ws:              ws,
-		topic:           "agent:" + agentID,
-		hostname:        hostname,
-		traps:           traps,
-		v2:              v2Framing,
-		ctx:             sessionCtx,
-		cancel:          sessionCancel,
-		writeCh:         make(chan writeRequest, 256),
-		msgCh:           make(chan channelMsg, 100),
-		errCh:           make(chan error, 1),
-		writeErrCh:      make(chan error, 1),
-		abortCh:         make(chan error, 1),
-		readerDone:      make(chan struct{}),
-		writerDone:      make(chan struct{}),
-		results:         results,
-		poller:          poller,
+		ws:         ws,
+		topic:      "agent:" + agentID,
+		hostname:   hostname,
+		traps:      traps,
+		v2:         v2Framing,
+		ctx:        sessionCtx,
+		cancel:     sessionCancel,
+		writeCh:    make(chan writeRequest, 256),
+		msgCh:      make(chan channelMsg, 100),
+		errCh:      make(chan error, 1),
+		writeErrCh: make(chan error, 1),
+		abortCh:    make(chan error, 1),
+		readerDone: make(chan struct{}),
+		writerDone: make(chan struct{}),
+		results:    results,
+		poller:     poller,
 	}
 	s.refCounter.Store(1)
 
@@ -649,6 +649,7 @@ func (s *session) join(token string) error {
 		// confirmed application capabilities only select raw protobuf lanes.
 		s.resultBatches = s.hasCapability(capabilityResultBatch)
 		s.inventoryUpdates = s.hasCapability(capabilityInventoryUpdate)
+		snmpOctetsEnabled.Store(s.hasCapability(capabilitySNMPOctets))
 		slog.Info("channel joined",
 			"serializer", map[bool]string{true: "v2", false: "v1"}[s.v2],
 			"capabilities", len(capabilities))
@@ -1476,6 +1477,8 @@ func (s *session) heartbeat() *pb.AgentHeartbeat {
 		// The server only dispatches THROUGHPUT_TEST to agents that advertise
 		// this flag; results arrive on "throughput_test_result".
 		SupportsThroughputTest: true,
+		// The server gates optional UBNT_DISCOVERY dispatch on this flag.
+		SupportsUbntDiscovery: true,
 	}
 
 	// Load telemetry (C6): one consistent snapshot of the process counters,
@@ -2062,18 +2065,18 @@ func reportOneShotRejection(ctx context.Context, out *resultQueue, event string)
 // reportInventoryRejection) whose protobuf payload failed to decode (issue
 // #2755). One-shot frames use reportOneShotRejection instead.
 // `inventory_rejection` marks the refusal as a schedule rejection — an
-// authoritative "jobs" or "check_jobs" frame the agent could not accept —
-// so the server records it and the applied-revision lag stays attributable
-// to a cause instead of a silent drop.
+// authoritative "jobs", "check_jobs" or "inventory_update" frame the agent
+// could not accept — so the server records it and the applied-revision lag
+// stays attributable to a cause instead of a silent drop.
 func reportPayloadRejection(ctx context.Context, out *resultQueue, event string) {
 	reportInventoryRejection(ctx, out, event, "Rejected malformed or oversized "+event+" payload")
 }
 
 // reportInventoryRejection reports a refused inventory frame — an
-// authoritative "jobs" or "check_jobs" push the agent could not accept,
-// either because the self-update drain stopped submissions or because its
-// payload failed to decode. The frame name rides both the error notice
-// and the heartbeat so the server can re-push the schedule.
+// authoritative "jobs", "check_jobs" or "inventory_update" push the agent
+// could not accept, either because the self-update drain stopped submissions
+// or because its payload failed to decode. The frame name rides both the
+// error notice and the heartbeat so the server can re-push the schedule.
 func reportInventoryRejection(ctx context.Context, out *resultQueue, event, message string) {
 	frame := newAgentError("", "", message)
 	frame.InventoryRejection = event

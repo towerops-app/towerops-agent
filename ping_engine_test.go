@@ -79,8 +79,8 @@ func TestPingEngineProbeSpacing(t *testing.T) {
 	if result.Status != "success" {
 		t.Errorf("status: got %q, want %q", result.Status, "success")
 	}
-	if result.PacketLossPercent != 0 {
-		t.Errorf("loss: got %v, want 0", result.PacketLossPercent)
+	if result.GetPacketLossPercent() != 0 {
+		t.Errorf("loss: got %v, want 0", result.GetPacketLossPercent())
 	}
 	if result.ResponseTimeMs <= 0 {
 		t.Errorf("rtt: got %v, want > 0", result.ResponseTimeMs)
@@ -114,8 +114,8 @@ func TestPingEnginePartialLoss(t *testing.T) {
 		t.Errorf("status: got %q, want %q (2 of 3 answered)", result.Status, "success")
 	}
 	wantLoss := 100.0 / 3.0
-	if diff := result.PacketLossPercent - wantLoss; diff < -0.1 || diff > 0.1 {
-		t.Errorf("loss: got %v, want ~%v", result.PacketLossPercent, wantLoss)
+	if diff := result.GetPacketLossPercent() - wantLoss; diff < -0.1 || diff > 0.1 {
+		t.Errorf("loss: got %v, want ~%v", result.GetPacketLossPercent(), wantLoss)
 	}
 	if result.ResponseTimeMs <= 0 {
 		t.Errorf("rtt: got %v, want > 0", result.ResponseTimeMs)
@@ -132,8 +132,8 @@ func TestPingEngineTotalLoss(t *testing.T) {
 	if result.Status != "failure" {
 		t.Errorf("status: got %q, want %q", result.Status, "failure")
 	}
-	if result.PacketLossPercent != 100 {
-		t.Errorf("loss: got %v, want 100", result.PacketLossPercent)
+	if result.GetPacketLossPercent() != 100 {
+		t.Errorf("loss: got %v, want 100", result.GetPacketLossPercent())
 	}
 }
 
@@ -158,8 +158,8 @@ func TestPingEngineShortTimeoutNoFalseLoss(t *testing.T) {
 			if result.Status != "success" {
 				t.Errorf("status: got %q, want success at %dms timeout", result.Status, timeoutMs)
 			}
-			if result.PacketLossPercent != 0 {
-				t.Errorf("loss: got %v, want 0 at %dms timeout", result.PacketLossPercent, timeoutMs)
+			if result.GetPacketLossPercent() != 0 {
+				t.Errorf("loss: got %v, want 0 at %dms timeout", result.GetPacketLossPercent(), timeoutMs)
 			}
 		})
 	}
@@ -580,14 +580,45 @@ func TestPingEngineFinishSweepUsesBufferedReply(t *testing.T) {
 			t.Fatalf("result decode: %v", err)
 		}
 		wantLoss := float64(pingProbeCount-1) * 100.0 / float64(pingProbeCount)
-		if check.Status != "success" || check.PacketLossPercent != wantLoss {
-			t.Errorf("status=%q loss=%f, want success loss=%f", check.Status, check.PacketLossPercent, wantLoss)
+		if check.Status != "success" || check.GetPacketLossPercent() != wantLoss {
+			t.Errorf("status=%q loss=%f, want success loss=%f", check.Status, check.GetPacketLossPercent(), wantLoss)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("no result enqueued")
 	}
 	if len(sock.waiters) != 0 {
 		t.Error("socket must unregister the accounted waiter")
+	}
+}
+
+func TestPingEngineReportsMeanRTT(t *testing.T) {
+	e, pj, out := newTestPingJob(t, false)
+	e.live[pj] = struct{}{}
+	start := time.Now()
+	pj.probes[0].start = start
+	pj.probes[1].start = start
+
+	e.mu.Lock()
+	e.accountProbeReplyLocked(pj, 0, icmpReply{received: start.Add(10 * time.Millisecond)})
+	e.accountProbeReplyLocked(pj, 1, icmpReply{received: start.Add(20 * time.Millisecond)})
+	e.finishJobLocked(pj)
+	e.mu.Unlock()
+
+	select {
+	case res := <-out.items:
+		var check pb.MonitoringCheck
+		if err := proto.Unmarshal(res.protoPayload, &check); err != nil {
+			t.Fatalf("result decode: %v", err)
+		}
+		if check.ResponseTimeMs != 15 {
+			t.Fatalf("ResponseTimeMs = %f, want mean 15", check.ResponseTimeMs)
+		}
+		wantLoss := float64(100) / float64(pingProbeCount)
+		if check.GetPacketLossPercent() != wantLoss {
+			t.Errorf("loss = %f, want %f", check.GetPacketLossPercent(), wantLoss)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no result enqueued")
 	}
 }
 

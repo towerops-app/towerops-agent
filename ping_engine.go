@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/towerops-app/towerops-agent/pb"
+	"google.golang.org/protobuf/proto"
 )
 
 // pingProbeSpacingMs is the delay between consecutive echo probes in one
@@ -102,16 +103,17 @@ type pingJob struct {
 	network   string
 	needsExec bool
 
-	timeoutMs int
-	timestamp int64
-	probes    []pingProbe
-	replies   int
-	resolved  int
+	timeoutMs  int
+	timestamp  int64
+	probeCount int
+	probes     []pingProbe
+	replies    int
+	resolved   int
 	// localErrors counts probes that failed inside the agent (sendto,
 	// marshal, exec): a round of only local errors measured nothing about
 	// the device (issue 5162).
 	localErrors int
-	firstRTT    float64
+	rttSumMs    float64
 	finishing   bool
 }
 
@@ -244,6 +246,8 @@ func newPingJob(ctx context.Context, job *pb.AgentJob, out *resultQueue, done fu
 		timeoutMs = defaultPingTimeoutMs
 	}
 
+	probeCount := pingRoundSize(job)
+
 	jobCtx, cancel := context.WithCancel(ctx)
 	now := time.Now()
 	pj := &pingJob{
@@ -258,8 +262,9 @@ func newPingJob(ctx context.Context, job *pb.AgentJob, out *resultQueue, done fu
 		needsExec: needsExec,
 		timeoutMs: timeoutMs,
 		timestamp: now.Unix(),
-		probes:    make([]pingProbe, pingProbeCount),
+		probes:    make([]pingProbe, probeCount),
 	}
+	pj.probeCount = probeCount
 	return pj, true
 }
 
@@ -281,6 +286,24 @@ func selectPingNetwork(isIPv4 bool) (string, bool) {
 		return udpNet, false
 	}
 	return "", true
+}
+
+// pingRoundSize applies the job's requested probe count, clamped to the
+// schema's 1..10 range; zero keeps the legacy three-probe round.
+func pingRoundSize(job *pb.AgentJob) int {
+	if job.PingCount == 0 {
+		return pingProbeCount
+	}
+	return min(max(int(job.PingCount), 1), 10)
+}
+
+// roundSize is the job's requested probe count. Jobs assembled directly by
+// tests may omit it; zero keeps the legacy three-probe round.
+func (pj *pingJob) roundSize() int {
+	if pj.probeCount == 0 {
+		return pingProbeCount
+	}
+	return pj.probeCount
 }
 
 // pingEvent is one scheduled action: send probe i, or expire probe i when
@@ -435,7 +458,7 @@ func (e *pingEngine) sendProbeLocked(pj *pingJob, idx int) {
 		}
 		pj.probes[idx].checked = true
 		pj.resolved++
-		if pj.resolved == pingProbeCount {
+		if pj.resolved == pj.roundSize() {
 			e.finishJobLocked(pj)
 			e.resetTimerLocked()
 		}
@@ -471,7 +494,7 @@ func (e *pingEngine) expireProbeLocked(pj *pingJob, idx int) {
 	}
 	p.checked = true
 	pj.resolved++
-	if pj.resolved == pingProbeCount {
+	if pj.resolved == pj.roundSize() {
 		e.finishJobLocked(pj)
 		e.resetTimerLocked()
 	}
@@ -516,11 +539,9 @@ func (e *pingEngine) accountProbeReplyLocked(pj *pingJob, idx int, reply icmpRep
 		rtt := float64(reply.received.Sub(p.start).Microseconds()) / 1000.0
 		p.rttMs = rtt
 		pj.replies++
-		if pj.replies == 1 {
-			pj.firstRTT = rtt
-		}
+		pj.rttSumMs += rtt
 	}
-	if pj.resolved == pingProbeCount {
+	if pj.resolved == pj.roundSize() {
 		e.finishJobLocked(pj)
 		e.resetTimerLocked()
 	}
@@ -571,7 +592,7 @@ func (e *pingEngine) finishJobLocked(pj *pingJob) {
 		p.checked = true
 	}
 
-	lossPercent := float64(pingProbeCount-pj.replies) * 100.0 / float64(pingProbeCount)
+	lossPercent := float64(pj.roundSize()-pj.replies) * 100.0 / float64(pj.roundSize())
 	status := "success"
 	if pj.replies == 0 {
 		status = "failure"
@@ -580,14 +601,14 @@ func (e *pingEngine) finishJobLocked(pj *pingJob) {
 		DeviceId:          pj.job.DeviceId,
 		Status:            status,
 		Timestamp:         pj.timestamp,
-		PacketLossPercent: lossPercent,
+		PacketLossPercent: proto.Float64(lossPercent),
 	}
 	if pj.replies > 0 {
-		result.ResponseTimeMs = pj.firstRTT
+		result.ResponseTimeMs = pj.rttSumMs / float64(pj.replies)
 	}
 
 	switch pj.replies {
-	case pingProbeCount:
+	case pj.roundSize():
 		recordJobRun()
 	case 0:
 		recordJobFailure()
@@ -607,7 +628,7 @@ func (e *pingEngine) finishJobLocked(pj *pingJob) {
 			// nothing: it must not publish an "unreachable" hint (issue 5156).
 			publishReachability(pj.job.DeviceId, pj.ip, pj.replies > 0)
 			slog.Debug("ping job complete", "device", pj.job.DeviceId, "status", status,
-				"replies", pj.replies, "probes", pingProbeCount, "loss_percent", lossPercent)
+				"replies", pj.replies, "probes", pj.roundSize(), "loss_percent", lossPercent)
 			sendResult(pj.ctx, pj.out, "monitoring_check", result, pj.job.JobId)
 		}
 	}
@@ -622,7 +643,7 @@ func (e *pingEngine) finishJobLocked(pj *pingJob) {
 // allLocalErrors reports whether every probe of the round failed inside
 // the agent itself, so the result says nothing about the device.
 func (pj *pingJob) allLocalErrors() bool {
-	return pj.replies == 0 && pj.localErrors == pingProbeCount
+	return pj.replies == 0 && len(pj.probes) > 0 && pj.localErrors == len(pj.probes)
 }
 
 // firstLocalError returns the first agent-side probe error for reporting.
@@ -707,10 +728,10 @@ func (e *pingEngine) execPingRound(pj *pingJob) {
 	// engine uses. The job context bounds the whole round, so a round can
 	// never outlive the configured timeout the way sequential per-probe
 	// waits could.
-	replies, firstRTT, err := execPingSeries(pj.ctx, pj.job.SnmpDevice.Ip, pingProbeCount, pj.timeoutMs)
+	replies, meanRTT, err := execPingSeries(pj.ctx, pj.job.SnmpDevice.Ip, pj.roundSize(), pj.timeoutMs)
 	if err == nil {
 		pj.replies = replies
-		pj.firstRTT = firstRTT
+		pj.rttSumMs = meanRTT * float64(replies)
 	}
 	localErr := err != nil && pj.ctx.Err() == nil && pingIsLocalExecError(err)
 	for i := range pj.probes {
@@ -735,7 +756,7 @@ func (e *pingEngine) execPingRound(pj *pingJob) {
 	// Send BEFORE cancel: pj.ctx.Err() gates the send, so cancelling here
 	// would silently drop every exec-fallback result.
 
-	lossPercent := float64(pingProbeCount-pj.replies) * 100.0 / float64(pingProbeCount)
+	lossPercent := float64(pj.roundSize()-pj.replies) * 100.0 / float64(pj.roundSize())
 	status := "success"
 	if pj.replies == 0 {
 		status = "failure"
@@ -744,14 +765,14 @@ func (e *pingEngine) execPingRound(pj *pingJob) {
 		DeviceId:          pj.job.DeviceId,
 		Status:            status,
 		Timestamp:         pj.timestamp,
-		PacketLossPercent: lossPercent,
+		PacketLossPercent: proto.Float64(lossPercent),
 	}
 	if pj.replies > 0 {
-		result.ResponseTimeMs = pj.firstRTT
+		result.ResponseTimeMs = pj.rttSumMs / float64(pj.replies)
 	}
 
 	switch pj.replies {
-	case pingProbeCount:
+	case pj.roundSize():
 		recordJobRun()
 	case 0:
 		recordJobFailure()
@@ -768,7 +789,7 @@ func (e *pingEngine) execPingRound(pj *pingJob) {
 			// nothing: it must not publish an "unreachable" hint (issue 5156).
 			publishReachability(pj.job.DeviceId, pj.ip, pj.replies > 0)
 			slog.Debug("ping job complete", "device", pj.job.DeviceId, "status", status,
-				"replies", pj.replies, "probes", pingProbeCount, "loss_percent", lossPercent)
+				"replies", pj.replies, "probes", pj.roundSize(), "loss_percent", lossPercent)
 			sendResult(pj.ctx, pj.out, "monitoring_check", result, pj.job.JobId)
 		}
 	}

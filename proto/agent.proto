@@ -18,7 +18,7 @@ message MonitoringCheck {
   int64 timestamp = 4; // Unix timestamp in seconds
   // Optional, agents before 2026-11 leave it unset: percent of the job's
   // probes that got no reply (0-100). Absent means "not measured", not 0.
-  double packet_loss_percent = 5;
+  optional double packet_loss_percent = 5;
 }
 
 // Service Checks (HTTP/TCP/DNS)
@@ -36,6 +36,12 @@ message Check {
     DnsCheckConfig dns = 7;
     SslCheckConfig ssl = 8;
   }
+
+  // Failure confirmation and recovery cadence. Zero values mean the server
+  // predates them and the agent keeps the fixed interval schedule.
+  uint32 retry_interval_seconds = 9;
+  uint32 max_check_attempts = 10;
+  uint32 recovery_attempts = 11;
 }
 
 message HttpCheckConfig {
@@ -93,14 +99,14 @@ enum JobType {
   DISCOVER = 0;
   POLL = 1;
   MIKROTIK = 2;
-  TEST_CREDENTIALS = 3;
+  reserved 3;
   PING = 4;
   // 5 was LLDP_TOPOLOGY and 6 was NETWORK_SWEEP; both were removed because no
   // side ever built or executed those jobs. 8 was CONFIG_BACKUP, removed with
   // the device configuration backup feature. The numbers stay reserved so a
   // future job type cannot collide with agents that still know the old enum.
   reserved 5, 6, 8;
-  reserved "CONFIG_BACKUP";
+  reserved "TEST_CREDENTIALS", "CONFIG_BACKUP";
   CREDENTIAL_PROBE = 7;  // Try an ordered list of SNMP credentials against one target
   THROUGHPUT_TEST = 9;   // One-shot agent-measured throughput test against a target
   UBNT_DISCOVERY = 10;   // Ubiquiti UDP 10001 broadcast discovery; optional job type
@@ -236,6 +242,9 @@ message AgentJob {
   // False preserves the legacy agent-default interpretation of zero.
   bool snmp_retries_set = 18;
   UbntDiscoveryJob ubnt_discovery = 19;   // Present on UBNT_DISCOVERY jobs
+  // Number of ICMP echo probes in one round, clamped by the agent to 1..10;
+  // zero means the agent default (3).
+  uint32 ping_count = 20;
 }
 
 message SnmpDevice {
@@ -306,6 +315,9 @@ message SnmpResult {
   // Wire bytes of this frame's encoded result message. The frame merge sums
   // it the same way; 0 means "not measured".
   uint32 result_bytes = 13;
+  // Raw bytes for OCTET STRING and Opaque values under the same keys as
+  // oid_values. Present only when the server confirmed snmp_octets_v1.
+  map<string, bytes> oid_octets = 14;
 }
 
 message AgentHeartbeat {
@@ -361,8 +373,8 @@ message AgentHeartbeat {
   // predates revisions; the server re-pushes when this trails the revision
   // it last sent.
   uint64 applied_revision = 19;
-  // Name of the last inventory frame the agent refused ("jobs" or
-  // "check_jobs"), reported until an inventory applies successfully. Empty
+  // Name of the last inventory frame the agent refused ("jobs", "check_jobs"
+  // or "inventory_update"), reported until an inventory applies successfully. Empty
   // means nothing refused or an agent build that predates the field.
   string inventory_rejected = 20;
   // True when the agent implements JobType THROUGHPUT_TEST and sends results
@@ -385,6 +397,9 @@ message AgentHeartbeat {
   uint32 inventory_capacity_devices = 31;
   // Agent-configured durable spool ceiling in bytes; zero means unbounded.
   uint64 spool_limit_bytes = 32;
+  // True when the agent implements JobType UBNT_DISCOVERY. The server must
+  // not dispatch the optional job to an agent whose heartbeat lacks the flag.
+  bool supports_ubnt_discovery = 33;
 }
 
 message PoolLoad {
@@ -399,21 +414,12 @@ message AgentError {
   string message = 3;
   int64 timestamp = 4;
   // Name of the inventory frame this error refuses ("jobs", "check_jobs",
-  // "discovery_job"); empty on ordinary job failures (issue #2755). The
+  // "inventory_update" or "discovery_job"); empty on ordinary job failures (issue #2755). The
   // server records it so a refused schedule is visible on the agent page
   // instead of only in the agent's log.
   string inventory_rejection = 5;
 }
 
-message CredentialTestResult {
-  string test_id = 1;
-  bool success = 2;
-  string error_message = 3;  // Empty if success
-  string system_description = 4;  // sysDescr.0 value if success
-  int64 timestamp = 5;
-  string sys_object_id = 6;  // sysObjectID.0 value if success; maximum 255 bytes
-  string sys_name = 7;       // sysName.0 value if success; maximum 255 bytes
-}
 
 // A credential probe tries each candidate in order against one target and
 // reports which one answered, so the server can pin the working credential
@@ -425,10 +431,10 @@ message CredentialTestResult {
 // sending - the server rejects over-length values and drops the result.
 message CredentialProbe {
   repeated SnmpDevice candidates = 1;  // Ordered; the agent tries them in sequence
-  bool stop_on_first_success = 2;      // Stop after the first candidate that answers
-  uint32 attempt_timeout_ms = 3;       // Per-attempt timeout; zero means the agent default
-  uint32 attempt_retries = 4;          // Extra attempts per candidate; zero means one attempt
-  uint32 inter_attempt_delay_ms = 5;   // Delay between attempts; the agent enforces a 250 ms floor
+  // 2 to 5 carried candidate-loop controls the server never used. Candidate
+  // disclosure and iteration stay server-side, so the agent tries each once.
+  reserved 2, 3, 4, 5;
+  reserved "stop_on_first_success", "attempt_timeout_ms", "attempt_retries", "inter_attempt_delay_ms";
 }
 
 message CredentialProbeResult {
@@ -450,7 +456,8 @@ message MikrotikDevice {
   string username = 3;
   string password = 4;
   bool use_ssl = 5;
-  uint32 ssh_port = 6;
+  reserved 6;
+  reserved "ssh_port";
 }
 
 message MikrotikCommand {
@@ -504,6 +511,9 @@ message SnmpTrap {
   // when the PDU carries 0.0.0.0. Differs from source_ip when a relay
   // forwarded the trap.
   string agent_address = 10;
+  // Raw bytes for OCTET STRING and Opaque varbinds under the same keys as
+  // varbinds. Present only when the server confirmed snmp_octets_v1.
+  map<string, bytes> varbind_octets = 11;
 }
 
 // Ubiquiti broadcast discovery (UDP 10001). The agent sends the 4-byte

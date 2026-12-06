@@ -95,14 +95,14 @@ func testPools(t *testing.T) *jobPools {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &jobPools{
-		snmp:            newWorkerPool(4),
-		mikrotik:        newWorkerPool(4),
-		ping:            newWorkerPool(4),
-		checks:          newWorkerPool(4),
-		ubnt:            newWorkerPool(2),
-		throughput:      newWorkerPool(1),
-		notices:         make(chan outbound, overloadNoticeQueueSize),
-		targets:         &targetGates{},
+		snmp:       newWorkerPool(4),
+		mikrotik:   newWorkerPool(4),
+		ping:       newWorkerPool(4),
+		checks:     newWorkerPool(4),
+		ubnt:       newWorkerPool(2),
+		throughput: newWorkerPool(1),
+		notices:    make(chan outbound, overloadNoticeQueueSize),
+		targets:    &targetGates{},
 	}
 	p.scheduler = newRecurringScheduler(ctx, realScheduleClock{})
 	p.pingEngine = newPingEngine(ctx)
@@ -866,6 +866,9 @@ func TestInventoryRevisionTracking(t *testing.T) {
 		hb := s.heartbeat()
 		if hb.AppliedRevision != 7 {
 			t.Fatalf("heartbeat applied_revision = %d, want 7", hb.AppliedRevision)
+		}
+		if !hb.SupportsUbntDiscovery {
+			t.Fatal("heartbeat does not advertise UBNT_DISCOVERY support")
 		}
 		if hb.InventoryRejected != "" {
 			t.Fatalf("heartbeat inventory_rejected = %q, want empty", hb.InventoryRejected)

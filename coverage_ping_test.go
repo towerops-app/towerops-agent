@@ -341,20 +341,48 @@ func TestExecPingRound(t *testing.T) {
 
 	t.Run("all probes fail", func(t *testing.T) {
 		check := runRound(t, 0, "failure")
-		if check.Status != "failure" || check.PacketLossPercent != 100 {
-			t.Errorf("status=%q loss=%f", check.Status, check.PacketLossPercent)
+		if check.Status != "failure" || check.GetPacketLossPercent() != 100 {
+			t.Errorf("status=%q loss=%f", check.Status, check.GetPacketLossPercent())
 		}
 	})
 	t.Run("all probes succeed", func(t *testing.T) {
 		check := runRound(t, pingProbeCount, "success")
-		if check.Status != "success" || check.PacketLossPercent != 0 || check.ResponseTimeMs != 1.5 {
-			t.Errorf("status=%q loss=%f rtt=%f", check.Status, check.PacketLossPercent, check.ResponseTimeMs)
+		if check.Status != "success" || check.GetPacketLossPercent() != 0 || check.ResponseTimeMs != 1.5 {
+			t.Errorf("status=%q loss=%f rtt=%f", check.Status, check.GetPacketLossPercent(), check.ResponseTimeMs)
 		}
 	})
 	t.Run("partial success", func(t *testing.T) {
 		check := runRound(t, 1, "success")
-		if check.Status != "success" || check.PacketLossPercent <= 0 {
-			t.Errorf("status=%q loss=%f", check.Status, check.PacketLossPercent)
+		if check.Status != "success" || check.GetPacketLossPercent() <= 0 {
+			t.Errorf("status=%q loss=%f", check.Status, check.GetPacketLossPercent())
+		}
+	})
+
+	t.Run("ping count and mean rtt", func(t *testing.T) {
+		e, pj, out := newTestPingJob(t, true)
+		pj.probeCount = 5
+		pj.probes = make([]pingProbe, 5)
+		e.live[pj] = struct{}{}
+		done := make(chan struct{}, 1)
+		pj.done = func() { done <- struct{}{} }
+		execPingSeries = func(ctx context.Context, ip string, count, timeoutMs int) (int, float64, error) {
+			if count != 5 {
+				t.Errorf("execPingSeries count = %d, want 5", count)
+			}
+			return 4, 12.5, nil
+		}
+		e.execPingRound(pj)
+		select {
+		case res := <-out.items:
+			var check pb.MonitoringCheck
+			if err := proto.Unmarshal(res.protoPayload, &check); err != nil {
+				t.Fatalf("result decode: %v", err)
+			}
+			if check.GetPacketLossPercent() != 20 || check.ResponseTimeMs != 12.5 {
+				t.Errorf("loss=%f rtt=%f, want loss 20 mean rtt 12.5", check.GetPacketLossPercent(), check.ResponseTimeMs)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("no result enqueued")
 		}
 	})
 
@@ -427,8 +455,8 @@ func TestHandleReplyPaths(t *testing.T) {
 	if pj.replies != pingProbeCount-1 {
 		t.Errorf("replies = %d, want %d", pj.replies, pingProbeCount-1)
 	}
-	if pj.firstRTT < 0 {
-		t.Error("firstRTT must be recorded")
+	if pj.rttSumMs <= 0 {
+		t.Error("reply RTT must be recorded")
 	}
 	if !pj.finishing {
 		t.Error("job must be finished after last probe")
