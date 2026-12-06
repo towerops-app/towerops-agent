@@ -768,10 +768,10 @@ func TestPropSnmpGetErrorShape(t *testing.T) {
 		for i, oid := range oids {
 			canon[i] = canonicalOID(oid)
 		}
-		if !strings.Contains(msg, "batch=["+strings.Join(canon, ", ")+"])") {
-			t.Fatalf("message %q lacks the canonical batch %q", msg, canon)
+		if strings.Contains(msg, "batch=[") {
+			t.Fatalf("message %q carries the batch list, which is local-log detail only (issue 192)", msg)
 		}
-		if len(oids) > 0 && !strings.Contains(msg, "first="+canon[0]+", last="+canon[len(canon)-1]+",") {
+		if len(oids) > 0 && !strings.Contains(msg, "first="+canon[0]+", last="+canon[len(canon)-1]) {
 			t.Fatalf("message %q lacks first/last %q/%q", msg, canon[0], canon[len(canon)-1])
 		}
 	})

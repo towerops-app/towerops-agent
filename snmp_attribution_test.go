@@ -233,7 +233,7 @@ func runSnmpAttributionJob(t *testing.T, job *pb.AgentJob, mock *mockSnmpQuerier
 	originalLogger := slog.Default()
 	originalWriter, originalFlags := log.Writer(), log.Flags()
 	var logs bytes.Buffer
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	snmpDial = func(context.Context, *pb.AgentJob) (snmpQuerier, func(), error) {
 		return mock, func() {}, nil
 	}
@@ -290,11 +290,23 @@ func assertSnmpFailureAttribution(t *testing.T, job *pb.AgentJob, notice *pb.Age
 	if failure.JobID != job.JobId || failure.Device != job.SnmpDevice.Ip {
 		t.Errorf("failure log lacks job/device context: %+v", failure)
 	}
+	// The wire error names the failed batch by count and its first/last
+	// OID: the full list alone can exceed the server's 1,000-byte message
+	// bound and get the frame refused (issue 192). The complete list is in
+	// the agent's local log.
 	for _, oid := range failed {
 		canonical := canonicalOID(oid)
-		for _, diagnostic := range []string{notice.Message, failure.Root + " " + failure.Error} {
-			if !strings.Contains(diagnostic, canonical) || strings.Contains(diagnostic, "."+canonical) {
-				t.Errorf("diagnostic %q lacks canonical failed identity %s", diagnostic, canonical)
+		if !strings.Contains(logs, canonical) || strings.Contains(logs, "."+canonical) {
+			t.Errorf("local log lacks canonical failed identity %s", canonical)
+		}
+	}
+	if len(failed) > 0 {
+		for _, oid := range []string{failed[0], failed[len(failed)-1]} {
+			canonical := canonicalOID(oid)
+			for _, diagnostic := range []string{notice.Message, failure.Root + " " + failure.Error} {
+				if !strings.Contains(diagnostic, canonical) || strings.Contains(diagnostic, "."+canonical) {
+					t.Errorf("diagnostic %q lacks boundary identity %s", diagnostic, canonical)
+				}
 			}
 		}
 	}

@@ -298,12 +298,8 @@ queryLoop:
 	}
 	if len(queryErrors) > 0 && ctx.Err() == nil {
 		recordJobFailure()
-		sendResult(out.agentCtx, out, "error", &pb.AgentError{
-			DeviceId:  job.DeviceId,
-			JobId:     job.JobId,
-			Message:   "SNMP query failed: " + strings.Join(queryErrors, "; "),
-			Timestamp: time.Now().Unix(),
-		}, job.JobId)
+		sendResult(out.agentCtx, out, "error", newAgentError(job.DeviceId, job.JobId,
+			"SNMP query failed: "+strings.Join(queryErrors, "; ")), job.JobId)
 	}
 }
 
@@ -321,7 +317,11 @@ func snmpGetError(oids []string, elapsed time.Duration, err error) error {
 		}
 		batch.WriteString(canonicalOID(oid))
 	}
-	return fmt.Errorf("%w (elapsed=%s, batch_count=%d, first=%s, last=%s, batch=[%s])", err, elapsed, len(oids), first, last, batch.String())
+	// The full batch list is local-log detail only: inside the wire error
+	// it alone can exceed the server's AgentError message bound and get the
+	// frame refused (issue 192).
+	slog.Debug("snmp get failed batch", "error", err, "batch", batch.String())
+	return fmt.Errorf("%w (elapsed=%s, batch_count=%d, first=%s, last=%s)", err, elapsed, len(oids), first, last)
 }
 
 func emptySnmpResult(job *pb.AgentJob) *pb.SnmpResult {
@@ -929,6 +929,23 @@ func systemValues(packet *gosnmp.SnmpPacket) map[string]string {
 		}
 	}
 	return values
+}
+
+// agentErrorMaxMessageBytes is the server's validation limit on
+// AgentError.message: a longer message refuses the whole frame as an
+// invalid message, and the agent then drops it as undeliverable, losing
+// exactly the failure report the operator needs (issue 192).
+const agentErrorMaxMessageBytes = 1000
+
+// newAgentError builds an AgentError whose message fits the server's bound
+// no matter what free text the caller passes.
+func newAgentError(deviceID, jobID, message string) *pb.AgentError {
+	return &pb.AgentError{
+		DeviceId:  deviceID,
+		JobId:     jobID,
+		Message:   truncateBytes(message, agentErrorMaxMessageBytes),
+		Timestamp: time.Now().Unix(),
+	}
 }
 
 // truncateBytes shortens s to at most n bytes without splitting a UTF-8

@@ -550,6 +550,77 @@ func TestSnmpResultGetBucketTruncationMarksPartial(t *testing.T) {
 	}
 }
 
+// Issue 192: the AgentError for a failed poll is bounded to the server's
+// 1,000-byte message limit so the frame is not refused as undeliverable.
+func TestExecuteSnmpJobErrorMessageBounded(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	out := newResultQueue(8)
+	job := &pb.AgentJob{
+		JobId: "err-bounded", DeviceId: "err-bounded-dev", JobType: pb.JobType_POLL,
+		MaxResultBytes: 16 * 1024,
+		SnmpDevice:     &pb.SnmpDevice{Ip: "10.0.0.7", Community: "public", Version: "2c"},
+	}
+	t.Cleanup(func() { resetSNMPDeviceState(job) })
+
+	oids := make([]string, 0, 60)
+	for i := range 60 {
+		oids = append(oids, "1.3.6.1.2.1.2.2.1.10."+strings.Repeat("1", 3)+strconv.Itoa(10000+i))
+	}
+	job.Queries = []*pb.SnmpQuery{
+		{QueryType: pb.QueryType_GET, Oids: oids},
+		{QueryType: pb.QueryType_WALK, Oids: []string{"1.3.6.1.2.1.2", "1.3.6.1.2.1.4", "1.3.6.1.2.1.17"}},
+	}
+
+	orig := snmpDial
+	t.Cleanup(func() { snmpDial = orig })
+	mock := &mockSnmpQuerier{
+		getFunc: func([]string) (*gosnmp.SnmpPacket, error) {
+			return nil, errors.New("request timed out")
+		},
+		getBulkFunc: func([]string, uint8, uint32) (*gosnmp.SnmpPacket, error) {
+			return nil, errors.New("request timed out")
+		},
+		nextFunc: func([]string) (*gosnmp.SnmpPacket, error) {
+			return nil, errors.New("request timed out")
+		},
+	}
+	snmpDial = func(context.Context, *pb.AgentJob) (snmpQuerier, func(), error) {
+		return mock, func() {}, nil
+	}
+
+	executeSnmpJob(ctx, job, out)
+	var errMsg string
+	found := false
+	for {
+		select {
+		case res := <-out.items:
+			if res.event == "error" {
+				e := decodeQueuedResult[*pb.AgentError](t, res)
+				errMsg = e.Message
+				found = true
+			}
+		default:
+			if !found {
+				t.Fatal("no error frame queued")
+			}
+			if len(errMsg) > 1000 {
+				t.Errorf("error message is %d bytes, want at most 1000", len(errMsg))
+			}
+			if !utf8.ValidString(errMsg) {
+				t.Error("error message is not valid UTF-8")
+			}
+			if !strings.HasPrefix(errMsg, "SNMP query failed: ") {
+				t.Errorf("error message lacks the query prefix: %.60q", errMsg)
+			}
+			if strings.Contains(errMsg, "batch=[") {
+				t.Error("error message still carries the full OID batch list")
+			}
+			return
+		}
+	}
+}
+
 func TestSnmpValueToString(t *testing.T) {
 	tests := []struct {
 		name string
