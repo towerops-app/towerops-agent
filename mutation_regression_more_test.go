@@ -924,8 +924,8 @@ func TestMutationUbntErrorAccountingAndFallbackAttempt(t *testing.T) {
 	full.byteUsage.Store(1)
 	beforeDrops := full.dropped.Load()
 	executeUbntDiscovery(context.Background(), &pb.AgentJob{JobId: "ubnt-full"}, full)
-	if got := full.dropped.Load(); got != beforeDrops+4 {
-		t.Fatalf("full result plus fallback drops = %d, want 4", got-beforeDrops)
+	if got := full.dropped.Load(); got != beforeDrops+2 {
+		t.Fatalf("full result plus fallback drops = %d, want 2 (one per sendResult refusal, issue 197)", got-beforeDrops)
 	}
 }
 

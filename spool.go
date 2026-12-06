@@ -134,12 +134,12 @@ const (
 	trapSpoolMaxBytes = 8 << 20
 )
 
-// enqueue queues one completed result, dropping the newest when the bound is
-// exhausted. The result's lane is recorded before handoff; the session loop
-// picks lanes in priority order (C3).
-func (q *resultQueue) enqueue(result outbound) bool {
+// tryEnqueue queues one completed result without reporting a refusal: the
+// caller decides whether and how the drop is counted. sendResult uses it so
+// one dropped result is reported exactly once, with the job id attached
+// (issue 197).
+func (q *resultQueue) tryEnqueue(result outbound) bool {
 	if !q.admit(&result) {
-		q.reportDrop("", result.event)
 		return false
 	}
 	select {
@@ -149,9 +149,19 @@ func (q *resultQueue) enqueue(result outbound) bool {
 		// The ingress channel is small and fixed; treat it as bound
 		// exhaustion rather than blocking a worker.
 		q.releaseCapacity(result, true)
-		q.reportDrop("", result.event)
 		return false
 	}
+}
+
+// enqueue queues one completed result, dropping the newest when the bound is
+// exhausted. The result's lane is recorded before handoff; the session loop
+// picks lanes in priority order (C3).
+func (q *resultQueue) enqueue(result outbound) bool {
+	if q.tryEnqueue(result) {
+		return true
+	}
+	q.reportDrop("", result.event)
+	return false
 }
 
 // admit prepares result for the spool and charges its byte (and trap)
@@ -556,7 +566,7 @@ func sendResult(ctx context.Context, out *resultQueue, event string, msg proto.M
 	if !ok {
 		return false
 	}
-	if out.enqueue(result) {
+	if out.tryEnqueue(result) {
 		return true
 	}
 	if out.agentCtx.Err() != nil {

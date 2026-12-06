@@ -617,3 +617,22 @@ func TestTrapReleaseCapacityUncharges(t *testing.T) {
 		t.Fatalf("trapUsage = %d after release, want 0", q.trapUsage.Load())
 	}
 }
+
+// One dropped result must move each drop counter by exactly one: enqueue
+// already reports its refusals, so a second report in sendResult doubled
+// results_dropped on the heartbeat (issue 197).
+func TestSendResultCountsDropOnce(t *testing.T) {
+	out := newResultQueueForAgentBytes(context.Background(), 1)
+	droppedBefore := out.dropped.Load()
+	totalBefore := resultQueueDroppedTotal.Load()
+
+	if sendResult(context.Background(), out, "result", &pb.SnmpResult{JobId: "too-big"}, "too-big") {
+		t.Fatal("result larger than the spool bound must not enqueue")
+	}
+	if got := out.dropped.Load() - droppedBefore; got != 1 {
+		t.Errorf("queue dropped delta = %d, want 1", got)
+	}
+	if got := resultQueueDroppedTotal.Load() - totalBefore; got != 1 {
+		t.Errorf("dropped total delta = %d, want 1", got)
+	}
+}
