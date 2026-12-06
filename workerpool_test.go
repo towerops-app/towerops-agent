@@ -669,3 +669,56 @@ func TestStopReleasesParkedAdmissions(t *testing.T) {
 		t.Error("one-shot submission after stop must be refused")
 	}
 }
+
+// setWorkerLimit must not wait behind admissions blocked on a saturated
+// pool: the inventory sizing runs on the session loop, and a stall there
+// stops heartbeats and results (issue 211).
+func TestSetWorkerLimitDoesNotWaitBehindBlockedAdmissions(t *testing.T) {
+	p := newWorkerPool(1)
+	defer p.stop()
+
+	release := make(chan struct{})
+	defer close(release)
+	blocker := make(chan struct{}, 2)
+
+	// Occupy the single worker.
+	if !p.submitMode(context.Background(), func() { blocker <- struct{}{}; <-release }, true) {
+		t.Fatal("blocking task refused")
+	}
+	<-blocker
+
+	// Fill every queue slot (n*4 for a one-worker pool), then park one
+	// recurring admission behind the saturated pool.
+	for range 4 {
+		if !p.submitMode(context.Background(), func() {}, false) {
+			t.Fatal("queue filler refused")
+		}
+	}
+	parked := make(chan struct{})
+	go func() {
+		p.submitMode(context.Background(), func() {}, true)
+		close(parked)
+	}()
+
+	done := make(chan struct{})
+	go func() {
+		p.setWorkerLimit(2)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("setWorkerLimit waited behind blocked admissions")
+	}
+
+	statsDone := make(chan struct{})
+	go func() {
+		_ = p.stats()
+		close(statsDone)
+	}()
+	select {
+	case <-statsDone:
+	case <-time.After(time.Second):
+		t.Fatal("stats() waited behind blocked admissions")
+	}
+}
