@@ -593,8 +593,9 @@ func usesReservedLane(msg proto.Message) bool {
 	}
 }
 
-// sendResult queues a completed measurement for at-most-once WebSocket
-// delivery. Cancellation means no measurement was completed and is never
+// sendResult queues a completed measurement for WebSocket delivery:
+// at-least-once when the server negotiated result_ack_v1, at-most-once
+// otherwise. Cancellation means no measurement was completed and is never
 // translated into a failure result.
 func sendResult(ctx context.Context, out *resultQueue, event string, msg proto.Message, jobID string) bool {
 	if ctx.Err() != nil {

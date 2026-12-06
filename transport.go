@@ -271,13 +271,12 @@ var resultFrameMinInterval = 200 * time.Millisecond
 // approach the frame target, so latency never waits out a large batch.
 const resultBatchFlushBytes = 256 << 10
 
-// resultBatchMaxEnvelopes mirrors the server's per-batch envelope cap
-// (`@max_envelopes_per_batch` in agent_channel/result_batch.ex). A batch
-// of tiny results can sit far under the byte target yet still exceed the
-// count cap. The server rejects the oversized frame `batch_too_large` and
-// the agent splits it into single-result frames on the refusal, but the
-// round trip costs a window of frame budget, so flush on whichever limit
-// arrives first (issue 185).
+// resultBatchMaxEnvelopes is a local flush threshold kept well under the
+// server's decoder limit of 8,192 envelopes per batch. A batch of tiny
+// results can sit far under the byte target yet still grow long. The server
+// rejects an oversized frame `batch_too_large` and the agent splits it into
+// single-result frames on the refusal, but the round trip costs a window of
+// frame budget, so flush on whichever limit arrives first (issue 185).
 const resultBatchMaxEnvelopes = 500
 
 // batchableEvent reports whether a result is small enough to hold for the
