@@ -1,0 +1,27 @@
+# 2026/12/06 12:32:04.685526 [TestPropCoreFormatMetricsLines] [rapid] draw pools: 0
+# 2026/12/06 12:32:04.685570 [TestPropCoreFormatMetricsLines] [rapid] draw capacity: 0x0
+# 2026/12/06 12:32:04.685597 [TestPropCoreFormatMetricsLines] metrics page has 15 lines, want 14:
+# snmp_timeouts 0
+# rate_limit_wait_ms 0
+# skipped_ticks 0
+# silent_polls_skipped 0
+# schedule_lag_ms_p95 0
+# results_dropped 0
+# traps_dropped 0
+# traps_rate_limited 0
+# traps_encode_dropped 0
+# ping_exec_fallback 0
+# ping_local_errors 0
+# ping_events_dropped 0
+# spool_depth 0
+# spool_bytes 0
+# spool_limit_bytes 0
+# 
+v0.4.8#5711838429923298009
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
