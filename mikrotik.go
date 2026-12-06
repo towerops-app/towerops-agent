@@ -465,6 +465,7 @@ func mikrotikError(job *pb.AgentJob, msg string, ts int64) *pb.MikrotikResult {
 func executeMikrotikJob(ctx context.Context, job *pb.AgentJob, out *resultQueue) {
 	dev := job.MikrotikDevice
 	if dev == nil {
+		recordJobFailure()
 		slog.Error("job missing mikrotik device", "job_id", job.JobId)
 		sendResult(ctx, out, "mikrotik_result", mikrotikError(
 			job,
@@ -498,6 +499,8 @@ func executeMikrotikJob(ctx context.Context, job *pb.AgentJob, out *resultQueue)
 
 	client, err := mikrotikDial(jobCtx, dev.Ip, port, dev.Username, dev.Password, dev.UseSsl)
 	if err != nil {
+		recordJobFailure()
+		slog.Error("mikrotik connect", "job_id", job.JobId, "device", dev.Ip, "error", err)
 		sendResult(ctx, out, "mikrotik_result", mikrotikError(
 			job,
 			fmt.Sprintf("connection failed: %v", err),
