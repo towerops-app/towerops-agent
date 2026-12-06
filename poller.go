@@ -160,14 +160,21 @@ func checksPoolSize() int {
 func ubntPoolSize() int { return 2 }
 
 // connected cancels a pending grace expiry: a live session owns the poller.
-func (p *processPoller) connected() {
+// It reports false when the grace timer already won the race and stopped the
+// poller, so the caller abandons the session instead of attaching a live
+// transport to dead scheduling (issue 195).
+func (p *processPoller) connected() bool {
 	p.graceMu.Lock()
+	defer p.graceMu.Unlock()
+	if p.stopped.Load() {
+		return false
+	}
 	if p.graceTimer != nil {
 		p.graceTimer.Stop()
 		p.graceTimer = nil
 	}
-	p.graceMu.Unlock()
 	p.attached.Store(true)
+	return true
 }
 
 // disconnected starts the disconnect grace countdown. Called only after a
@@ -209,9 +216,12 @@ func (p *processPoller) stop() {
 			p.graceTimer.Stop()
 			p.graceTimer = nil
 		}
-		p.graceMu.Unlock()
+		// The stopped flag is set under graceMu so connected() can never
+		// attach to a poller whose stop is already in flight: whichever of
+		// the two takes the lock first decides the race (issue 195).
 		p.stopped.Store(true)
 		p.attached.Store(false)
+		p.graceMu.Unlock()
 		installPoolLoadSnapshotHook(nil)
 		// End scheduled work, then drain the pools so in-flight jobs and
 		// their credential-bearing closures finish before this function

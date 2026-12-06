@@ -43,6 +43,10 @@ var errSessionCancelled = errors.New("session cancelled")
 // intake for good, so the only way back to a working session is a fresh one.
 var errSelfUpdateAborted = errors.New("self-update aborted after drain")
 
+// errPollerStopped ends a session whose process poller was stopped by the
+// disconnect grace timer before or during the attach (issue 195).
+var errPollerStopped = errors.New("process poller stopped")
+
 // drainedSession is the session a self-update drain stopped, if any. When
 // the update returns — exec failed, so the process is still this one — that
 // session is ended so the reconnect rebuilds its scheduler and pools.
@@ -246,6 +250,14 @@ func runAgentWithScheduling(
 			poller = nil
 			continue
 		}
+		if errors.Is(err, errPollerStopped) {
+			// The grace timer stopped the poller before or during the
+			// attach, so stop() already ran: the top of the loop waits out
+			// stopDone, builds a fresh poller and reconnects immediately.
+			slog.Info("poller stopped by disconnect grace during connect, reconnecting immediately")
+			backoff = initialRetryDelay
+			continue
+		}
 		// A disconnected session starts the grace countdown; the next join
 		// cancels it. A join failure never attached, so this is a no-op.
 		poller.disconnected()
@@ -425,12 +437,17 @@ func runSessionWithPoller(
 
 	// Attach the process poller only after the join was accepted: a revoked
 	// token reconnects every few seconds and must not stop the poller or
-	// replace the metrics pointer with a failing transport.
+	// replace the metrics pointer with a failing transport. The attach is
+	// atomic with the grace timer's stop: if the timer won, the session is
+	// abandoned so the loop builds a fresh poller instead of heartbeatting
+	// forever on dead scheduling (issue 195).
+	if !poller.connected() {
+		return errPollerStopped
+	}
 	s.pools = poller.pools
 	s.scheduler = poller.scheduler
 	s.notices = poller.pools.notices
 	s.jobCtx = poller.workCtx
-	poller.connected()
 
 	// Async inventory decoding (B8): multi-megabyte frames no longer stop
 	// result delivery while they decode.

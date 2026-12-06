@@ -116,6 +116,13 @@ func (s *session) applyInventoryDecode(result inventoryDecodeResult, pools *jobP
 		applyCheckList(s.jobCtx, result.event, result.checks, pools, out)
 	case "inventory_update":
 		if s.poller != nil {
+			if s.poller.stopped.Load() {
+				// A stopped poller would discard the sync silently and keep
+				// heartbeating: fail the session so the reconnect rebuilds
+				// the poller and pulls a fresh full sync (issue 195).
+				s.fail(s.abortCh, errPollerStopped)
+				return
+			}
 			s.poller.applyInventoryUpdate(result.update, out)
 			return
 		}
