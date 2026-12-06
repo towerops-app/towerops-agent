@@ -231,6 +231,13 @@ func (s *recurringScheduler) replaceChecks(
 	pools *jobPools,
 	out *resultQueue,
 ) bool {
+	specs := checkSpecs(checks, pools, out)
+	return s.replace(&s.checks, specs)
+}
+
+// checkSpecs builds schedule specs for service checks, dropping any without a
+// stable id. Each spec owns a fresh retry state that its result callback feeds.
+func checkSpecs(checks []*pb.Check, pools *jobPools, out *resultQueue) []scheduleSpec {
 	specs := make([]scheduleSpec, 0, len(checks))
 	for _, check := range checks {
 		if check == nil || check.Id == "" {
@@ -250,7 +257,7 @@ func (s *recurringScheduler) replaceChecks(
 			checkState: state,
 		})
 	}
-	return s.replace(&s.checks, specs)
+	return specs
 }
 
 // applyJobDelta applies the job side of an incremental inventory update,
@@ -287,25 +294,7 @@ func (s *recurringScheduler) applyCheckDelta(
 	pools *jobPools,
 	out *resultQueue,
 ) bool {
-	specs := make([]scheduleSpec, 0, len(checks))
-	for _, check := range checks {
-		if check == nil || check.Id == "" {
-			slog.Error("recurring check dropped, stable check ID is required")
-			continue
-		}
-		state := &checkRetryState{}
-		specs = append(specs, scheduleSpec{
-			id:       check.Id,
-			interval: interval(check.IntervalSeconds),
-			payload:  check,
-			submit: func(ctx context.Context, planned time.Time, done func()) bool {
-				return submitCheckReport(ctx, check, pools, out, done, true, planned, func(status uint32) {
-					state.recordStatus(check, status)
-				})
-			},
-			checkState: state,
-		})
-	}
+	specs := checkSpecs(checks, pools, out)
 	return s.applyDelta(&s.checks, specs, removes)
 }
 

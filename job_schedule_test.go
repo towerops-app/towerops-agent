@@ -838,6 +838,10 @@ func TestRecurringSchedulerReplanSkipsNonCheckSpecs(t *testing.T) {
 			}
 			scheduler.wg.Add(1)
 			go scheduler.run(ctx, entry)
+			// The first timer is armed while the tick runs. The second is
+			// armed only after the finished tick has gone through
+			// replanAfterTick, so cancelling earlier could skip the replan.
+			_ = nextManualTimer(t, clock.manualScheduleClock)
 			_ = nextManualTimer(t, clock.manualScheduleClock)
 			cancel()
 			select {
