@@ -1,0 +1,51 @@
+# Mutation testing with Gremlins (https://github.com/go-gremlins/gremlins).
+# Pull requests mutate only the lines they change. A full run takes over an
+# hour, so it runs weekly and on demand.
+
+name: Mutation
+
+on:
+  pull_request:
+    branches:
+      - main
+  schedule:
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: mutation-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GREMLINS_VERSION: v0.8.0
+
+jobs:
+  mutate:
+    name: Mutate
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # --diff needs the base branch in the clone.
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Install iperf3
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends iperf3
+
+      - name: Install Gremlins
+        run: go install github.com/go-gremlins/gremlins/cmd/gremlins@${{ env.GREMLINS_VERSION }}
+
+      - name: Mutate changed lines
+        if: github.event_name == 'pull_request'
+        run: gremlins unleash --diff "origin/${{ github.base_ref }}" .
+
+      - name: Mutate everything
+        if: github.event_name != 'pull_request'
+        run: gremlins unleash .

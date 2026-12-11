@@ -1,4 +1,4 @@
-.PHONY: all proto test test-fast test-short build vet lint loadtest
+.PHONY: all proto test test-fast test-short build vet lint loadtest mutate mutate-diff
 
 all: vet lint test build
 
@@ -17,6 +17,14 @@ test-short:
 
 loadtest:
 	TOWEROPS_LOADTEST=1 go test -count=1 -timeout 30m -run '^TestLoadTestScenarios$$' -v .
+
+# Needs gremlins: go install github.com/go-gremlins/gremlins/cmd/gremlins@v0.8.0
+# A full run takes over an hour; mutate-diff mutates only lines changed from main.
+mutate:
+	gremlins unleash .
+
+mutate-diff:
+	gremlins unleash --diff main .
 
 RELEASE_PUBLIC_KEY ?=
 
