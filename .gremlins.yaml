@@ -1,0 +1,14 @@
+# Mutation testing config for https://github.com/go-gremlins/gremlins.
+# Run with `make mutate`; CI runs it through .github/workflows/mutation.yml.
+unleash:
+  # Run only the tests that execute the mutated line. Without this, each of
+  # the ~2300 mutants reruns the 70 second suite.
+  test-selection: true
+  workers: 4
+  # No efficacy threshold yet. Set one after the first full run on main
+  # reports a baseline: efficacy is killed / (killed + lived).
+  exclude-files:
+    # Generated protobuf code.
+    - 'pb/'
+    # Test helpers and load test scenarios are not shipped code.
+    - 'loadtest/'

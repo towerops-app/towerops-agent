@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -11,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"slices"
 	"strconv"
@@ -785,13 +787,24 @@ func propSnmpSecretGen() *rapid.Generator[string] {
 	})
 }
 
+// captureDebugLog routes the process-wide slog default into a buffer for the
+// test. Callers must not run in parallel.
+func captureDebugLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return &buf
+}
+
 // TestPropSnmpSecretsNeverLoggedOrReturned checks the confidentiality rule:
 // GET recovery (splits, v1 index removal, transport and status failures) and
 // inventory payload decoding (valid, truncated and corrupted frames) never put
 // a community string or SNMPv3 password into an error or a log line. Not
 // parallel: it swaps the process-wide slog default.
 func TestPropSnmpSecretsNeverLoggedOrReturned(t *testing.T) {
-	logs := captureMutationTestLog(t)
+	logs := captureDebugLog(t)
 
 	rapid.Check(t, func(t *rapid.T) {
 		logs.Reset()
