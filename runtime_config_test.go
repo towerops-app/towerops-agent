@@ -5,6 +5,8 @@ package main
 
 import (
 	"math/big"
+	"os"
+	"runtime/debug"
 	"strconv"
 	"testing"
 	"time"
@@ -76,6 +78,25 @@ func TestContainerMemoryLimitNoOverflow(t *testing.T) {
 		if got, old := containerMemoryLimit(limit), limit*9/10; got != old {
 			t.Fatalf("containerMemoryLimit(%d) = %d, old formula %d", limit, got, old)
 		}
+	}
+}
+
+func TestConfigureMemoryLimitUsesFallbackAfterReadError(t *testing.T) {
+	t.Setenv("GOMEMLIMIT", "")
+	originalReader := readCgroupFile
+	t.Cleanup(func() { readCgroupFile = originalReader })
+	readCgroupFile = func(path string) ([]byte, error) {
+		if path == "/sys/fs/cgroup/memory.max" {
+			return nil, os.ErrNotExist
+		}
+		return []byte("1000\n"), nil
+	}
+	previousLimit := debug.SetMemoryLimit(-1)
+	t.Cleanup(func() { debug.SetMemoryLimit(previousLimit) })
+
+	configureMemoryLimit()
+	if got := debug.SetMemoryLimit(-1); got != 900 {
+		t.Fatalf("memory limit = %d, want 900 from the readable fallback cgroup file", got)
 	}
 }
 

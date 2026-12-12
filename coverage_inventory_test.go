@@ -115,6 +115,64 @@ func TestApplyInventoryUpdateGuards(t *testing.T) {
 	pools.inventoryAssembly = nil
 }
 
+func TestApplyIncrementalUpdateRevisionBoundaries(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pools := testPools(t)
+	scheduler := pools.scheduler
+	results := newResultQueueForAgentBytes(ctx, 8<<20)
+
+	pools.appliedRevision.Store(9)
+	applyIncrementalUpdate(pools, scheduler, &pb.AgentInventoryUpdate{
+		Revision: 9,
+		Upserts:  []*pb.AgentJob{{JobId: "stale-equal", IntervalSeconds: 60}},
+	}, results)
+	if _, ok := scheduler.jobs["stale-equal"]; ok {
+		t.Fatal("increment at the applied revision was not ignored as stale")
+	}
+
+	applyIncrementalUpdate(pools, scheduler, &pb.AgentInventoryUpdate{
+		Revision: 0,
+		Upserts:  []*pb.AgentJob{{JobId: "legacy-zero", IntervalSeconds: 60}},
+	}, results)
+	if _, ok := scheduler.jobs["legacy-zero"]; !ok {
+		t.Fatal("revision-zero legacy update was incorrectly treated as stale")
+	}
+}
+
+func TestInventoryAssemblyAcceptsExactMemoryLimit(t *testing.T) {
+	update := &pb.AgentInventoryUpdate{
+		Revision:   1,
+		FullSync:   true,
+		ChunkIndex: 1,
+		ChunkCount: 2,
+		Upserts: []*pb.AgentJob{{
+			JobId:      "exact-memory-limit",
+			SnmpDevice: &pb.SnmpDevice{},
+		}},
+	}
+	length := maxInventoryAssemblyBytes - proto.Size(update)
+	for range 4 {
+		update.Upserts[0].SnmpDevice.Ip = strings.Repeat("x", length)
+		got := proto.Size(update)
+		if got == maxInventoryAssemblyBytes {
+			break
+		}
+		length += maxInventoryAssemblyBytes - got
+	}
+	if got := proto.Size(update); got != maxInventoryAssemblyBytes {
+		t.Fatalf("fixture size = %d, want exactly %d", got, maxInventoryAssemblyBytes)
+	}
+
+	assembler := newInventoryAssembler()
+	if got := assembler.start(update); got != assemblyAccepted {
+		t.Fatalf("exact-limit assembly returned %v, want accepted", got)
+	}
+	if assembler.bytes != maxInventoryAssemblyBytes {
+		t.Fatalf("assembled bytes = %d, want %d", assembler.bytes, maxInventoryAssemblyBytes)
+	}
+}
+
 func TestApplyIncrementalUpdateMerge(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

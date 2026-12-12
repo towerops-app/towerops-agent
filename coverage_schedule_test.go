@@ -11,6 +11,21 @@ import (
 	"github.com/towerops-app/towerops-agent/pb"
 )
 
+func TestShutdownDeadlineExpiredIncludesEquality(t *testing.T) {
+	for _, tc := range []struct {
+		remaining time.Duration
+		want      bool
+	}{
+		{remaining: -time.Nanosecond, want: true},
+		{remaining: 0, want: true},
+		{remaining: time.Nanosecond, want: false},
+	} {
+		if got := shutdownDeadlineExpired(tc.remaining); got != tc.want {
+			t.Errorf("shutdownDeadlineExpired(%s) = %t, want %t", tc.remaining, got, tc.want)
+		}
+	}
+}
+
 func TestSchedulerNowFallback(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -156,6 +171,7 @@ func TestPollerDefaultsAndSizes(t *testing.T) {
 }
 
 func TestPollerLifecycle(t *testing.T) {
+	logs := agtCaptureLogs(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	results := newResultQueue(8)
@@ -196,6 +212,18 @@ func TestPollerLifecycle(t *testing.T) {
 	}
 	if !poller.stopped.Load() {
 		t.Error("stopped flag")
+	}
+	if poller.pools == nil || poller.pools.pingEngine == nil {
+		t.Fatal("poller did not create its ping engine")
+	}
+	poller.pools.pingEngine.mu.Lock()
+	engineStopped := poller.pools.pingEngine.stopped
+	poller.pools.pingEngine.mu.Unlock()
+	if !engineStopped {
+		t.Error("poller stop did not shut down its ping engine")
+	}
+	if logs.has("poller scheduler shutdown timed out") {
+		t.Fatalf("scheduler shutdown timed out despite a completed lifecycle\n%s", logs.dump())
 	}
 	// A stopped poller refuses updates.
 	poller.applyInventoryUpdate(&pb.AgentInventoryUpdate{Revision: 1}, results)

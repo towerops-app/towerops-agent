@@ -185,7 +185,7 @@ func snmpWalkRoots(ctx context.Context, conn snmpQuerier, roots []string, v1 boo
 			}
 			for i, pdu := range packet.Variables {
 				rootIndex := i % len(active)
-				counts[rootIndex]++
+				counts[rootIndex]++ //nomutant:increment-decrement durationPieces apportions by count ratio, which is sign-invariant
 				st := active[rootIndex]
 				// A sentinel ends this root's subtree: later bindings in the same
 				// multi-root response belong to no live walk and stay ignored.
@@ -232,7 +232,7 @@ func snmpWalkRoots(ctx context.Context, conn snmpQuerier, roots []string, v1 boo
 					st.done = true
 				}
 			}
-			if len(exact) > 0 {
+			if len(exact) > 0 { //nomutant:conditionals-boundary resolveExactRoots with no roots runs no batches
 				resolveExactRoots(conn, state, exact)
 			}
 			for i, piece := range durationPieces(counts, elapsed) {
@@ -244,7 +244,7 @@ func snmpWalkRoots(ctx context.Context, conn snmpQuerier, roots []string, v1 boo
 			// 5157). Halve the group so the next request fits the device's
 			// PDU budget; each side retries in turn.
 			survivors := activeRoots(active)
-			if len(packet.Variables) < len(active) && len(survivors) > 1 {
+			if len(packet.Variables) < len(active) && len(survivors) > 1 { //nomutant:conditionals-boundary a lone survivor retried via the pending queue sends the identical request
 				mid := len(survivors) / 2
 				pending = append([][]*snmpWalkRootState{survivors[:mid], survivors[mid:]}, pending...)
 				active = nil
@@ -262,7 +262,7 @@ func snmpWalkRoots(ctx context.Context, conn snmpQuerier, roots []string, v1 boo
 	for _, st := range states {
 		observed += st.duration
 	}
-	if observed > 0 {
+	if observed > 0 { //nomutant:conditionals-boundary a zero total has nothing to scale; the guard only avoids dividing by zero
 		scaleDurations(states, queryElapsed, observed)
 	}
 

@@ -414,6 +414,18 @@ func TestPingIsLocalExecError(t *testing.T) {
 
 // firstLocalError scans for a marked probe and yields nil when none is
 // flagged: a guard for callers that classify before counting (issue 5162).
+func TestPingJobAllLocalErrorsRequiresProbes(t *testing.T) {
+	pj := &pingJob{}
+	if pj.allLocalErrors() {
+		t.Fatal("an empty round must not be classified as all local probe failures")
+	}
+	pj.probes = make([]pingProbe, 1)
+	pj.localErrors = 1
+	if !pj.allLocalErrors() {
+		t.Fatal("a round whose only probe failed locally was not classified as a local failure")
+	}
+}
+
 func TestPingJobFirstLocalErrorNone(t *testing.T) {
 	e, pj, _ := newTestPingJob(t, true)
 	_ = e
@@ -449,6 +461,8 @@ func TestExpireReachabilityDropsStaleEntries(t *testing.T) {
 
 	publishReachability("dev-stale", net.ParseIP("192.0.2.1"), false)
 	publishReachability("dev-fresh", net.ParseIP("192.0.2.2"), true)
+	publishReachability("dev-threshold", net.ParseIP("192.0.2.3"), true)
+	publishReachability("dev-almost-stale", net.ParseIP("192.0.2.4"), true)
 
 	reachabilityMu.Lock()
 	stale := reachByDevice["dev-stale"]
@@ -457,9 +471,18 @@ func TestExpireReachabilityDropsStaleEntries(t *testing.T) {
 	staleIP := reachByIP["192.0.2.1"]
 	staleIP.at = stale.at
 	reachByIP["192.0.2.1"] = staleIP
+	now := time.Now()
+	threshold := reachByDevice["dev-threshold"]
+	threshold.at = now.Add(-snmpPingHintMaxAge)
+	reachByDevice["dev-threshold"] = threshold
+	reachByIP["192.0.2.3"] = threshold
+	almost := reachByDevice["dev-almost-stale"]
+	almost.at = now.Add(-snmpPingHintMaxAge + time.Nanosecond)
+	reachByDevice["dev-almost-stale"] = almost
+	reachByIP["192.0.2.4"] = almost
 	reachabilityMu.Unlock()
 
-	expireReachability(time.Now())
+	expireReachability(now)
 
 	if _, ok := lastDeviceReachability("dev-stale"); ok {
 		t.Error("stale device entry must be evicted")
@@ -472,6 +495,18 @@ func TestExpireReachabilityDropsStaleEntries(t *testing.T) {
 	}
 	if _, ok := lastIPReachability("192.0.2.2"); !ok {
 		t.Error("fresh IP entry must be kept")
+	}
+	if _, ok := lastDeviceReachability("dev-threshold"); ok {
+		t.Error("device entry at the exact maximum age must be evicted")
+	}
+	if _, ok := lastIPReachability("192.0.2.3"); ok {
+		t.Error("IP entry at the exact maximum age must be evicted")
+	}
+	if _, ok := lastDeviceReachability("dev-almost-stale"); !ok {
+		t.Error("device entry just below the maximum age must be kept")
+	}
+	if _, ok := lastIPReachability("192.0.2.4"); !ok {
+		t.Error("IP entry just below the maximum age must be kept")
 	}
 }
 
@@ -549,6 +584,21 @@ func TestPingEngineExpiryUsesBufferedReply(t *testing.T) {
 	})
 }
 
+func TestPingEngineExpiryWithoutWaiterCountsLossSafely(t *testing.T) {
+	e, pj, _ := newTestPingJob(t, false)
+	pj.probeCount = 1
+	e.live[pj] = struct{}{}
+
+	e.mu.Lock()
+	e.expireProbeLocked(pj, 0)
+	e.mu.Unlock()
+
+	if !pj.probes[0].checked || pj.resolved != 1 {
+		t.Fatalf("probe state after expiry = checked %t, resolved %d; want checked and resolved once",
+			pj.probes[0].checked, pj.resolved)
+	}
+}
+
 // TestPingEngineFinishSweepUsesBufferedReply covers a round that ends
 // (context cancel or deadline) while a probe's reply sits in the waiter's
 // own channel: the sweep must count it as answered, not lost (issue 242).
@@ -588,6 +638,33 @@ func TestPingEngineFinishSweepUsesBufferedReply(t *testing.T) {
 	}
 	if len(sock.waiters) != 0 {
 		t.Error("socket must unregister the accounted waiter")
+	}
+}
+
+func TestPingEngineExecNoRepliesHasZeroRTT(t *testing.T) {
+	reachabilityMu.Lock()
+	delete(reachByDevice, "dev-1")
+	reachabilityMu.Unlock()
+	orig := execPingSeries
+	execPingSeries = func(context.Context, string, int, int) (int, float64, error) {
+		return 0, 0, errors.New("no replies in ping output")
+	}
+	t.Cleanup(func() { execPingSeries = orig })
+	e, pj, out := newTestPingJob(t, true)
+	e.execPingRound(pj)
+
+	check := wantResult[*pb.MonitoringCheck](t, out, "monitoring_check", 5*time.Second)
+	if check.Status != "failure" || check.GetPacketLossPercent() != 100 {
+		t.Fatalf("no-reply round = status %q loss %v, want failure/100", check.Status, check.GetPacketLossPercent())
+	}
+	if check.ResponseTimeMs != 0 {
+		t.Fatalf("no-reply round RTT = %v, want zero", check.ResponseTimeMs)
+	}
+	if entry, ok := lastDeviceReachability("dev-1"); !ok || entry.reachable {
+		t.Fatalf("no-reply reachability = %+v, present %v; want present and unreachable", entry, ok)
+	}
+	if pj.localErrors != len(pj.probes) && pj.localErrors != 0 {
+		t.Fatalf("local errors = %d, want either zero device failures or one per local probe", pj.localErrors)
 	}
 }
 

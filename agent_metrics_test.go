@@ -33,6 +33,52 @@ func TestAgentMetricsScheduleLagP95(t *testing.T) {
 	}
 }
 
+func TestAgentMetricsScheduleLagCapacityBoundary(t *testing.T) {
+	m := &agentMetrics{
+		scheduleLag: make([]uint64, scheduleLagCapacity),
+	}
+	m.recordScheduleLag(123 * time.Millisecond)
+	if len(m.scheduleLag) != scheduleLagCapacity {
+		t.Fatalf("schedule lag length = %d, want fixed capacity %d", len(m.scheduleLag), scheduleLagCapacity)
+	}
+	if m.scheduleLag[0] != 123 || m.scheduleLagPos != 1 {
+		t.Fatalf("ring head/position = %d/%d, want 123/1", m.scheduleLag[0], m.scheduleLagPos)
+	}
+}
+
+func TestDebugServerReadHeaderTimeout(t *testing.T) {
+	if got := debugServerReadHeaderTimeout(); got != 5*time.Second {
+		t.Fatalf("read-header timeout = %v, want 5s", got)
+	}
+}
+
+func TestPoolLoadSnapshotsHandlesNilFunctionPointer(t *testing.T) {
+	previous := poolLoadSnapshotHook.Load()
+	t.Cleanup(func() { poolLoadSnapshotHook.Store(previous) })
+	var hook func() []poolLoadSnapshot
+	poolLoadSnapshotHook.Store(&hook)
+	if snapshots := poolLoadSnapshots(); snapshots != nil {
+		t.Fatalf("nil load hook returned snapshots: %v", snapshots)
+	}
+}
+
+func TestInstallPoolLoadSnapshotHookPublishesPools(t *testing.T) {
+	previous := poolLoadSnapshotHook.Load()
+	t.Cleanup(func() { poolLoadSnapshotHook.Store(previous) })
+	pools := &jobPools{snmp: newWorkerPool(1)}
+	t.Cleanup(pools.snmp.stop)
+
+	installPoolLoadSnapshotHook(pools)
+	snapshots := poolLoadSnapshots()
+	if len(snapshots) == 0 || snapshots[0].Name != "snmp" {
+		t.Fatalf("installed pool snapshot = %v, want SNMP pool", snapshots)
+	}
+	installPoolLoadSnapshotHook(nil)
+	if snapshots := poolLoadSnapshots(); snapshots != nil {
+		t.Fatalf("cleared pool hook returned snapshots: %v", snapshots)
+	}
+}
+
 func TestAgentMetricsScheduleLagWindow(t *testing.T) {
 	m := &agentMetrics{}
 	for i := range scheduleLagCapacity {
@@ -44,6 +90,20 @@ func TestAgentMetricsScheduleLagWindow(t *testing.T) {
 	// the retained 1..2047 samples dominate it.
 	if !ok || got != 1946 {
 		t.Fatalf("rolling window p95 = (%d, %t), want 1946", got, ok)
+	}
+}
+
+func TestInstallPoolLoadSnapshotHookNilClearsSnapshot(t *testing.T) {
+	previous := poolLoadSnapshotHook.Load()
+	t.Cleanup(func() { poolLoadSnapshotHook.Store(previous) })
+	stale := func() []poolLoadSnapshot {
+		return []poolLoadSnapshot{{Name: "stale", Busy: 1}}
+	}
+	poolLoadSnapshotHook.Store(&stale)
+
+	installPoolLoadSnapshotHook(nil)
+	if got := poolLoadSnapshots(); got != nil {
+		t.Fatalf("pool snapshots after clearing = %+v, want none", got)
 	}
 }
 

@@ -4,11 +4,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/gosnmp/gosnmp"
 	"github.com/towerops-app/towerops-agent/pb"
+	"google.golang.org/protobuf/proto"
 	"pgregory.net/rapid"
 )
 
@@ -53,6 +56,18 @@ func TestSnmpResultFrameDurations(t *testing.T) {
 			[]snmpResultBucket{{values: values, duration: 50_001 * time.Millisecond}}, false)
 		if len(frames) != 2 || frames[0].DurationMs != 50_000 || frames[1].DurationMs != 1 {
 			t.Fatalf("uneven frame durations = %v, want 50000ms plus 1ms", frames)
+		}
+	})
+	t.Run("uneven subsecond duration remainder is distributed positively", func(t *testing.T) {
+		values := make(map[string]string, 50_001)
+		for i := range 50_001 {
+			values["1.3.6.1.2.1.2."+strconv.Itoa(i)] = "value"
+		}
+		const duration = 50_051 * time.Second
+		frames := buildSnmpResultFrames(&pb.AgentJob{JobType: pb.JobType_POLL},
+			[]snmpResultBucket{{values: values, duration: duration}}, false)
+		if len(frames) != 2 || frames[0].DurationMs != 50_049_999 || frames[1].DurationMs != 1_000 {
+			t.Fatalf("uneven duration frames = %v, want 50049999ms and 1000ms", frames)
 		}
 	})
 
@@ -145,6 +160,7 @@ func TestSnmpDurationMillis(t *testing.T) {
 }
 
 func TestExecuteSnmpJobEmitsFrameCosts(t *testing.T) {
+	logs := agtCaptureLogs(t)
 	orig := snmpDial
 	t.Cleanup(func() { snmpDial = orig })
 	value := strings.Repeat("x", 6000)
@@ -217,6 +233,9 @@ func TestExecuteSnmpJobEmitsFrameCosts(t *testing.T) {
 	if first.ResultBytes == 0 || second.ResultBytes == 0 ||
 		first.Sequence != 1 || second.Sequence != 2 || first.Final || !second.Final {
 		t.Fatalf("cost frames lost size or split semantics: %v / %v", first, second)
+	}
+	if logs.has("snmp job recorded absent OIDs as empty") {
+		t.Fatalf("SNMP job logged absent OIDs when none were absent\\n%s", logs.dump())
 	}
 }
 
@@ -323,6 +342,54 @@ func TestSnmpResultEntryLimitAcrossBuckets(t *testing.T) {
 	}
 }
 
+func TestSnmpResultBucketsPackAtExactEntryLimit(t *testing.T) {
+	first := make(map[string]string, 20_000)
+	second := make(map[string]string, 30_000)
+	for i := range 20_000 {
+		first["1.3.6.1.2.1.2."+strconv.Itoa(i)] = "first"
+	}
+	for i := range 30_000 {
+		second["1.3.6.1.2.1.4."+strconv.Itoa(i)] = "second"
+	}
+	frames := buildSnmpResultFrames(&pb.AgentJob{JobType: pb.JobType_POLL}, []snmpResultBucket{
+		{label: "1.3.6.1.2.1.2", values: first, completed: true},
+		{label: "1.3.6.1.2.1.4", values: second, completed: true},
+	}, false)
+	if len(frames) != 1 || len(frames[0].OidValues) != maxResultOIDValues || len(frames[0].CompletedRoots) != 2 {
+		t.Fatalf("exact-limit bucket frames = %d", len(frames))
+	}
+}
+func TestSnmpResultBucketsPackAtExactByteBoundary(t *testing.T) {
+	firstOID := "1.3.6.1.4.1.123"
+	secondOID := "1.3.6.1.4.1.1234"
+	frames := buildSnmpResultFrames(&pb.AgentJob{JobType: pb.JobType_POLL, MaxResultBytes: 1}, []snmpResultBucket{
+		{label: "1.3.6.1.4.1.123", values: map[string]string{firstOID: ""}, completed: true},
+		{label: "1.3.6.1.4.1.1234", values: map[string]string{secondOID: strings.Repeat("x", 979)}, completed: true},
+	}, false)
+	if len(frames) != 1 || len(frames[0].OidValues) != 2 || len(frames[0].CompletedRoots) != 2 {
+		t.Fatalf("exact-fit bucket frames = %v, want both buckets in one frame", frames)
+	}
+}
+func TestSnmpResultByteTruncationIncludesExactByteLimitEntry(t *testing.T) {
+	logs := agtCaptureLogs(t)
+	largeOID := "1.3.6.1.4.1.1234"
+	smallOID := "1.3.6.1.4.1.1235"
+	values := map[string]string{
+		largeOID: strings.Repeat("x", 1000),
+		smallOID: "y",
+	}
+	frames := buildSnmpResultFrames(&pb.AgentJob{JobType: pb.JobType_POLL, MaxResultBytes: 1},
+		[]snmpResultBucket{{label: "1.3.6.1.4.1", values: values, completed: true}}, false)
+	if len(frames) != 1 || len(frames[0].OidValues) != 1 {
+		t.Fatalf("exact-limit truncation frames = %v, want one exact-fit entry", frames)
+	}
+	if got := frames[0].OidValues[largeOID]; got != values[largeOID] {
+		t.Fatalf("exact-limit value = %d bytes, want %d", len(got), len(values[largeOID]))
+	}
+	if !logs.has("dropped=1") {
+		t.Fatalf("truncation log = %q, want dropped=1", logs.dump())
+	}
+}
 func TestSnmpResultByteTruncationRespectsEntryLimit(t *testing.T) {
 	values := make(map[string]string, 100_001)
 	value := strings.Repeat("x", 64)
@@ -2064,6 +2131,43 @@ func (c *cancelOnErrCallContext) Err() error {
 	return c.Context.Err()
 }
 
+func TestCredentialProbeFirstCandidateMatchDoesNotCountFailure(t *testing.T) {
+	orig := snmpDial
+	origJitter := credentialProbeJitter
+	jitterCalls := 0
+	credentialProbeJitter = func(context.Context, time.Duration) {
+		jitterCalls++
+	}
+	t.Cleanup(func() { credentialProbeJitter = origJitter })
+	snmpDial = func(context.Context, *pb.AgentJob) (snmpQuerier, func(), error) {
+		return &mockSnmpQuerier{
+			getFunc: func([]string) (*gosnmp.SnmpPacket, error) {
+				return probeSystemPacket(), nil
+			},
+		}, func() {}, nil
+	}
+	t.Cleanup(func() { snmpDial = orig })
+
+	out := newResultQueue(1)
+	before := jobSummary.failed.Load()
+	executeCredentialProbe(context.Background(), &pb.AgentJob{
+		JobId: "p-first-match",
+		CredentialProbe: &pb.CredentialProbe{
+			Candidates: []*pb.SnmpDevice{{Ip: "192.0.2.1", Community: "working", Version: "2c"}},
+		},
+	}, out)
+	result := decodeQueuedResult[*pb.CredentialProbeResult](t, <-out.items)
+	if result.MatchedIndex != 0 || result.ErrorMessage != "" {
+		t.Fatalf("first candidate result = (%d, %q), want match 0", result.MatchedIndex, result.ErrorMessage)
+	}
+	if got := jobSummary.failed.Load() - before; got != 0 {
+		t.Fatalf("matched first candidate incremented failures by %d", got)
+	}
+	if jitterCalls != 0 {
+		t.Fatalf("first candidate incurred %d inter-candidate delays", jitterCalls)
+	}
+}
+
 func TestExecuteCredentialProbe(t *testing.T) {
 	t.Run("nil probe", func(t *testing.T) {
 		out := newResultQueue(1)
@@ -2253,6 +2357,14 @@ func TestExecuteCredentialProbe(t *testing.T) {
 	})
 
 	t.Run("pre-cancelled context sends nothing", func(t *testing.T) {
+		orig := snmpDial
+		dialed := 0
+		snmpDial = func(context.Context, *pb.AgentJob) (snmpQuerier, func(), error) {
+			dialed++
+			return nil, nil, errors.New("must not dial")
+		}
+		t.Cleanup(func() { snmpDial = orig })
+
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 
@@ -2268,6 +2380,9 @@ func TestExecuteCredentialProbe(t *testing.T) {
 		case o := <-out.items:
 			t.Fatalf("pre-cancelled probe queued result %q", o.event)
 		default:
+		}
+		if dialed != 0 {
+			t.Fatalf("pre-cancelled probe dialed %d candidates, want none", dialed)
 		}
 	})
 
@@ -3562,5 +3677,653 @@ func TestSnmpOIDCompare(t *testing.T) {
 	// leading dot; the truncation sort must treat them as equal.
 	if got := snmpOIDCompare(".1.3.6.1.2.1.1.1", "1.3.6.1.2.1.1.1"); got != 0 {
 		t.Fatalf("snmpOIDCompare(dot-variant equal) = %d, want 0", got)
+	}
+}
+
+func TestExecuteSnmpJobCachedObservationTracksDeadlineAndRTT(t *testing.T) {
+	const deviceID = "snmp-mutation-cached-observation"
+	job := &pb.AgentJob{
+		JobId: deviceID, DeviceId: deviceID, DeadlineMs: 2_000,
+		SnmpDevice: &pb.SnmpDevice{Ip: "127.0.0.1", Port: 161, Version: "2c", Community: "public"},
+		Queries: []*pb.SnmpQuery{{
+			QueryType: pb.QueryType_GET,
+			Oids:      []string{".1.3.6.1.2.1.1.1.0"},
+		}},
+	}
+	state := defaultSNMPEngine.state(job)
+	mock := &mockSnmpQuerier{getFunc: func(oids []string) (*gosnmp.SnmpPacket, error) {
+		return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{intVar(oids[0], 1)}}, nil
+	}}
+	originalDial := snmpDial
+	var deadlineRemaining time.Duration
+	snmpDial = func(ctx context.Context, _ *pb.AgentJob) (snmpQuerier, func(), error) {
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			t.Error("job context has no deadline")
+		} else {
+			deadlineRemaining = time.Until(deadline)
+		}
+		return &rateLimitedQuerier{ctx: ctx, q: mock, cached: true}, func() {}, nil
+	}
+	t.Cleanup(func() { snmpDial = originalDial })
+
+	executeSnmpJob(context.Background(), job, testQueue())
+	if deadlineRemaining < 1900*time.Millisecond || deadlineRemaining > 2*time.Second {
+		t.Fatalf("job deadline remaining = %v, want about 2s", deadlineRemaining)
+	}
+	state.mu.Lock()
+	rtt := state.rtt
+	state.mu.Unlock()
+	if rtt <= 0 {
+		t.Fatalf("successful cached GET did not update RTT: %v", rtt)
+	}
+}
+
+func TestSnmpGetErrorLogsBatchWithoutLeadingSeparator(t *testing.T) {
+	logs := agtCaptureLogs(t)
+	_ = snmpGetError([]string{"1.3.6.1.2", "1.3.6.1.3"}, time.Second, errors.New("timeout"))
+	if !logs.has("batch=1.3.6.1.2, 1.3.6.1.3") {
+		t.Fatalf("SNMP batch log missing the canonical list\n%s", logs.dump())
+	}
+	if logs.has("batch=, 1.3.6.1.2") {
+		t.Fatalf("SNMP batch log has a leading separator\n%s", logs.dump())
+	}
+}
+
+func TestRootListsReserveHandlesSharedAndNamedBuckets(t *testing.T) {
+	shared := rootListsReserve([]snmpResultBucket{{label: ""}})
+	if shared != repeatedStringSize(getBucketTruncatedLabel) {
+		t.Fatalf("shared GET reserve = %d, want one sentinel %d", shared, repeatedStringSize(getBucketTruncatedLabel))
+	}
+	const root = "1.3.6.1.2.1"
+	named := rootListsReserve([]snmpResultBucket{{label: root}})
+	if named != 2*repeatedStringSize(root) {
+		t.Fatalf("named root reserve = %d, want complete plus truncated metadata %d", named, 2*repeatedStringSize(root))
+	}
+}
+
+func TestNewSnmpConnPortBoundaries(t *testing.T) {
+	ctx := context.Background()
+	conn, err := newSnmpConn(ctx, &pb.SnmpDevice{Ip: "127.0.0.1", Port: 65535})
+	if err != nil || conn.Port != 65535 {
+		t.Fatalf("maximum port connection = %v, %v", conn, err)
+	}
+	if _, err := newSnmpConn(ctx, &pb.SnmpDevice{Ip: "127.0.0.1", Port: 65536}); err == nil {
+		t.Fatal("port above uint16 range was accepted")
+	}
+}
+
+func TestSNMPOctetEntrySizeMatchesProtobufWireSize(t *testing.T) {
+	for _, keyLength := range []int{1, 127, 128} {
+		for _, valueLength := range []int{0, 1, 127, 128, 16383, 16384} {
+			key := strings.Repeat("k", keyLength)
+			value := bytes.Repeat([]byte{0xa5}, valueLength)
+			got := octetEntrySize(key, value)
+			want := int64(proto.Size(&pb.SnmpResult{
+				OidOctets: map[string][]byte{key: value},
+			}))
+			if got != want {
+				t.Errorf("octetEntrySize(%d,%d) = %d, proto.Size = %d",
+					keyLength, valueLength, got, want)
+			}
+		}
+	}
+}
+
+func TestSnmpSilentProbeSkipBoundary(t *testing.T) {
+	job := &pb.AgentJob{DeviceId: "snmp-mutation-skip-boundary"}
+	publishReachability(job.DeviceId, nil, false)
+	t.Cleanup(func() {
+		reachabilityMu.Lock()
+		delete(reachByDevice, job.DeviceId)
+		reachabilityMu.Unlock()
+	})
+
+	state := newSNMPDeviceState(defaultSNMPDevicePDURate)
+	state.markSilent(false)
+	for i := 0; i < snmpSilentMaxSkips; i++ {
+		if state.silentProbeDue(job) {
+			t.Fatalf("probe was due on suppressed tick %d, want exactly %d skips", i+1, snmpSilentMaxSkips)
+		}
+	}
+	if !state.silentProbeDue(job) {
+		t.Fatal("unreachable ping hint suppressed more than the configured number of ticks")
+	}
+}
+
+func TestSnmpRequestTimeoutUsesMeasuredRTT(t *testing.T) {
+	state := newSNMPDeviceState(defaultSNMPDevicePDURate)
+	state.rtt = 100 * time.Millisecond
+	if got, want := state.requestTimeout(), 400*time.Millisecond; got != want {
+		t.Fatalf("requestTimeout with 100ms RTT = %v, want %v", got, want)
+	}
+}
+
+func TestSNMPAdaptiveStateAtHardCeilings(t *testing.T) {
+	getState := newSNMPDeviceState(defaultSNMPDevicePDURate)
+	getState.getBatchSize = snmpMaxOIDsPerGet
+	getState.noteGetBatchOK()
+	if getState.getCleanBatches != 0 || getState.getSize() != snmpMaxOIDsPerGet {
+		t.Fatalf("GET recovery at its hard ceiling changed state: size=%d clean=%d",
+			getState.getSize(), getState.getCleanBatches)
+	}
+
+	bulkState := newSNMPDeviceState(defaultSNMPDevicePDURate)
+	bulkState.bulkMaxRepetition = 64
+	bulkState.bulkCleanReplies = snmpAdaptiveRecoverAfter - 1
+	if got := bulkState.noteBulkFull(); got != 64 {
+		t.Fatalf("bulk repetitions at hard ceiling = %d, want 64", got)
+	}
+	if bulkState.bulkCleanReplies != snmpAdaptiveRecoverAfter {
+		t.Fatalf("full reply counter at hard ceiling = %d, want %d without a growth step",
+			bulkState.bulkCleanReplies, snmpAdaptiveRecoverAfter)
+	}
+}
+
+func TestSnmpGetRecoveryThresholdAndStep(t *testing.T) {
+	state := newSNMPDeviceState(defaultSNMPDevicePDURate)
+	state.getBatchSize = 4
+	state.getFailCeiling = 12
+	state.getFailAt = time.Now()
+
+	for i := 1; i < snmpAdaptiveRecoverAfter; i++ {
+		state.noteGetBatchOK()
+		if got := state.getSize(); got != 4 {
+			t.Fatalf("GET size grew to %d after only %d clean batches", got, i)
+		}
+	}
+	state.noteGetBatchOK()
+	// The fresh failure at 12 caps growth at 11; four grows halfway to 7.
+	if got := state.getSize(); got != 7 {
+		t.Fatalf("GET size after the recovery threshold = %d, want exact halfway step 7", got)
+	}
+	if state.getCleanBatches != 0 {
+		t.Fatalf("clean-batch counter = %d after growth, want reset to zero", state.getCleanBatches)
+	}
+}
+
+func TestSnmpGetCeilingBoundaries(t *testing.T) {
+	t.Run("single OID failure does not impose a zero ceiling", func(t *testing.T) {
+		state := newSNMPDeviceState(defaultSNMPDevicePDURate)
+		state.getFailCeiling = 1
+		state.getFailAt = time.Now()
+		if got := state.getCeilingAtLocked(state.getFailAt); got != snmpMaxOIDsPerGet {
+			t.Fatalf("ceiling after a one-OID failure = %d, want default %d", got, snmpMaxOIDsPerGet)
+		}
+	})
+
+	t.Run("failure expires exactly at the TTL", func(t *testing.T) {
+		state := newSNMPDeviceState(defaultSNMPDevicePDURate)
+		state.getFailCeiling = 12
+		state.getFailAt = time.Unix(1_000, 0)
+		now := state.getFailAt.Add(snmpAdaptiveCeilingTTL)
+		if got := state.getCeilingAtLocked(now); got != snmpMaxOIDsPerGet {
+			t.Fatalf("ceiling exactly at failure TTL = %d, want default %d", got, snmpMaxOIDsPerGet)
+		}
+	})
+}
+
+func TestSnmpBulkRecoveryThresholdAndCeilingExpiry(t *testing.T) {
+	t.Run("one full reply does not grow", func(t *testing.T) {
+		state := newSNMPDeviceState(defaultSNMPDevicePDURate)
+		state.bulkMaxRepetition = 4
+		state.bulkFailCeiling = 12
+		state.bulkFailAt = time.Now()
+		if got := state.noteBulkFull(); got != 4 {
+			t.Fatalf("repetitions after one full reply = %d, want 4 until the recovery threshold", got)
+		}
+	})
+
+	t.Run("failure expires exactly at the TTL", func(t *testing.T) {
+		state := newSNMPDeviceState(defaultSNMPDevicePDURate)
+		state.bulkFailCeiling = 12
+		state.bulkFailAt = time.Unix(1_000, 0)
+		now := state.bulkFailAt.Add(snmpAdaptiveCeilingTTL)
+		if got := state.bulkCeilingAtLocked(now, 64); got != 64 {
+			t.Fatalf("bulk ceiling exactly at failure TTL = %d, want hard ceiling 64", got)
+		}
+	})
+}
+
+func TestSnmpTimeThresholds(t *testing.T) {
+	now := time.Unix(2_000, 0)
+
+	entry := deviceReachability{reachable: false, at: now.Add(-snmpPingHintMaxAge)}
+	if reachabilityBlocksProbe(entry, now) {
+		t.Fatal("ping hint still blocks a probe exactly at its maximum age")
+	}
+	entry.at = now.Add(-snmpPingHintMaxAge + time.Nanosecond)
+	if !reachabilityBlocksProbe(entry, now) {
+		t.Fatal("fresh unreachable ping hint must block a silent-device probe")
+	}
+
+	state := newSNMPDeviceState(defaultSNMPDevicePDURate)
+	state.lastSeen = now.Add(-snmpDeviceStateIdleTTL)
+	if !state.evictable(now, snmpDeviceStateIdleTTL) {
+		t.Fatal("device state is not evictable exactly at its idle TTL")
+	}
+	if !snmpSessionExpired(now.Add(-snmpSessionIdleTimeout), now) {
+		t.Fatal("cached session is not expired exactly at its idle timeout")
+	}
+}
+
+func TestSnmpDialLegacyZeroesUseDefaults(t *testing.T) {
+	state := newSNMPDeviceState(1000)
+	t.Cleanup(func() { state.closeIdle(time.Now(), true) })
+	job := &pb.AgentJob{SnmpDevice: &pb.SnmpDevice{
+		Ip: "127.0.0.1", Port: snwTFreeUDPPort(t), Version: "2c", Community: "public",
+	}}
+
+	querier, release, err := state.dial(context.Background(), job)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer release()
+	conn := querier.(*rateLimitedQuerier).q.(*gosnmp.GoSNMP)
+	if conn.Timeout != defaultSNMPRequestTimeout {
+		t.Errorf("legacy zero timeout produced %v, want default %v", conn.Timeout, defaultSNMPRequestTimeout)
+	}
+	if conn.Retries != defaultSNMPRetries {
+		t.Errorf("legacy zero retries produced %d, want default %d", conn.Retries, defaultSNMPRetries)
+	}
+}
+
+func TestSnmpSuccessfulExchangeMarksResponseAndRTT(t *testing.T) {
+	observation := &snmpObservation{}
+	observation.observe(time.Millisecond, nil)
+	if !observation.responded {
+		t.Fatal("successful exchange did not mark the job as having received a response")
+	}
+
+	state := newSNMPDeviceState(defaultSNMPDevicePDURate)
+	jobObservation := &snmpObservation{}
+	querier := &snmpJobQuerier{state: state, observation: jobObservation}
+	querier.observe(time.Now().Add(-100*time.Millisecond), nil)
+	if !jobObservation.responded {
+		t.Fatal("job querier did not publish its successful response")
+	}
+	if state.rtt <= 0 {
+		t.Fatalf("successful exchange RTT = %v, want a positive sample", state.rtt)
+	}
+}
+
+func TestSnmpDurationAccounting(t *testing.T) {
+	states := []*snmpWalkRootState{{duration: 2 * time.Second}, {duration: 4 * time.Second}}
+	scaleDurations(states, 12*time.Second, 6*time.Second)
+	if states[0].duration != 4*time.Second || states[1].duration != 8*time.Second {
+		t.Fatalf("scaled durations = %v, %v; want 4s, 8s", states[0].duration, states[1].duration)
+	}
+	if got := batchDuration(12*time.Second, 3); got != 4*time.Second {
+		t.Fatalf("batchDuration(12s, 3) = %v, want 4s", got)
+	}
+}
+
+func TestSnmpResolveExactRootsExactBatchEnd(t *testing.T) {
+	root := ".1.3.6.1.2.700.0"
+	state := newSnmpWalkRootState(root)
+	mock := &mockSnmpQuerier{getFunc: func(oids []string) (*gosnmp.SnmpPacket, error) {
+		return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{intVar(oids[0], 7)}}, nil
+	}}
+
+	resolveExactRoots(mock, nil, []*snmpWalkRootState{state})
+	if len(mock.getRequests) != 1 || mock.getRequests[0] != root {
+		t.Fatalf("exact-root GETs = %v, want only %s", mock.getRequests, root)
+	}
+	if state.err != nil || state.values[root[1:]] != "7" {
+		t.Fatalf("exact-root state = error %v, values %v", state.err, state.values)
+	}
+}
+
+func TestSnmpWalkDoesNotHandoffOrdinaryNestedRow(t *testing.T) {
+	const outer = ".1.3.6.1.2"
+	const inner = ".1.3.6.1.2.1"
+	script := &multiBulkScript{packets: []*gosnmp.SnmpPacket{
+		{Variables: []gosnmp.SnmpPDU{intVar(inner+".1", 1), endVar(inner + ".1")}},
+		{Variables: []gosnmp.SnmpPDU{endVar(outer)}},
+	}}
+	mock := &mockSnmpQuerier{getBulkFunc: script.bulk}
+
+	buckets, errs := snmpWalkRoots(context.Background(), mock, []string{outer, inner}, false, nil)
+	for _, rootErr := range errs {
+		if rootErr.err != nil {
+			t.Fatalf("root %s failed: %v", rootErr.root, rootErr.err)
+		}
+	}
+	if got := buckets[0].values[(inner + ".1")[1:]]; got != "1" {
+		t.Fatalf("outer root did not retain its ordinary nested row: %v", buckets[0].values)
+	}
+	if len(buckets[1].values) != 0 {
+		t.Fatalf("inner root received a duplicate from the outer root's own slot: %v", buckets[1].values)
+	}
+}
+
+func TestSnmpWalkReplyBoundaries(t *testing.T) {
+	const a = ".1.3.6.1.2.710"
+	const b = ".1.3.6.1.2.711"
+
+	t.Run("one row per root keeps the shared walk", func(t *testing.T) {
+		script := &multiBulkScript{packets: []*gosnmp.SnmpPacket{
+			{Variables: []gosnmp.SnmpPDU{intVar(a+".1", 1), intVar(b+".1", 2)}},
+			{Variables: []gosnmp.SnmpPDU{endVar(a + ".1"), endVar(b + ".1")}},
+		}}
+		mock := &mockSnmpQuerier{getBulkFunc: script.bulk}
+		_, errs := snmpWalkRoots(context.Background(), mock, []string{a, b}, false, nil)
+		for _, rootErr := range errs {
+			if rootErr.err != nil {
+				t.Fatalf("root %s failed: %v", rootErr.root, rootErr.err)
+			}
+		}
+		want := [][]string{{a, b}, {a + ".1", b + ".1"}}
+		if !reflect.DeepEqual(script.requests, want) {
+			t.Fatalf("GETBULK requests = %v, want shared follow-up %v", script.requests, want)
+		}
+	})
+
+	t.Run("short reply requeues both surviving roots separately", func(t *testing.T) {
+		script := &multiBulkScript{packets: []*gosnmp.SnmpPacket{
+			{Variables: []gosnmp.SnmpPDU{intVar(a+".1", 1)}},
+			{Variables: []gosnmp.SnmpPDU{endVar(a + ".1")}},
+			{Variables: []gosnmp.SnmpPDU{endVar(b)}},
+		}}
+		mock := &mockSnmpQuerier{getBulkFunc: script.bulk}
+		buckets, errs := snmpWalkRoots(context.Background(), mock, []string{a, b}, false, nil)
+		for _, rootErr := range errs {
+			if rootErr.err != nil {
+				t.Fatalf("root %s failed: %v", rootErr.root, rootErr.err)
+			}
+		}
+		if !buckets[0].completed || !buckets[1].completed {
+			t.Fatal("both roots must complete after a short reply is retried")
+		}
+		want := [][]string{{a, b}, {a + ".1"}, {b}}
+		if !reflect.DeepEqual(script.requests, want) {
+			t.Fatalf("GETBULK requests = %v, want split retry %v", script.requests, want)
+		}
+	})
+}
+
+func TestSnmpWalkV1StopsAfterRootError(t *testing.T) {
+	const a = ".1.3.6.1.2.720"
+	const b = ".1.3.6.1.2.721"
+	mock := &mockSnmpQuerier{nextFunc: func([]string) (*gosnmp.SnmpPacket, error) {
+		return nil, errors.New("request timeout")
+	}}
+
+	buckets, errs := snmpWalkRootsV1(context.Background(), mock, []string{a, b}, nil)
+	if len(buckets) != 1 || len(errs) != 1 || len(mock.nextRequests) != 1 {
+		t.Fatalf("after first root error: buckets %d, errors %d, requests %v; want one of each", len(buckets), len(errs), mock.nextRequests)
+	}
+	if errs[0].err == nil || !errs[0].noResponse {
+		t.Fatalf("first root error = %+v, want a no-response transport error", errs[0])
+	}
+}
+
+func TestSnmpGetSuccessAdvancesAdaptation(t *testing.T) {
+	state := newSNMPDeviceState(defaultSNMPDevicePDURate)
+	state.getBatchSize = 4
+	state.getCleanBatches = snmpAdaptiveRecoverAfter - 1
+	state.getFailCeiling = 12
+	state.getFailAt = time.Now()
+	oids := []string{"1.3.6.1.4.1.730.1", "1.3.6.1.4.1.730.2", "1.3.6.1.4.1.730.3", "1.3.6.1.4.1.730.4"}
+	mock := &mockSnmpQuerier{getFunc: func(batch []string) (*gosnmp.SnmpPacket, error) {
+		vars := make([]gosnmp.SnmpPDU, len(batch))
+		for i, oid := range batch {
+			vars[i] = intVar("."+oid, i+1)
+		}
+		return &gosnmp.SnmpPacket{Variables: vars}, nil
+	}}
+
+	values := make(map[string]string)
+	absent, err := snmpGetWithRecovery(context.Background(), mock, &pb.SnmpDevice{}, state, oids, values)
+	if err != nil || absent != 0 || len(values) != 4 {
+		t.Fatalf("successful GET = absent %d, error %v, values %v", absent, err, values)
+	}
+	if got := state.getSize(); got != 7 {
+		t.Fatalf("successful fourth clean batch left GET size %d, want 7", got)
+	}
+}
+
+func TestSnmpGetTimeoutWithoutObserverDoesNotRecover(t *testing.T) {
+	oids := []string{"1.3.6.1.4.1.731.1", "1.3.6.1.4.1.731.2"}
+	mock := &mockSnmpQuerier{getFunc: func([]string) (*gosnmp.SnmpPacket, error) {
+		return nil, errors.New("request timeout")
+	}}
+
+	absent, err := snmpGetWithRecovery(context.Background(), mock, &pb.SnmpDevice{}, newSNMPDeviceState(defaultSNMPDevicePDURate), oids, make(map[string]string))
+	if err == nil || absent != 0 {
+		t.Fatalf("plain connection timeout = absent %d, error %v", absent, err)
+	}
+	if len(mock.getRequests) != len(oids) {
+		t.Fatalf("plain connection issued recovery requests without response history: %v", mock.getRequests)
+	}
+}
+
+func TestSnmpNoSuchNameDoesNotSetTooBigCeiling(t *testing.T) {
+	state := newSNMPDeviceState(defaultSNMPDevicePDURate)
+	initialSize := state.getSize()
+	oids := []string{"1.3.6.1.4.1.733.1", "1.3.6.1.4.1.733.2"}
+	mock := &mockSnmpQuerier{getFunc: func(batch []string) (*gosnmp.SnmpPacket, error) {
+		if len(batch) == 2 {
+			return &gosnmp.SnmpPacket{Error: gosnmp.NoSuchName}, nil
+		}
+		return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{intVar("."+batch[0], 1)}}, nil
+	}}
+	absent, err := snmpGetIntoOctets(mock, &pb.SnmpDevice{Version: "2c"}, state, oids, make(map[string]string), nil)
+	if err != nil || absent != 0 {
+		t.Fatalf("GET recovery = absent %d, error %v", absent, err)
+	}
+	if state.getFailCeiling != 0 {
+		t.Fatalf("noSuchName imposed a TooBig ceiling of %d", state.getFailCeiling)
+	}
+	if got := state.getSize(); got != initialSize {
+		t.Fatalf("GET size after noSuchName = %d, want unchanged %d", got, initialSize)
+	}
+}
+func TestSnmpGetRecoveryPreservesPartialAbsentOnLowError(t *testing.T) {
+	oids := []string{"1.3.6.1.4.1.732.1", "1.3.6.1.4.1.732.2", "1.3.6.1.4.1.732.3", "1.3.6.1.4.1.732.4"}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls := 0
+	mock := &mockSnmpQuerier{getFunc: func(batch []string) (*gosnmp.SnmpPacket, error) {
+		calls++
+		switch calls {
+		case 1:
+			return nil, errors.New("request timeout")
+		case 2:
+			return &gosnmp.SnmpPacket{Error: gosnmp.TooBig}, nil
+		case 3:
+			return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{{Name: "." + batch[0], Type: gosnmp.NoSuchObject}}}, nil
+		case 4:
+			cancel()
+			return nil, errors.New("request timeout")
+		default:
+			t.Fatalf("unexpected GET %d for %v", calls, batch)
+			return nil, errors.New("unexpected GET")
+		}
+	}}
+	conn := &snmpJobQuerier{q: mock, state: newSNMPDeviceState(defaultSNMPDevicePDURate), observation: &snmpObservation{responded: true}}
+
+	absent, err := snmpGetWithRecovery(ctx, conn, &pb.SnmpDevice{}, conn.state, oids, make(map[string]string))
+	if err == nil {
+		t.Fatal("recovery unexpectedly succeeded after the low half's transport error")
+	}
+	if absent != 1 {
+		t.Fatalf("absent count after low-half error = %d, want the one answered absent OID", absent)
+	}
+	if calls != 4 {
+		t.Fatalf("GET calls = %d, want outer batch, split low batch, and its two singleton requests", calls)
+	}
+}
+
+func TestSnmpErrorStatusBisectionCountsBothAbsentHalves(t *testing.T) {
+	oids := []string{"1.3.6.1.4.1.737.1", "1.3.6.1.4.1.737.2", "1.3.6.1.4.1.737.3", "1.3.6.1.4.1.737.4"}
+	mock := &mockSnmpQuerier{getFunc: func(batch []string) (*gosnmp.SnmpPacket, error) {
+		if len(batch) == 4 {
+			return &gosnmp.SnmpPacket{Error: gosnmp.GenErr, ErrorIndex: 1}, nil
+		}
+		vars := make([]gosnmp.SnmpPDU, len(batch))
+		for i, oid := range batch {
+			vars[i] = gosnmp.SnmpPDU{Name: "." + oid, Type: gosnmp.NoSuchObject}
+		}
+		return &gosnmp.SnmpPacket{Variables: vars}, nil
+	}}
+	values := make(map[string]string)
+	absent, err := snmpGetIntoOctets(mock, &pb.SnmpDevice{}, newSNMPDeviceState(defaultSNMPDevicePDURate), oids, values, nil)
+	if err != nil || absent != 4 || len(values) != 4 {
+		t.Fatalf("error-status recovery = absent %d, values %d, error %v; want four accounted absences", absent, len(values), err)
+	}
+}
+func TestSnmpResolveExactRootsIssuesNoEmptyBatch(t *testing.T) {
+	state := newSNMPDeviceState(defaultSNMPDevicePDURate)
+	state.getBatchSize = 1
+	calls := 0
+	mock := &mockSnmpQuerier{getFunc: func(batch []string) (*gosnmp.SnmpPacket, error) {
+		calls++
+		if len(batch) == 0 {
+			t.Fatal("exact-root resolution issued an empty GET")
+		}
+		return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{{Name: batch[0], Type: gosnmp.NoSuchObject}}}, nil
+	}}
+	resolveExactRoots(mock, state, []*snmpWalkRootState{newSnmpWalkRootState("1.3.6.1.4.1.740")})
+	if calls != 1 {
+		t.Fatalf("exact-root GET calls = %d, want 1", calls)
+	}
+}
+
+func TestSnmpRecoveryRecordsFailureCeiling(t *testing.T) {
+	oids := []string{"1.3.6.1.4.1.741.1", "1.3.6.1.4.1.741.2", "1.3.6.1.4.1.741.3", "1.3.6.1.4.1.741.4"}
+	state := newSNMPDeviceState(defaultSNMPDevicePDURate)
+	mock := &mockSnmpQuerier{getFunc: func(batch []string) (*gosnmp.SnmpPacket, error) {
+		if len(batch) == 4 {
+			return nil, errors.New("request timeout")
+		}
+		vars := make([]gosnmp.SnmpPDU, len(batch))
+		for i, oid := range batch {
+			vars[i] = intVar("."+oid, i+1)
+		}
+		return &gosnmp.SnmpPacket{Variables: vars}, nil
+	}}
+	conn := &snmpJobQuerier{q: mock, state: state, observation: &snmpObservation{responded: true}}
+	if _, err := snmpGetWithRecovery(context.Background(), conn, &pb.SnmpDevice{}, state, oids, make(map[string]string)); err != nil {
+		t.Fatalf("recovery failed: %v", err)
+	}
+	if state.getFailCeiling != len(oids) {
+		t.Fatalf("failure ceiling = %d, want the timed-out batch size %d", state.getFailCeiling, len(oids))
+	}
+}
+
+func TestSnmpWalkScalesRootDurationsToQueryElapsed(t *testing.T) {
+	const root = ".1.3.6.1.4.1.742"
+	const rows = 200_000
+	vars := make([]gosnmp.SnmpPDU, rows)
+	for i := range vars {
+		vars[i] = gosnmp.SnmpPDU{Name: root + "." + strconv.Itoa(i+1), Type: gosnmp.Integer, Value: i}
+	}
+	first := true
+	mock := &mockSnmpQuerier{getBulkFunc: func(oids []string, _ uint8, _ uint32) (*gosnmp.SnmpPacket, error) {
+		if first {
+			first = false
+			return &gosnmp.SnmpPacket{Variables: vars}, nil
+		}
+		return endOfMibViewPacket(oids[0]), nil
+	}}
+	buckets, errs := snmpWalkRoots(context.Background(), mock, []string{root}, false, nil)
+	if len(buckets) != 1 || len(errs) != 1 || errs[0].err != nil {
+		t.Fatalf("walk = %d buckets, %d errors (%v)", len(buckets), len(errs), errs)
+	}
+	if diff := errs[0].elapsed - buckets[0].duration; diff < 0 || diff > time.Microsecond {
+		t.Fatalf("root duration %v vs query elapsed %v: durations must be scaled to the wall time", buckets[0].duration, errs[0].elapsed)
+	}
+}
+
+func TestSnmpLastErrorIndexSplitsErrorStatusBatch(t *testing.T) {
+	calls := 0
+	oids := []string{"1.3.6.1.4.1.736.1", "1.3.6.1.4.1.736.2"}
+	mock := &mockSnmpQuerier{getFunc: func(batch []string) (*gosnmp.SnmpPacket, error) {
+		calls++
+		if len(batch) == 2 {
+			return &gosnmp.SnmpPacket{Error: gosnmp.GenErr, ErrorIndex: 2}, nil
+		}
+		return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{intVar("."+batch[0], 1)}}, nil
+	}}
+	absent, err := snmpGetIntoOctets(mock, &pb.SnmpDevice{}, newSNMPDeviceState(defaultSNMPDevicePDURate), oids, make(map[string]string), nil)
+	if err != nil || absent != 0 {
+		t.Fatalf("GET recovery = absent %d, error %v", absent, err)
+	}
+	if calls != 3 {
+		t.Fatalf("valid last error index made %d requests, want batch plus both halves", calls)
+	}
+}
+func TestSnmpZeroErrorIndexDoesNotSplitBatch(t *testing.T) {
+	calls := 0
+	mock := &mockSnmpQuerier{getFunc: func([]string) (*gosnmp.SnmpPacket, error) {
+		calls++
+		return &gosnmp.SnmpPacket{Error: gosnmp.GenErr}, nil
+	}}
+	_, err := snmpGetIntoOctets(mock, &pb.SnmpDevice{}, newSNMPDeviceState(defaultSNMPDevicePDURate),
+		[]string{"1.3.6.1.4.1.735.1", "1.3.6.1.4.1.735.2"}, make(map[string]string), nil)
+	if err == nil {
+		t.Fatal("zero error index unexpectedly recovered")
+	}
+	if calls != 1 {
+		t.Fatalf("zero error index caused %d requests, want one unsplit batch", calls)
+	}
+}
+func TestSnmpTooBigSizeUpdatesRequireBothHalves(t *testing.T) {
+	for _, failedHalf := range []string{"low", "high"} {
+		t.Run(failedHalf, func(t *testing.T) {
+			state := newSNMPDeviceState(defaultSNMPDevicePDURate)
+			initialSize := state.getSize()
+			oids := []string{"1.3.6.1.4.1.734.1", "1.3.6.1.4.1.734.2", "1.3.6.1.4.1.734.3", "1.3.6.1.4.1.734.4"}
+			mock := &mockSnmpQuerier{getFunc: func(batch []string) (*gosnmp.SnmpPacket, error) {
+				if len(batch) == 4 {
+					return &gosnmp.SnmpPacket{Error: gosnmp.TooBig}, nil
+				}
+				if (failedHalf == "low" && batch[0] == oids[0]) || (failedHalf == "high" && batch[0] == oids[2]) {
+					return nil, errors.New("half failed")
+				}
+				vars := make([]gosnmp.SnmpPDU, len(batch))
+				for i, oid := range batch {
+					vars[i] = intVar("."+oid, i+1)
+				}
+				return &gosnmp.SnmpPacket{Variables: vars}, nil
+			}}
+			_, err := snmpGetIntoOctets(mock, &pb.SnmpDevice{}, state, oids, make(map[string]string), nil)
+			if err == nil {
+				t.Fatal("partial TooBig recovery unexpectedly succeeded")
+			}
+			if got := state.getSize(); got != initialSize {
+				t.Fatalf("GET size after a failed half = %d, want unchanged %d", got, initialSize)
+			}
+		})
+	}
+}
+func TestSnmpGetRecoveryAddsAbsentFromBothHalves(t *testing.T) {
+	oids := []string{"1.3.6.1.4.1.733.1", "1.3.6.1.4.1.733.2", "1.3.6.1.4.1.733.3", "1.3.6.1.4.1.733.4"}
+	state := newSNMPDeviceState(defaultSNMPDevicePDURate)
+	mock := &mockSnmpQuerier{getFunc: func(batch []string) (*gosnmp.SnmpPacket, error) {
+		if len(batch) == 4 {
+			return nil, errors.New("request timeout")
+		}
+		vars := make([]gosnmp.SnmpPDU, len(batch))
+		for i, oid := range batch {
+			vars[i] = gosnmp.SnmpPDU{Name: "." + oid, Type: gosnmp.NoSuchObject}
+		}
+		return &gosnmp.SnmpPacket{Variables: vars}, nil
+	}}
+	conn := &snmpJobQuerier{q: mock, state: state, observation: &snmpObservation{responded: true}}
+	values := make(map[string]string)
+
+	absent, err := snmpGetWithRecovery(context.Background(), conn, &pb.SnmpDevice{}, state, oids, values)
+	if err != nil {
+		t.Fatalf("split recovery failed: %v", err)
+	}
+	if absent != 4 || len(values) != 4 {
+		t.Fatalf("split recovery = absent %d and %d values, want four absent values accounted from both halves", absent, len(values))
+	}
+	for _, oid := range oids {
+		if value, ok := values[oid]; !ok || value != "" {
+			t.Errorf("recovered OID %s = %q, present %t; want an accounted empty value", oid, value, ok)
+		}
 	}
 }

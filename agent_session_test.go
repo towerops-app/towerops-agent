@@ -98,9 +98,68 @@ func TestAbortDrainedSessionDuringShutdownKeepsShutdownDrain(t *testing.T) {
 	}
 }
 
-// The server replies only to rejected results, so acked results stay in
-// pending until the TTL sweep. The map is capped by count: the oldest entry
-// goes first.
+// Zero-result acknowledgements must not emit a release log.
+func TestAcknowledgementLogOnlyReportsReleasedResults(t *testing.T) {
+	logs := agtCaptureLogs(t)
+	logAcknowledgedResults(0)
+	if logs.has("server acknowledged results") {
+		t.Fatalf("zero-result acknowledgement was logged\n%s", logs.dump())
+	}
+	logAcknowledgedResults(1)
+	if !logs.has("server acknowledged results released=1") {
+		t.Fatalf("positive acknowledgement count was not logged with its released count\n%s", logs.dump())
+	}
+}
+
+func TestShouldStartQueuedFrameBoundaries(t *testing.T) {
+	now := time.Unix(100, 0)
+	for _, test := range []struct {
+		name      string
+		inFlight  bool
+		pausedTil time.Time
+		want      bool
+	}{
+		{name: "in flight", inFlight: true, pausedTil: now.Add(-time.Second), want: false},
+		{name: "pause in future", pausedTil: now.Add(time.Second), want: false},
+		{name: "exact pause deadline", pausedTil: now, want: true},
+		{name: "pause elapsed", pausedTil: now.Add(-time.Second), want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := shouldStartQueuedFrame(test.inFlight, test.pausedTil, now); got != test.want {
+				t.Fatalf("shouldStartQueuedFrame() = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
+// Pending entries are released through the cumulative acknowledged sequence;
+// entries above it and entries not stored in the spool remain pending.
+func TestReleasePendingThroughIncludesExactAcknowledgedSequence(t *testing.T) {
+	s := &session{pending: map[string]pendingResult{
+		"equal": {
+			spooled: true,
+			result:  outbound{sequence: 10},
+		},
+		"later": {
+			spooled: true,
+			result:  outbound{sequence: 11},
+		},
+		"not-spooled": {
+			result: outbound{sequence: 9},
+		},
+	}}
+	s.releasePendingThrough(10)
+	if _, ok := s.pending["equal"]; ok {
+		t.Fatal("pending result at the exact acknowledged sequence was retained")
+	}
+	if _, ok := s.pending["later"]; !ok {
+		t.Fatal("result above the cumulative acknowledgment was released")
+	}
+	if _, ok := s.pending["not-spooled"]; !ok {
+		t.Fatal("non-spooled pending result was released by an ack")
+	}
+}
+
 func TestTrackPendingCapsEntriesByCount(t *testing.T) {
 	s := &session{results: newResultQueue(4)}
 	total := maxPendingResults + 10
@@ -181,6 +240,31 @@ func TestTrackPendingFrameBreaksWhenNothingEvictable(t *testing.T) {
 // A binary V2 reply carries its status in the frame with the payload as the
 // bare response object; the rejection must still reach the overload retry
 // path rather than being logged unparseable (issue 188).
+func TestHandleResultReplyV2AcceptsEmptyAndObjectPayloads(t *testing.T) {
+	for _, payload := range []string{"", "{}"} {
+		t.Run("payload="+payload, func(t *testing.T) {
+			logs := agtCaptureLogs(t)
+			ref := "reply"
+			result := outbound{event: "result", sequence: 1}
+			s := &session{
+				results: newResultQueue(2),
+				pending: map[string]pendingResult{
+					ref: {result: result, results: []outbound{result}},
+				},
+			}
+			s.handleResultReply(channelMsg{
+				Ref: &ref, Status: "ok", Payload: json.RawMessage(payload),
+			})
+			if _, ok := s.pending[ref]; ok {
+				t.Fatal("successful V2 reply remained pending")
+			}
+			if logs.has("unparseable channel reply") {
+				t.Fatalf("valid empty/object V2 payload was rejected\n%s", logs.dump())
+			}
+		})
+	}
+}
+
 func TestHandleResultReplyParsesV2BinaryReply(t *testing.T) {
 	orig := overloadRetryDelay
 	t.Cleanup(func() { overloadRetryDelay = orig })
@@ -474,6 +558,7 @@ func TestDrainForShutdownCountsAckedResults(t *testing.T) {
 	sessionCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s := &session{ctx: sessionCtx, cancel: cancel, results: results, pools: pools, scheduler: pools.scheduler}
+	s.ackedResults.Store(5)
 
 	first := outbound{event: "result"}
 	if !results.enqueue(first) {

@@ -992,6 +992,21 @@ func TestHTTPCheck_RegexBodyOverLimitIsExplicit(t *testing.T) {
 	}
 }
 
+func TestHTTPCheck_RegexBodyAtLimitIsAccepted(t *testing.T) {
+	body := strings.Repeat("a", maxHTTPRegexBody)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, body)
+	}))
+	defer srv.Close()
+
+	status, output := executeHTTPCheck(context.Background(), &pb.HttpCheckConfig{
+		Url: srv.URL, Regex: `a`,
+	}, 5000)
+	if status != checkOK {
+		t.Fatalf("status/output = %d/%q, want a body at the regex limit to be checked", status, output)
+	}
+}
+
 func TestHTTPCheck_SlowServerTimeout(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(500 * time.Millisecond)
@@ -1255,6 +1270,41 @@ func TestTCPCheck_SendExpectMismatch(t *testing.T) {
 	if !strings.Contains(output, "Unexpected response") {
 		t.Fatalf("expected 'Unexpected response' in output, got %s", output)
 	}
+}
+
+func TestTCPCheck_StopsReadingAtResponseLimit(t *testing.T) {
+	client, server := net.Pipe()
+	t.Cleanup(func() { _ = client.Close(); _ = server.Close() })
+	original := tcpDialContext
+	t.Cleanup(func() { tcpDialContext = original })
+	tcpDialContext = func(context.Context, string, string) (net.Conn, error) {
+		return client, nil
+	}
+
+	const maxTCPResponse = 64 << 10
+	payload := append(bytes.Repeat([]byte{'x'}, maxTCPResponse), []byte("EXPECTED")...)
+	go func() { _, _ = server.Write(payload) }()
+
+	status, output := executeTCPCheck(context.Background(), &pb.TcpCheckConfig{
+		Host: "example.test", Port: 1234, Expect: "EXPECTED",
+	}, 5000)
+	if status != checkCritical || !strings.Contains(output, "Unexpected response") {
+		t.Fatalf("status/output = %d/%q, want the banner beyond the response limit to be ignored", status, output)
+	}
+}
+
+func TestTCPResponseForOutputBoundaries(t *testing.T) {
+	t.Run("exact limit is not truncated", func(t *testing.T) {
+		response := bytes.Repeat([]byte{'x'}, maxTCPOutputBytes)
+		if got := tcpResponseForOutput(response); got != string(response) {
+			t.Fatalf("output length = %d, want unchanged %d-byte response", len(got), len(response))
+		}
+	})
+	t.Run("tilde remains printable", func(t *testing.T) {
+		if got := tcpResponseForOutput([]byte{' ', '~', 0x7f}); got != " ~." {
+			t.Fatalf("output = %q, want printable ASCII preserved", got)
+		}
+	})
 }
 
 func TestTCPCheck_SendWithEmptyExpect(t *testing.T) {
@@ -2011,6 +2061,31 @@ func TestSSLCheck_WarningThreshold(t *testing.T) {
 	}
 	if !strings.Contains(output, "WARNING: Certificate") {
 		t.Fatalf("expected WARNING message, got %s", output)
+	}
+}
+
+func TestSSLCheck_WarningThresholdIncludesExactDay(t *testing.T) {
+	now := time.Now()
+	cert := chkTSelfSignedCert(t, now.Add(-time.Hour), now.Add(7*24*time.Hour+time.Hour))
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	srv.TLS = &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{cert},
+	}
+	srv.StartTLS()
+	defer srv.Close()
+
+	_, port, err := net.SplitHostPort(strings.TrimPrefix(srv.URL, "https://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, output := executeSSLCheck(context.Background(), &pb.SslCheckConfig{
+		Host: "127.0.0.1", Port: parsePort(port), WarningDays: 7,
+	}, 5000)
+	if status != checkWarning {
+		t.Fatalf("status/output = %d/%q, want a certificate with exactly seven days remaining to warn", status, output)
 	}
 }
 

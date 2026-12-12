@@ -50,7 +50,7 @@ const wsReadMargin = 10 * time.Second
 // tightening the idle detection the timeout originally provided.
 func readIdleTimeout() time.Duration {
 	largest := wsWriteTimeoutFor(wsLargestOutboundFrame) + channelHeartbeatInterval + wsReadMargin
-	if largest < 90*time.Second {
+	if largest < 90*time.Second { //nomutant:conditionals-boundary equality returns the same 90-second floor
 		return 90 * time.Second
 	}
 	return largest

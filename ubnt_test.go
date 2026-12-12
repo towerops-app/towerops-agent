@@ -627,3 +627,145 @@ func TestRunUbntProbeDedupesPeerKey(t *testing.T) {
 		t.Fatalf("expected 1 deduped peer, got %d", len(peers))
 	}
 }
+
+func TestParseUbntReplyAcceptsExactHeaderLength(t *testing.T) {
+	packet := []byte{0x01, 0x00, 0x00, 0x00}
+	_, err := parseUbntReply(packet, "192.0.2.10")
+	if err == nil || !strings.Contains(err.Error(), "reply carried no usable device fields") {
+		t.Fatalf("exact header length error = %v, want no-usable-fields error", err)
+	}
+	packet = packet[:3]
+	_, err = parseUbntReply(packet, "192.0.2.10")
+	if err == nil || !strings.Contains(err.Error(), "no header") {
+		t.Fatalf("short header error = %v, want short-header error", err)
+	}
+}
+
+func TestParseUbntReplyAcceptsExactMinimumFinalTLV(t *testing.T) {
+	packet := ubntReply(
+		ubntTLV(ubntTLVHostname, []byte("switch")),
+		ubntTLV(0xff, nil),
+	)
+	peer, err := parseUbntReply(packet, "192.0.2.10")
+	if err != nil {
+		t.Fatalf("parseUbntReply rejected an exact three-byte final TLV: %v", err)
+	}
+	if peer.Hostname != "switch" {
+		t.Fatalf("hostname = %q, want switch", peer.Hostname)
+	}
+}
+
+func TestExecuteUbntDiscoverySuppressesResultAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	out := testQueue()
+	before := jobSummary.failed.Load()
+
+	executeUbntDiscovery(ctx, &pb.AgentJob{
+		JobId:   "ubnt-cancelled",
+		JobType: pb.JobType_UBNT_DISCOVERY,
+		UbntDiscovery: &pb.UbntDiscoveryJob{
+			Target: "127.0.0.1", Port: 10001, CollectMs: 1,
+		},
+	}, out)
+
+	select {
+	case result := <-out.items:
+		t.Fatalf("cancelled discovery published a result: %v", result)
+	default:
+	}
+	if got := jobSummary.failed.Load() - before; got != 0 {
+		t.Fatalf("cancelled discovery failure count delta = %d, want 0", got)
+	}
+}
+
+func TestExecuteUbntDiscoveryCountsConfigurationFailure(t *testing.T) {
+	out := testQueue()
+	before := jobSummary.failed.Load()
+
+	executeUbntDiscovery(context.Background(), &pb.AgentJob{
+		JobId:   "ubnt-missing-config",
+		JobType: pb.JobType_UBNT_DISCOVERY,
+	}, out)
+
+	result := wantResult[*pb.UbntDiscoveryResult](t, out, "ubnt_discovery_result", time.Second)
+	if result.ErrorMessage == "" {
+		t.Fatal("missing configuration did not produce an error result")
+	}
+	if got := jobSummary.failed.Load() - before; got != 1 {
+		t.Fatalf("failed job count delta = %d, want 1", got)
+	}
+}
+
+func TestExecuteUbntDiscoveryDeliversEncodedFallback(t *testing.T) {
+	responder, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("responder listen: %v", err)
+	}
+	t.Cleanup(func() { _ = responder.Close() })
+	port := responder.LocalAddr().(*net.UDPAddr).Port
+
+	const jobID = "ubnt-encoded-fallback"
+	hostname := strings.Repeat("h", 4*ubntMaxFieldBytes)
+	go func() {
+		buf := make([]byte, 64)
+		_, source, err := responder.ReadFromUDP(buf)
+		if err != nil {
+			return
+		}
+		_, _ = responder.WriteToUDP(ubntReply(
+			ubntTLV(ubntTLVMAC, ubntTestMAC(0xdc, 0x9f, 0xdb, 0x12, 0x34, 0x56)),
+			ubntTLV(ubntTLVHostname, []byte(hostname)),
+		), source)
+	}()
+
+	fallback := &pb.UbntDiscoveryResult{
+		ProbeId:      jobID,
+		Timestamp:    time.Now().Unix(),
+		ErrorMessage: "discovery result could not be encoded",
+	}
+	fallbackFrame, ok := encodeOutbound("ubnt_discovery_result", fallback, jobID)
+	if !ok {
+		t.Fatal("fallback fixture did not encode")
+	}
+	// Leave headroom for timestamp/duration varints while keeping the large
+	// peer result over budget. The first send must fail and the minimal retry
+	// must fit, so the test observes the fallback rather than two spool drops.
+	out := newResultQueueForAgentBytes(context.Background(), int64(fallbackFrame.wireSize()+16))
+	full := &pb.UbntDiscoveryResult{
+		ProbeId:   jobID,
+		Timestamp: fallback.Timestamp,
+		Peers: []*pb.UbntDiscoveryPeer{{
+			MacAddress: "dc:9f:db:12:34:56",
+			Hostname:   hostname,
+		}},
+	}
+	fullFrame, ok := encodeOutbound("ubnt_discovery_result", full, jobID)
+	if !ok {
+		t.Fatal("full-result fixture did not encode")
+	}
+	if int64(fullFrame.wireSize()) <= out.byteLimit {
+		t.Fatalf("invalid fixture: full result size %d fits queue budget %d", fullFrame.wireSize(), out.byteLimit)
+	}
+
+	executeUbntDiscovery(context.Background(), &pb.AgentJob{
+		JobId:   jobID,
+		JobType: pb.JobType_UBNT_DISCOVERY,
+		UbntDiscovery: &pb.UbntDiscoveryJob{
+			Target:    "127.0.0.1",
+			Port:      uint32(port),
+			CollectMs: 40,
+		},
+	}, out)
+
+	result := wantResult[*pb.UbntDiscoveryResult](t, out, "ubnt_discovery_result", time.Second)
+	if result.ProbeId != jobID {
+		t.Errorf("probe_id = %q, want %q", result.ProbeId, jobID)
+	}
+	if len(result.Peers) != 0 {
+		t.Fatalf("fallback retained %d peers, want a minimal result", len(result.Peers))
+	}
+	if result.ErrorMessage != "discovery result could not be encoded" {
+		t.Fatalf("fallback error = %q, want an explicit encoding failure", result.ErrorMessage)
+	}
+}

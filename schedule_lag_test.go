@@ -11,14 +11,26 @@ import (
 	"github.com/towerops-app/towerops-agent/pb"
 )
 
-// swapProcessMetrics isolates a test from the global metrics sink.
+// swapProcessMetrics isolates schedule-lag samples without replacing the
+// process-wide pointer that background ping callbacks may still be using.
 func swapProcessMetrics(t *testing.T) *agentMetrics {
 	t.Helper()
-	fresh := &agentMetrics{}
-	old := processMetrics
-	processMetrics = fresh
-	t.Cleanup(func() { processMetrics = old })
-	return fresh
+	metrics := processMetrics
+	metrics.scheduleLagMu.Lock()
+	oldLag := append([]uint64(nil), metrics.scheduleLag...)
+	oldPos, oldFull := metrics.scheduleLagPos, metrics.scheduleLagFull
+	metrics.scheduleLag = nil
+	metrics.scheduleLagPos = 0
+	metrics.scheduleLagFull = false
+	metrics.scheduleLagMu.Unlock()
+	t.Cleanup(func() {
+		metrics.scheduleLagMu.Lock()
+		metrics.scheduleLag = oldLag
+		metrics.scheduleLagPos = oldPos
+		metrics.scheduleLagFull = oldFull
+		metrics.scheduleLagMu.Unlock()
+	})
+	return metrics
 }
 
 // Issue 201: the lag sample is taken where the executor starts, so the time

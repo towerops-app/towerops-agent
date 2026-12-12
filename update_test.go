@@ -224,6 +224,16 @@ func TestDetectContainer(t *testing.T) {
 		{name: "no container evidence", markerIndex: -1, cgroup: "0::/init.scope", mountInfo: "21 1 8:1 / / rw - ext4 /dev/root rw"},
 	}
 
+	if got := rootIsOverlay([]byte("33 21 0:32 / / rw - overlay")); !got {
+		t.Error("minimal seven-field overlay root mount was not detected")
+	}
+	if got := rootIsOverlay([]byte("33 21 0:32 / / rw - overlay /dev/root rw")); !got {
+		t.Error("overlay root mount was not detected from its filesystem type")
+	}
+	if got := rootIsOverlay([]byte("33 21 0:32 / / rw -")); got {
+		t.Error("root mount with no filesystem type was detected as overlay")
+	}
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -631,6 +641,30 @@ func TestSelfUpdateFilePermissions(t *testing.T) {
 	}
 }
 
+func TestSelfUpdateAcceptsExactSizeLimit(t *testing.T) {
+	forceBareBinaryUpdate(t)
+	logs := agtCaptureLogs(t)
+	origMax := maxUpdateSize
+	t.Cleanup(func() { maxUpdateSize = origMax })
+
+	body := elfUpdateBodyForHost()
+	maxUpdateSize = int64(len(body))
+	srv, downloadURL, checksum := updateTestServer(t, body)
+	exePath := stageExecutable(t)
+	stubUpdateIO(t, srv, exePath)
+
+	if err := selfUpdateContext(context.Background(), downloadURL, checksum, "1.2.3"); err != nil {
+		t.Fatalf("selfUpdateContext rejected a download exactly at the size limit: %v", err)
+	}
+	installed, err := os.ReadFile(exePath)
+	if err != nil || !bytes.Equal(installed, body) {
+		t.Fatalf("installed binary does not match the exactly-sized download: err %v", err)
+	}
+	if updateLogsContain(logs, "cannot write update-pending marker") {
+		t.Error("successful marker write emitted a failure warning")
+	}
+}
+
 func TestSelfUpdateTooLarge(t *testing.T) {
 	forceBareBinaryUpdate(t)
 	origMax := maxUpdateSize
@@ -856,6 +890,7 @@ func TestRollbackExecFailureErrorLineReachesStderr(t *testing.T) {
 
 func TestSelfUpdateDrainsSpoolBeforeExec(t *testing.T) {
 	forceBareBinaryUpdate(t)
+	logs := agtCaptureLogs(t)
 	body := elfUpdateBodyForHost()
 	checksum := fmt.Sprintf("%x", sha256.Sum256(body))
 
@@ -910,10 +945,14 @@ func TestSelfUpdateDrainsSpoolBeforeExec(t *testing.T) {
 	if !execCalled {
 		t.Error("re-exec never ran")
 	}
+	if updateLogsContain(logs, "self-update drain timed out") {
+		t.Error("successful spool drain emitted a timeout warning")
+	}
 }
 
 func TestSelfUpdateExecsWhenDrainStalls(t *testing.T) {
 	forceBareBinaryUpdate(t)
+	logs := agtCaptureLogs(t)
 	body := elfUpdateBodyForHost()
 	checksum := fmt.Sprintf("%x", sha256.Sum256(body))
 
@@ -959,6 +998,9 @@ func TestSelfUpdateExecsWhenDrainStalls(t *testing.T) {
 	}
 	if !execCalled {
 		t.Error("re-exec never ran after the drain timed out")
+	}
+	if !updateLogsContain(logs, "self-update drain timed out") {
+		t.Error("stalled spool drain did not emit its data-loss warning")
 	}
 }
 
@@ -1159,6 +1201,38 @@ func TestSelfUpdateSlowProgressingDownloadCompletes(t *testing.T) {
 	if err := selfUpdateContext(context.Background(), "https://example.com/agent", checksum, "1.2.3"); err != nil {
 		t.Fatalf("slow progressing update failed: %v", err)
 	}
+}
+
+func TestUpdateIdleReaderResetsOnlyAfterProgress(t *testing.T) {
+	t.Run("progress postpones timeout", func(t *testing.T) {
+		timer := time.NewTimer(50 * time.Millisecond)
+		defer timer.Stop()
+		r := &updateIdleReader{reader: bytes.NewReader([]byte{1}), timer: timer, timeout: 2 * time.Second}
+		n, err := r.Read(make([]byte, 1))
+		if n != 1 || err != nil {
+			t.Fatalf("Read = %d, %v; want one byte", n, err)
+		}
+		select {
+		case <-timer.C:
+			t.Fatal("successful read did not reset the idle timer")
+		case <-time.After(150 * time.Millisecond):
+		}
+	})
+
+	t.Run("empty read does not postpone timeout", func(t *testing.T) {
+		timer := time.NewTimer(25 * time.Millisecond)
+		defer timer.Stop()
+		r := &updateIdleReader{reader: strings.NewReader(""), timer: timer, timeout: 2 * time.Second}
+		n, err := r.Read(make([]byte, 1))
+		if n != 0 || err != io.EOF {
+			t.Fatalf("Read = %d, %v; want EOF without progress", n, err)
+		}
+		select {
+		case <-timer.C:
+		case <-time.After(250 * time.Millisecond):
+			t.Fatal("read without progress reset the idle timer")
+		}
+	})
 }
 
 func TestSelfUpdateStalledBodyTimesOut(t *testing.T) {
@@ -1596,6 +1670,7 @@ func TestSelfUpdateHappyPathKeepsPrevAndMarker(t *testing.T) {
 }
 
 func TestCheckPendingUpdateArmsWatchdog(t *testing.T) {
+	logs := agtCaptureLogs(t)
 	origExe, origTimeout := osExecutable, updateJoinTimeout
 	defer func() {
 		osExecutable = origExe
@@ -1623,6 +1698,9 @@ func TestCheckPendingUpdateArmsWatchdog(t *testing.T) {
 	var stored pendingUpdate
 	if err := json.Unmarshal(data, &stored); err != nil || stored.Attempts != 1 {
 		t.Fatalf("marker attempts = %+v, err %v; want 1", stored, err)
+	}
+	if updateLogsContain(logs, "cannot update attempt count in update marker") {
+		t.Error("successful marker rewrite emitted a failure warning")
 	}
 }
 
@@ -1713,6 +1791,40 @@ func TestCheckPendingUpdateCrashLoopRollsBack(t *testing.T) {
 	}
 }
 
+func TestCheckPendingUpdateAllowsFinalAttempt(t *testing.T) {
+	resetArmedUpdate(t)
+	origExe, origExec, origExit := osExecutable, syscallExec, osExit
+	t.Cleanup(func() { osExecutable, syscallExec, osExit = origExe, origExec, origExit })
+
+	exePath := stageExecutable(t)
+	osExecutable = func() (string, error) { return exePath, nil }
+	syscallExec = func(string, []string, []string) error { return errors.New("unexpected rollback re-exec") }
+	exited := make(chan int, 1)
+	osExit = func(code int) { exited <- code }
+	marker := pendingUpdate{Version: "1.2.3", Attempts: maxUpdateBootAttempts - 1}
+	if err := os.WriteFile(exePath+".update-pending", mustJSON(marker), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	p := checkPendingUpdate()
+	if p == nil || p.Attempts != maxUpdateBootAttempts {
+		t.Fatalf("checkPendingUpdate = %+v, want attempt %d to remain armed", p, maxUpdateBootAttempts)
+	}
+	select {
+	case code := <-exited:
+		t.Fatalf("final permitted boot attempt triggered rollback exit %d", code)
+	default:
+	}
+	data, err := os.ReadFile(exePath + ".update-pending")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored pendingUpdate
+	if err := json.Unmarshal(data, &stored); err != nil || stored.Attempts != maxUpdateBootAttempts {
+		t.Fatalf("stored marker = %+v, err %v; want attempt %d", stored, err, maxUpdateBootAttempts)
+	}
+}
+
 func TestUpdateJoinedClearsPending(t *testing.T) {
 	origExe := osExecutable
 	defer func() {
@@ -1727,15 +1839,26 @@ func TestUpdateJoinedClearsPending(t *testing.T) {
 	if err := os.WriteFile(exePath+".update-pending", mustJSON(pendingUpdate{Version: "1.2.3"}), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(exePath+".prev", []byte("previous binary"), 0700); err != nil {
+		t.Fatal(err)
+	}
 
 	p := checkPendingUpdate()
 	if p == nil {
 		t.Fatal("pending update was not armed")
 	}
+	watchdog := time.NewTimer(time.Hour)
+	updateWatchdog.Store(watchdog)
 	updateJoined()
+	if watchdog.Stop() {
+		t.Error("updateJoined left its watchdog running")
+	}
 
 	if _, err := os.Stat(exePath + ".update-pending"); !os.IsNotExist(err) {
 		t.Error("update-pending marker survived a joined session")
+	}
+	if _, err := os.Stat(exePath + ".prev"); !os.IsNotExist(err) {
+		t.Error("rollback binary survived a joined session")
 	}
 	res := readUpdateResult()
 	if res == nil || res.Error != "" || res.TargetVersion != "1.2.3" {
@@ -1784,6 +1907,7 @@ func TestReadUpdateResultMissingAndCorrupt(t *testing.T) {
 // TestWriteUpdateResultErrorPaths covers the logged-only failure modes of the
 // outcome writer: unresolvable path, encode failure, unwritable path.
 func TestWriteUpdateResultErrorPaths(t *testing.T) {
+	logs := agtCaptureLogs(t)
 	origExe, origResultPath, origMarshal := osExecutable, updateResultPath, jsonMarshal
 	defer func() { osExecutable, updateResultPath, jsonMarshal = origExe, origResultPath, origMarshal }()
 
@@ -1803,6 +1927,9 @@ func TestWriteUpdateResultErrorPaths(t *testing.T) {
 		return filepath.Join(exePath, "missing-dir", "agent.update-result"), nil
 	}
 	writeUpdateResult(updateResult{TargetVersion: "1.2.3"}) // must not panic
+	if !updateLogsContain(logs, "cannot write update result") {
+		t.Error("failed outcome-file write did not emit its warning")
+	}
 }
 
 // TestCheckPendingUpdateUnresolvableExecutable covers the startup guard's
@@ -1919,6 +2046,7 @@ func TestRollbackUpdateRestoreFailure(t *testing.T) {
 // TestRollbackUpdateSyncFailure covers a failed post-restore fsync: the
 // restore still stands and the outcome records only the original reason.
 func TestRollbackUpdateSyncFailure(t *testing.T) {
+	logs := agtCaptureLogs(t)
 	origExe, origSync := osExecutable, syncDirectory
 	defer func() {
 		osExecutable, syncDirectory = origExe, origSync
@@ -1942,6 +2070,9 @@ func TestRollbackUpdateSyncFailure(t *testing.T) {
 	res := readUpdateResult()
 	if res == nil || res.Error != "did not join" {
 		t.Errorf("outcome = %+v, want the original reason only", res)
+	}
+	if !updateLogsContain(logs, "fsync after update rollback failed") {
+		t.Error("failed post-rollback fsync did not emit its warning")
 	}
 }
 
@@ -2059,6 +2190,7 @@ func TestSelfUpdateStagedRenameFailureKeepsRunningBuild(t *testing.T) {
 // the next boot is not treated as unproven.
 func TestSelfUpdateExecFailureRestoreFailure(t *testing.T) {
 	forceBareBinaryUpdate(t)
+	logs := agtCaptureLogs(t)
 	body := elfUpdateBodyForHost()
 	srv, downloadURL, checksum := updateTestServer(t, body)
 	exePath := stageExecutable(t)
@@ -2086,6 +2218,9 @@ func TestSelfUpdateExecFailureRestoreFailure(t *testing.T) {
 	}
 	if _, statErr := os.Stat(exePath + ".update-pending"); !os.IsNotExist(statErr) {
 		t.Error("update-pending marker survived an exec failure with a failed restore")
+	}
+	if !updateLogsContain(logs, "restore of previous binary failed") {
+		t.Error("failed restore after re-exec failure did not emit its error log")
 	}
 }
 
@@ -2342,6 +2477,7 @@ func TestSelfUpdateSyncFailureWithFailedRestore(t *testing.T) {
 // be treated as running an unproven build.
 func TestSelfUpdateShutdownCancelWithFailedRestore(t *testing.T) {
 	forceBareBinaryUpdate(t)
+	logs := agtCaptureLogs(t)
 	body := elfUpdateBodyForHost()
 	srv, downloadURL, checksum := updateTestServer(t, body)
 	exePath := stageExecutable(t)
@@ -2382,6 +2518,45 @@ func TestSelfUpdateShutdownCancelWithFailedRestore(t *testing.T) {
 	}
 	if _, statErr := os.Stat(exePath + ".update-pending"); !os.IsNotExist(statErr) {
 		t.Error("update-pending marker survived the cancelled update")
+	}
+	if !updateLogsContain(logs, "restore of previous binary failed") {
+		t.Error("failed shutdown restore did not emit its error log")
+	}
+}
+
+// A shutdown cancellation after the swap restores the previous build and
+// stays quiet about restore failures when the restore succeeds.
+func TestSelfUpdateShutdownCancelRestoresPreviousBuild(t *testing.T) {
+	forceBareBinaryUpdate(t)
+	logs := agtCaptureLogs(t)
+	body := elfUpdateBodyForHost()
+	srv, downloadURL, checksum := updateTestServer(t, body)
+	exePath := stageExecutable(t)
+	original, err := os.ReadFile(exePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stubUpdateIO(t, srv, exePath)
+
+	u := beginUpdate(context.Background())
+	t.Cleanup(u.finish)
+	drain := func(context.Context) bool {
+		cancelActiveUpdate()
+		return true
+	}
+	origDrain := drainResultSpool.Load()
+	drainResultSpool.Store(&drain)
+	t.Cleanup(func() { drainResultSpool.Store(origDrain) })
+
+	err = selfUpdateContext(u.ctx, downloadURL, checksum, "1.2.3")
+	if err == nil || !strings.Contains(err.Error(), "update canceled before re-exec") {
+		t.Fatalf("selfUpdate error = %v, want the shutdown cancellation", err)
+	}
+	if got, readErr := os.ReadFile(exePath); readErr != nil || string(got) != string(original) {
+		t.Fatalf("previous build not restored: err %v", readErr)
+	}
+	if updateLogsContain(logs, "restore of previous binary failed") {
+		t.Error("successful shutdown restore logged a restore failure")
 	}
 }
 
@@ -2730,6 +2905,17 @@ func TestRunMainCountsEarlyFailureAgainstPendingUpdate(t *testing.T) {
 	}
 }
 
+func updateLogsContain(logs *agtLogSink, text string) bool {
+	logs.mu.Lock()
+	defer logs.mu.Unlock()
+	for _, line := range logs.lines {
+		if strings.Contains(line, text) {
+			return true
+		}
+	}
+	return false
+}
+
 func isolateUpdateResultMemory(t *testing.T) {
 	t.Helper()
 	previous := lastUpdateResult.Load()
@@ -2775,6 +2961,23 @@ func TestTruncateUTF8BytesPreservesRuneBoundary(t *testing.T) {
 	got := truncateUTF8Bytes("x"+strings.Repeat("é", 600), maxUpdateErrorBytes)
 	if len(got) > maxUpdateErrorBytes || !utf8.ValidString(got) {
 		t.Fatalf("truncated length/validity = %d/%t", len(got), utf8.ValidString(got))
+	}
+	for _, tc := range []struct {
+		name     string
+		input    string
+		maxBytes int
+		want     string
+	}{
+		{name: "exact ASCII size", input: "agent", maxBytes: 5, want: "agent"},
+		{name: "exact rune size", input: "é", maxBytes: 2, want: "é"},
+		{name: "split rune", input: "xé", maxBytes: 2, want: "x"},
+		{name: "zero size", input: "é", maxBytes: 0, want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := truncateUTF8Bytes(tc.input, tc.maxBytes); got != tc.want {
+				t.Fatalf("truncateUTF8Bytes(%q, %d) = %q, want %q", tc.input, tc.maxBytes, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -2884,6 +3087,18 @@ func TestVerifyUpdateSignature(t *testing.T) {
 	releasePublicKey = ""
 	if err := verifyUpdateSignature(version, downloadURL, checksum, ""); err != nil {
 		t.Errorf("unpinned build rejected unsigned update: %v", err)
+	}
+}
+
+func TestWarnInvalidReleaseKeyAcceptsValidKey(t *testing.T) {
+	logs := agtCaptureLogs(t)
+	origKey := releasePublicKey
+	t.Cleanup(func() { releasePublicKey = origKey })
+
+	releasePublicKey = base64.StdEncoding.EncodeToString(make([]byte, ed25519.PublicKeySize))
+	warnInvalidReleaseKey()
+	if updateLogsContain(logs, "pinned release public key is invalid") {
+		t.Error("valid pinned release key emitted an invalid-key startup refusal")
 	}
 }
 

@@ -1063,6 +1063,8 @@ func readSystemGroup(ctx context.Context, job *pb.AgentJob, failure string) (map
 	return values, nil
 }
 
+var credentialProbeJitter = jitterDispatch
+
 // executeCredentialProbe tries each candidate credential in order against
 // the target and reports which index answered, along with the probed
 // device's system values so the server can classify it and pin the working
@@ -1097,7 +1099,7 @@ func executeCredentialProbe(ctx context.Context, job *pb.AgentJob, out *resultQu
 		}
 		if i > 0 {
 			// jitterDispatch returns early on cancellation.
-			jitterDispatch(ctx, minProbeAttemptDelay)
+			credentialProbeJitter(ctx, minProbeAttemptDelay)
 			if ctx.Err() != nil {
 				return
 			}

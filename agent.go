@@ -254,7 +254,7 @@ func runAgentWithScheduling(
 
 		// Reset the ceiling if the session ran successfully for a while
 		// (indicates stable connection).
-		healthy := sessionDuration >= successfulConnectionThreshold
+		healthy := sessionDurationHealthy(sessionDuration)
 		if healthy {
 			slog.Debug("resetting reconnect backoff after successful session",
 				"duration", sessionDuration,
@@ -742,8 +742,12 @@ var framePool = sync.Pool{New: func() any { return new(bytes.Buffer) }}
 // garbage collector instead.
 const maxPooledFrameBuffer = 64 << 10
 
+func shouldPoolFrameBuffer(buf *bytes.Buffer) bool {
+	return buf != nil && buf.Cap() <= maxPooledFrameBuffer
+}
+
 func putFrameBuffer(buf *bytes.Buffer) {
-	if buf == nil || buf.Cap() > maxPooledFrameBuffer {
+	if !shouldPoolFrameBuffer(buf) {
 		return
 	}
 	buf.Reset()
@@ -1074,7 +1078,7 @@ func (s *session) evictOldestPending() {
 		if ackMode && p.spooled {
 			continue
 		}
-		if oldestRef == "" || p.seq < oldestSeq {
+		if oldestRef == "" || p.seq < oldestSeq { //nomutant:conditionals-boundary insertion sequence is unique, so equal ties cannot occur
 			oldestRef, oldestSeq = ref, p.seq
 		}
 	}
@@ -1398,7 +1402,7 @@ func (s *session) requeueRejected(results []outbound, delay time.Duration) {
 		}
 		return
 	}
-	if len(results) > 1 {
+	if len(results) > 1 { //nomutant:conditionals-boundary singleton enqueueBatch has the same admission and drop behavior as enqueue
 		if !s.results.enqueueBatch(results) {
 			slog.Error("result retry dropped, spool full",
 				"event", results[0].event, "count", len(results))
@@ -1724,9 +1728,7 @@ func (s *session) loop(ctx context.Context) error {
 			}
 			if msg.Event == "result_ack" {
 				if sequence, ok := decodeResultAck(msg); ok {
-					if released := s.results.ackThrough(sequence); released > 0 {
-						slog.Debug("server acknowledged results", "through", released)
-					}
+					logAcknowledgedResults(s.results.ackThrough(sequence))
 					s.releasePendingThrough(sequence)
 				}
 				continue
@@ -1805,7 +1807,7 @@ func (s *session) loop(ctx context.Context) error {
 			// The 250 ms window closed: the next loop pass flushes whatever
 			// the lanes hold.
 			flushDue = true
-			if inFlight == nil && !time.Now().Before(s.resultsPausedUntil) {
+			if shouldStartQueuedFrame(inFlight != nil, s.resultsPausedUntil, time.Now()) {
 				w, err := s.startNextFrame(&lanes, true)
 				if err != nil {
 					return err
@@ -2139,6 +2141,31 @@ func retryCeiling(current time.Duration) time.Duration {
 	return min(current*2, maxRetryDelay)
 }
 
+func logAcknowledgedResults(released uint64) {
+	if released > 0 {
+		slog.Debug("server acknowledged results", "released", released)
+	}
+}
+
+func shouldStartQueuedFrame(inFlight bool, pausedUntil, now time.Time) bool {
+	return !inFlight && !now.Before(pausedUntil)
+}
+
+func sessionDurationHealthy(duration time.Duration) bool {
+	return duration >= successfulConnectionThreshold
+}
+
+func reconnectDelayBounds(healthy, refused bool, ceiling time.Duration) (time.Duration, time.Duration) {
+	switch {
+	case refused:
+		return minRefusalDelay, maxRefusalDelay
+	case healthy:
+		return initialRetryDelay / 2, initialRetryDelay * 5
+	default:
+		return 0, ceiling
+	}
+}
+
 // reconnectDelay draws the wait before the next dial. A session that
 // stayed up past successfulConnectionThreshold earns a first retry spread
 // uniformly over [initialRetryDelay/2, 5*initialRetryDelay) so a fleet
@@ -2146,14 +2173,8 @@ func retryCeiling(current time.Duration) time.Duration {
 // get full jitter under the doubling ceiling. A refusal the server cannot
 // heal draws from the refusal window instead.
 func reconnectDelay(healthy, refused bool, ceiling time.Duration) time.Duration {
-	switch {
-	case refused:
-		return uniformDelay(minRefusalDelay, maxRefusalDelay)
-	case healthy:
-		return uniformDelay(initialRetryDelay/2, initialRetryDelay*5)
-	default:
-		return uniformDelay(0, ceiling)
-	}
+	minimum, maximum := reconnectDelayBounds(healthy, refused, ceiling)
+	return uniformDelay(minimum, maximum)
 }
 
 // uniformDelay draws a duration in [lo, hi); a non-positive span returns

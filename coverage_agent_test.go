@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -56,16 +57,53 @@ func TestSessionWriteReportsWriteError(t *testing.T) {
 			ws:         ws,
 		}
 		ack := make(chan error, 1)
+		buf := bytes.NewBufferString("frame")
 		go s.write()
-		s.writeCh <- writeRequest{data: []byte("x"), binary: binary, ack: ack}
+		s.writeCh <- writeRequest{data: []byte("x"), binary: binary, ack: ack, buf: buf}
 		if err := <-ack; err == nil {
 			t.Error("write error must reach the ack channel")
 		}
-		// The writer exits on the error.
+		// The writer exits on the error after returning the consumed buffer.
 		<-s.writerDone
+		if buf.Len() != 0 {
+			t.Error("failed write did not reset its pooled buffer")
+		}
 	}
 	t.Run("binary", func(t *testing.T) { run(t, true) })
 	t.Run("text", func(t *testing.T) { run(t, false) })
+}
+
+func TestSessionWriteDoesNotPublishEchoAfterCancellation(t *testing.T) {
+	ws, closeSrv := dialWS(t)
+	defer closeSrv()
+	defer func() { _ = ws.Close() }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := ws.Close(); err != nil {
+		t.Fatalf("close websocket: %v", err)
+	}
+	s := &session{
+		ctx:        ctx,
+		cancel:     cancel,
+		writeCh:    make(chan writeRequest, 1),
+		writerDone: make(chan struct{}),
+		writeErrCh: make(chan error, 1),
+		ws:         ws,
+	}
+	ack := make(chan error, 1)
+	s.writeCh <- writeRequest{data: []byte("cancelled"), ack: ack}
+	go s.write()
+
+	if err := <-ack; err == nil {
+		t.Fatal("cancelled websocket write returned no error")
+	}
+	<-s.writerDone
+	select {
+	case err := <-s.writeErrCh:
+		t.Fatalf("cancelled write echo was published as a second failure: %v", err)
+	default:
+	}
 }
 
 func TestSessionStopDrainsPools(t *testing.T) {
@@ -156,6 +194,35 @@ func TestSessionJoinErrors(t *testing.T) {
 	})
 }
 
+func TestParseJoinReplyV2RejectsMalformedResponse(t *testing.T) {
+	ref := "malformed"
+	_, err := parseJoinReplyMsg(channelMsg{
+		Event: "phx_reply", Topic: "agent:mine", Ref: &ref, Status: "error",
+		Payload: json.RawMessage(`{"broken":`),
+	}, "agent:mine")
+	if err == nil {
+		t.Fatal("malformed non-empty V2 response payload was accepted")
+	}
+}
+
+func TestParseJoinReplyV2AcceptsEmptyAndObjectPayloads(t *testing.T) {
+	ref := "1"
+	for _, payload := range []string{"", "{}"} {
+		t.Run("payload="+payload, func(t *testing.T) {
+			capabilities, err := parseJoinReplyMsg(channelMsg{
+				Event: "phx_reply", Topic: "agent:mine", Ref: &ref,
+				Status: "ok", Payload: json.RawMessage(payload),
+			}, "agent:mine")
+			if err != nil {
+				t.Fatalf("parseJoinReplyMsg(%q): %v", payload, err)
+			}
+			if len(capabilities) != 0 {
+				t.Fatalf("capabilities = %v, want none", capabilities)
+			}
+		})
+	}
+}
+
 func TestParseJoinReplyMsgErrors(t *testing.T) {
 	// Wrong event.
 	if _, err := parseJoinReplyMsg(channelMsg{Event: "push"}, "t"); err == nil {
@@ -190,6 +257,14 @@ func TestParseJoinReplyMsgErrors(t *testing.T) {
 	}, "t"); err == nil {
 		t.Error("missing ref must fail")
 	}
+	// A matching, successful reply still rejects malformed non-empty payloads.
+	ref := "1"
+	if _, err := parseJoinReplyMsg(channelMsg{
+		Event: "phx_reply", Status: "ok", Topic: "t", Ref: &ref,
+		Payload: json.RawMessage(`{bad`),
+	}, "t"); err == nil || !strings.Contains(err.Error(), "join reply payload") {
+		t.Errorf("malformed matching reply error = %v, want join reply payload error", err)
+	}
 	// Wrong ref.
 	other := "9"
 	if _, err := parseJoinReplyMsg(channelMsg{
@@ -203,6 +278,26 @@ func TestParseJoinReplyMsgErrors(t *testing.T) {
 func TestParseJoinReplyLegacy(t *testing.T) {
 	if _, err := decodeChannelFrame([]byte(`{bad`)); err == nil {
 		t.Error("bad frame must fail")
+	}
+}
+
+func TestPutFrameBufferPoolsOnlyAtOrBelowLimit(t *testing.T) {
+	exact := bytes.NewBuffer(make([]byte, 0, maxPooledFrameBuffer))
+	exact.WriteByte('x')
+	if !shouldPoolFrameBuffer(exact) {
+		t.Fatal("buffer with capacity exactly at the limit was rejected")
+	}
+	putFrameBuffer(exact)
+	if exact.Len() != 0 {
+		t.Fatal("pooled buffer was not reset")
+	}
+
+	oversized := bytes.NewBuffer(make([]byte, 0, maxPooledFrameBuffer+1))
+	if shouldPoolFrameBuffer(oversized) {
+		t.Fatal("buffer above the limit was accepted")
+	}
+	if shouldPoolFrameBuffer(nil) {
+		t.Fatal("nil buffer was accepted")
 	}
 }
 
@@ -1034,6 +1129,106 @@ func TestLoopHeartbeatTicks(t *testing.T) {
 	}
 	if got < 1 {
 		t.Error("no heartbeat frames written")
+	}
+}
+
+func TestSessionLoopRoutesUnrelatedReplyWhileWriteIsInFlight(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	results := newResultQueueForAgentBytes(ctx, 1<<20)
+	s, end := loopSession(ctx, results)
+	defer end()
+
+	if !results.enqueue(outbound{
+		event: "result", payload: json.RawMessage(`{}`), encodedBytes: 2,
+	}) {
+		t.Fatal("could not enqueue in-flight result")
+	}
+	otherRef := "unrelated"
+	rejected := outbound{event: "result", payload: json.RawMessage(`{"id":2}`), encodedBytes: 8}
+	s.trackPendingFrame(otherRef, []outbound{rejected}, true)
+
+	done := make(chan error, 1)
+	go func() { done <- s.loop(context.Background()) }()
+	select {
+	case <-s.writeCh:
+	case <-time.After(time.Second):
+		t.Fatal("in-flight result was not written")
+	}
+	reply := channelMsg{
+		Event: "phx_reply", Topic: s.topic, Ref: &otherRef, Status: "error",
+		Payload: json.RawMessage(`{"reason":"temporary"}`),
+	}
+	select {
+	case s.msgCh <- reply:
+	case <-time.After(time.Second):
+		t.Fatal("loop did not accept unrelated reply")
+	}
+	select {
+	case got := <-results.items:
+		if got.attempts != 1 || string(got.payload) != string(rejected.payload) {
+			t.Fatalf("requeued result = %+v, want unrelated rejected result", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("unrelated rejection was not handled while another frame was in flight")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil && !errors.Is(err, errSessionCancelled) {
+			t.Fatalf("loop: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("loop did not stop")
+	}
+}
+
+func TestLoopBatchFlushDoesNotQueueWhileFrameIsInFlight(t *testing.T) {
+	orig := resultBatchFlushDelay
+	resultBatchFlushDelay = 10 * time.Millisecond
+	t.Cleanup(func() { resultBatchFlushDelay = orig })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	results := newResultQueueForAgentBytes(ctx, 1<<20)
+	s, end := loopSession(ctx, results)
+	defer end()
+	s.resultBatches = true
+	s.serverCapabilities = map[string]struct{}{capabilityResultBatch: {}}
+
+	if !results.enqueue(outbound{
+		event: "result", lane: 2, solo: true, payload: json.RawMessage(`{}`), encodedBytes: 2,
+	}) {
+		t.Fatal("could not enqueue solo fixture")
+	}
+	if !results.enqueue(outbound{
+		event: "result", lane: 2, payload: json.RawMessage(`{}`), encodedBytes: 2,
+	}) {
+		t.Fatal("could not enqueue second fixture")
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.loop(context.Background()) }()
+	select {
+	case <-s.writeCh:
+	case <-time.After(time.Second):
+		t.Fatal("first batch frame was not written")
+	}
+
+	// The second result was staged as the first frame was formed. The flush
+	// ticker may fire, but it must not queue another frame until the writer
+	// acknowledges the first one.
+	select {
+	case req := <-s.writeCh:
+		t.Fatalf("queued another frame while the first was in flight: %s", req.data)
+	case <-time.After(50 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil && !errors.Is(err, errSessionCancelled) {
+			t.Fatalf("loop: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("loop did not stop")
 	}
 }
 

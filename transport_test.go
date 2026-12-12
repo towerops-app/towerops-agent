@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -732,5 +733,131 @@ func TestNextResultFrameSoloResultsSinglesOut(t *testing.T) {
 	// it out solo.
 	if len(lanes[2]) != 1 {
 		t.Fatalf("%d results left in the lane, want the 1 unflagged result", len(lanes[2]))
+	}
+}
+
+func TestDecodePhoenixV2PushBoundaries(t *testing.T) {
+	t.Run("minimum accepted frame", func(t *testing.T) {
+		msg, err := decodePhoenixV2Push([]byte{0, 0, 0, 'x'})
+		if err != nil {
+			t.Fatalf("minimum push frame: %v", err)
+		}
+		if string(msg.Payload) != "x" {
+			t.Fatalf("payload = %q, want x", msg.Payload)
+		}
+	})
+
+	exact := []byte{1, 1, 1, 'j', 't', 'e'}
+	t.Run("exact field length with empty payload", func(t *testing.T) {
+		msg, err := decodePhoenixV2Push(exact)
+		if err != nil {
+			t.Fatalf("exact push frame: %v", err)
+		}
+		if msg.JoinRef != "j" || msg.Topic != "t" || msg.Event != "e" || len(msg.Payload) != 0 {
+			t.Fatalf("decoded push = %+v", msg)
+		}
+	})
+	t.Run("one byte short", func(t *testing.T) {
+		if _, err := decodePhoenixV2Push(exact[:len(exact)-1]); err == nil {
+			t.Fatal("push missing its final event byte was accepted")
+		}
+	})
+}
+
+func TestAppendPhoenixV2PushAcceptsMaximumFieldLengths(t *testing.T) {
+	for fieldIndex := range 4 {
+		fields := []string{"j", "r", "topic", "event"}
+		fields[fieldIndex] = strings.Repeat("x", phoenixV2MaxField)
+		var buf bytes.Buffer
+		payload := []byte("payload")
+		if err := appendPhoenixV2Push(&buf, fields[2], fields[3], fields[0], fields[1], payload); err != nil {
+			t.Fatalf("field %d at %d bytes: %v", fieldIndex, phoenixV2MaxField, err)
+		}
+		wantLen := 5 + len(fields[0]) + len(fields[1]) + len(fields[2]) + len(fields[3]) + len(payload)
+		if buf.Len() != wantLen {
+			t.Fatalf("field %d encoded length = %d, want %d", fieldIndex, buf.Len(), wantLen)
+		}
+	}
+}
+
+func TestDecodePhoenixV2ReplyBoundaries(t *testing.T) {
+	t.Run("minimum accepted frame", func(t *testing.T) {
+		msg, err := decodePhoenixV2Reply([]byte{0, 0, 0, 0, 'x'})
+		if err != nil {
+			t.Fatalf("minimum reply frame: %v", err)
+		}
+		if string(msg.Payload) != "x" {
+			t.Fatalf("payload = %q, want x", msg.Payload)
+		}
+	})
+
+	exact := []byte{1, 1, 1, 1, 'j', 'r', 't', 'o'}
+	t.Run("exact field length with empty payload", func(t *testing.T) {
+		msg, err := decodePhoenixV2Reply(exact)
+		if err != nil {
+			t.Fatalf("exact reply frame: %v", err)
+		}
+		if msg.JoinRef != "j" || msg.Ref == nil || *msg.Ref != "r" || msg.Topic != "t" || msg.Status != "o" || len(msg.Payload) != 0 {
+			t.Fatalf("decoded reply = %+v", msg)
+		}
+	})
+	t.Run("one byte short", func(t *testing.T) {
+		if _, err := decodePhoenixV2Reply(exact[:len(exact)-1]); err == nil {
+			t.Fatal("reply missing its final status byte was accepted")
+		}
+	})
+}
+
+func TestDecodePhoenixV2BroadcastExactFieldLength(t *testing.T) {
+	msg, err := decodePhoenixV2Broadcast([]byte{1, 1, 't', 'e'})
+	if err != nil {
+		t.Fatalf("exact broadcast frame: %v", err)
+	}
+	if msg.Topic != "t" || msg.Event != "e" || len(msg.Payload) != 0 {
+		t.Fatalf("decoded broadcast = %+v", msg)
+	}
+}
+
+func TestDecodeCapabilityPayloadAcceptsExactSizeLimit(t *testing.T) {
+	// Job ID is protobuf field 1. At this size its tag and four-byte length
+	// prefix occupy five bytes, so this message encodes to exactly the limit.
+	source := &pb.SnmpResult{JobId: strings.Repeat("x", maxDecodedJobPayloadBytes-5)}
+	raw, err := proto.Marshal(source)
+	if err != nil {
+		t.Fatalf("marshal boundary payload: %v", err)
+	}
+	if len(raw) != maxDecodedJobPayloadBytes {
+		t.Fatalf("fixture size = %d, want %d", len(raw), maxDecodedJobPayloadBytes)
+	}
+	var decoded pb.SnmpResult
+	if !decodeCapabilityPayload(true, "result", json.RawMessage(raw), &decoded) {
+		t.Fatal("raw protobuf payload exactly at the size limit was rejected")
+	}
+	if len(decoded.JobId) != len(source.JobId) {
+		t.Fatalf("decoded job ID length = %d, want %d", len(decoded.JobId), len(source.JobId))
+	}
+}
+
+func TestNextResultFrameZeroTimestampBypassesPacingAtDurationCeiling(t *testing.T) {
+	previous := resultFrameMinInterval
+	resultFrameMinInterval = time.Duration(1<<63 - 1)
+	t.Cleanup(func() { resultFrameMinInterval = previous })
+
+	s := &session{resultBatches: true}
+	lanes := &[5][]outbound{0: {{event: "monitoring_check", payload: json.RawMessage(`{}`), lane: 0}}}
+	frame, event := s.nextResultFrame(lanes, false)
+	if len(frame) != 1 || event != "monitoring_check" {
+		t.Fatalf("zero-timestamp frame = %d results led by %q, want one monitoring_check", len(frame), event)
+	}
+}
+
+func TestHasTrapRoomForExactRemainingBudget(t *testing.T) {
+	q := newResultQueueForAgentBytes(context.Background(), 8192)
+	q.trapUsage.Store(q.trapLimit - 1)
+	if !q.hasTrapRoomFor(1) {
+		t.Fatal("trap filling the final byte of its budget was refused")
+	}
+	if q.hasTrapRoomFor(2) {
+		t.Fatal("trap exceeding its remaining budget was admitted")
 	}
 }

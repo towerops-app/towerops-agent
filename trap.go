@@ -187,6 +187,7 @@ type trapListener struct {
 	listener    *gosnmp.TrapListener
 	ready       <-chan struct{}
 	done        chan struct{}
+	probeDone   chan struct{}
 	traps       chan *pb.SnmpTrap
 	community   string
 	bindAddr    string
@@ -239,7 +240,11 @@ func startTrapListener(bindAddr string, port uint16, community string) (*trapLis
 	case <-t.ready:
 		trapListenerState.Store(trapStateListening)
 		slog.Info("snmp trap listener started", "bind_address", bindAddr, "port", port, "community_filter", community != "")
-		go t.probe(listener, done)
+		t.probeDone = make(chan struct{})
+		go func() {
+			defer close(t.probeDone)
+			t.probe(listener, done)
+		}()
 		return t, nil
 	case err := <-errCh:
 		trapListenerState.Store(trapStateFailed)

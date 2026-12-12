@@ -1198,6 +1198,42 @@ func TestRetryCeiling(t *testing.T) {
 	}
 }
 
+func TestReconnectDelayBounds(t *testing.T) {
+	originalInitial, originalMin, originalMax := initialRetryDelay, minRefusalDelay, maxRefusalDelay
+	t.Cleanup(func() {
+		initialRetryDelay, minRefusalDelay, maxRefusalDelay = originalInitial, originalMin, originalMax
+	})
+	initialRetryDelay = 4 * time.Second
+	minRefusalDelay = 3 * time.Second
+	maxRefusalDelay = 9 * time.Second
+
+	if lo, hi := reconnectDelayBounds(true, false, time.Minute); lo != 2*time.Second || hi != 20*time.Second {
+		t.Fatalf("healthy reconnect bounds = [%v,%v), want [2s,20s)", lo, hi)
+	}
+	if lo, hi := reconnectDelayBounds(true, true, time.Minute); lo != 3*time.Second || hi != 9*time.Second {
+		t.Fatalf("refusal bounds = [%v,%v), want [3s,9s)", lo, hi)
+	}
+	if lo, hi := reconnectDelayBounds(false, false, 7*time.Second); lo != 0 || hi != 7*time.Second {
+		t.Fatalf("unhealthy reconnect bounds = [%v,%v), want [0,7s)", lo, hi)
+	}
+}
+
+func TestSessionDurationHealthyThreshold(t *testing.T) {
+	original := successfulConnectionThreshold
+	successfulConnectionThreshold = 10 * time.Second
+	t.Cleanup(func() { successfulConnectionThreshold = original })
+
+	if sessionDurationHealthy(successfulConnectionThreshold - time.Nanosecond) {
+		t.Fatal("session just below the threshold was classified as healthy")
+	}
+	if !sessionDurationHealthy(successfulConnectionThreshold) {
+		t.Fatal("session at the exact threshold was not classified as healthy")
+	}
+	if !sessionDurationHealthy(successfulConnectionThreshold + time.Nanosecond) {
+		t.Fatal("session above the threshold was not classified as healthy")
+	}
+}
+
 func TestReconnectDelay(t *testing.T) {
 	origInitial, origMin, origMaxR, origMax := initialRetryDelay, minRefusalDelay, maxRefusalDelay, maxRetryDelay
 	defer func() {
@@ -4138,6 +4174,7 @@ func TestSessionLoopFlushesQueuedResultsOnShutdown(t *testing.T) {
 // the queued frame the budget expires, drainForShutdown logs the lost
 // count, and still closes `done` so the session loop exits.
 func TestDrainForShutdownTimesOutWithQueuedResults(t *testing.T) {
+	logs := agtCaptureLogs(t)
 	origTimeout := poolShutdownTimeout
 	t.Cleanup(func() { poolShutdownTimeout = origTimeout })
 	poolShutdownTimeout = 30 * time.Millisecond
@@ -4146,6 +4183,7 @@ func TestDrainForShutdownTimesOutWithQueuedResults(t *testing.T) {
 	if !results.enqueue(outbound{event: "result", payload: json.RawMessage(`{"check":"lost"}`)}) {
 		t.Fatal("failed to seed result queue")
 	}
+	results.delayed.Store(1)
 
 	sessionCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -4158,6 +4196,7 @@ func TestDrainForShutdownTimesOutWithQueuedResults(t *testing.T) {
 		pools:     pools,
 		scheduler: pools.scheduler,
 	}
+	s.ackedResults.Store(5)
 	t.Cleanup(func() { drainedSession.CompareAndSwap(s, nil) })
 
 	done := make(chan struct{})
@@ -4174,6 +4213,52 @@ func TestDrainForShutdownTimesOutWithQueuedResults(t *testing.T) {
 	}
 	if !pools.stopAccepting.Load() {
 		t.Fatal("shutdown drain did not stop new work intake")
+	}
+	if !logs.has("lost=2") {
+		t.Fatalf("shutdown drain did not account for both queued and delayed results\nlogged:\n%s", logs.dump())
+	}
+	if !logs.has("flushed=0") {
+		t.Fatalf("shutdown drain counted a preexisting ack as flushed\nlogged:\n%s", logs.dump())
+	}
+}
+
+func TestDrainForShutdownDoesNotLogZeroLostResults(t *testing.T) {
+	logs := agtCaptureLogs(t)
+	origTimeout := poolShutdownTimeout
+	poolShutdownTimeout = 10 * time.Millisecond
+	t.Cleanup(func() { poolShutdownTimeout = origTimeout })
+
+	pools := testPools(t)
+	release := make(chan struct{})
+	started := make(chan struct{})
+	if !pools.snmp.submit(context.Background(), func() {
+		close(started)
+		<-release
+	}) {
+		t.Fatal("could not start blocking pool task")
+	}
+	<-started
+	t.Cleanup(func() {
+		close(release)
+		pools.stop(time.Second)
+	})
+
+	sessionCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &session{
+		ctx:       sessionCtx,
+		cancel:    cancel,
+		results:   newResultQueue(4),
+		pools:     pools,
+		scheduler: pools.scheduler,
+	}
+	done := make(chan struct{})
+	s.drainForShutdown(done)
+	if got := s.results.depth.Load(); got != 0 {
+		t.Fatalf("lost result depth = %d, want 0", got)
+	}
+	if logs.has("shutdown drain timed out, results lost") {
+		t.Fatalf("zero-loss timeout emitted a loss warning\n%s", logs.dump())
 	}
 }
 
@@ -4997,6 +5082,9 @@ func TestAgtRunAgentResetsBackoffAfterLongSession(t *testing.T) {
 	if !logs.has("resetting reconnect backoff after successful session") {
 		t.Errorf("expected the backoff reset to be reported\nlogged:\n%s", logs.dump())
 	}
+	if !logs.has("agent disconnected") {
+		t.Errorf("transport disconnect was not logged\\n%s", logs.dump())
+	}
 }
 
 func TestAgtRunAgentStopsWhenCancelledDuringSession(t *testing.T) {
@@ -5770,6 +5858,7 @@ func TestDifferentKindsOnSameTargetRunConcurrently(t *testing.T) {
 // a server rejection requeues the result once, and a second rejection drops it
 // instead of retrying forever.
 func TestHandleResultReplyRetriesRejectedResult(t *testing.T) {
+	logs := agtCaptureLogs(t)
 	results := newResultQueue(4)
 	s := &session{
 		ctx:     context.Background(),
@@ -5806,6 +5895,10 @@ func TestHandleResultReplyRetriesRejectedResult(t *testing.T) {
 		t.Fatal("rejected result was not requeued")
 	}
 
+	if strings.Contains(logs.dump(), "server rejected result twice, dropping") {
+		t.Fatalf("first rejection was logged as a second rejection\n%s", logs.dump())
+	}
+
 	// A second rejection of the same result drops it.
 	s.trackPendingFrame("43", []outbound{{event: "result", payload: result.payload, attempts: 1}}, true)
 	ref2 := "43"
@@ -5819,6 +5912,9 @@ func TestHandleResultReplyRetriesRejectedResult(t *testing.T) {
 	case <-results.items:
 		t.Fatal("twice-rejected result was requeued again")
 	default:
+	}
+	if !strings.Contains(logs.dump(), "server rejected result twice, dropping event=result reason=timeout count=1") {
+		t.Fatalf("twice-rejected result drop was not logged with its exact count\n%s", logs.dump())
 	}
 }
 
@@ -6070,6 +6166,47 @@ func TestSessionLoopDispatchesResultReply(t *testing.T) {
 // A "Message too large" rejection is deterministic — re-sending the same
 // marshalled bytes can only be rejected again — so the result is dropped
 // instead of requeued.
+func TestSessionLoopRoutesPhoenixTopicReplies(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	results := newResultQueue(4)
+	msgCh := make(chan channelMsg, 1)
+	s := &session{
+		ctx:        ctx,
+		cancel:     cancel,
+		topic:      "agent:test",
+		msgCh:      msgCh,
+		errCh:      make(chan error, 1),
+		writeErrCh: make(chan error, 1),
+		results:    results,
+	}
+	ref := "phoenix-ref"
+	s.trackPendingFrame(ref, []outbound{{
+		event: "result", payload: json.RawMessage(`{"binary":"e30="}`),
+	}}, true)
+	msgCh <- channelMsg{
+		Topic:   "phoenix",
+		Event:   "phx_reply",
+		Ref:     &ref,
+		Payload: json.RawMessage(`{"status":"error","response":{"reason":"transient"}}`),
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- s.loop(context.Background()) }()
+	select {
+	case queued := <-results.items:
+		if queued.attempts != 1 {
+			t.Fatalf("Phoenix-topic rejection retry attempts = %d, want 1", queued.attempts)
+		}
+	case <-time.After(2 * time.Second):
+		cancel()
+		t.Fatal("Phoenix-topic reply was not routed to pending result handling")
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, errSessionCancelled) {
+		t.Fatalf("session loop returned %v after cancellation", err)
+	}
+}
+
 func TestHandleResultReplyDropsOversizedResult(t *testing.T) {
 	results := newResultQueue(4)
 	s := &session{results: results}
@@ -6846,5 +6983,72 @@ func TestSubmitPingJobPlannedRecordsLag(t *testing.T) {
 	case <-done:
 	case <-time.After(10 * time.Second):
 		t.Fatal("planned ping job never completed")
+	}
+}
+
+func TestTakeSentCompactsAndClearsVacatedEntry(t *testing.T) {
+	q := newResultQueueForAgentBytes(context.Background(), 1<<20)
+	for seq := uint64(1); seq <= 3; seq++ {
+		q.hold(outbound{event: "result", sequence: seq, encodedBytes: 4})
+	}
+
+	got, ok := q.takeSent(2)
+	if !ok || got.sequence != 2 {
+		t.Fatalf("takeSent(2) = %+v, %v; want sequence 2", got, ok)
+	}
+	if q.sentCount != 2 {
+		t.Fatalf("sentCount = %d, want 2", q.sentCount)
+	}
+	if q.sent[0].sequence != 1 || q.sent[1].sequence != 3 {
+		t.Fatalf("remaining order = %d, %d; want 1, 3", q.sent[0].sequence, q.sent[1].sequence)
+	}
+	if !reflect.DeepEqual(q.sent[2], outbound{}) {
+		t.Fatalf("vacated ring entry retains %+v, want zero value", q.sent[2])
+	}
+}
+
+func TestReleaseCapacityLogsOnlyNegativeBalance(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	q := newResultQueueForAgentBytes(context.Background(), 1<<20)
+	q.byteUsage.Store(5)
+	q.depth.Store(1)
+	q.releaseCapacity(outbound{event: "result", sequence: 1, encodedBytes: 5})
+	if got := q.byteUsage.Load(); got != 0 {
+		t.Fatalf("byteUsage = %d after balanced release, want 0", got)
+	}
+	if strings.Contains(logs.String(), "result spool byte usage went negative") {
+		t.Fatalf("balanced release logged a negative-balance error: %s", logs.String())
+	}
+
+	q.releaseCapacity(outbound{event: "result", sequence: 2, encodedBytes: 1})
+	if got := q.byteUsage.Load(); got != -1 {
+		t.Fatalf("byteUsage = %d after double release, want -1", got)
+	}
+	if !strings.Contains(logs.String(), "result spool byte usage went negative") {
+		t.Fatalf("negative balance did not log the corruption canary: %s", logs.String())
+	}
+}
+
+func TestUsesReservedLaneByResultType(t *testing.T) {
+	tests := []struct {
+		name string
+		msg  proto.Message
+		want bool
+	}{
+		{name: "discovery", msg: &pb.SnmpResult{JobType: pb.JobType_DISCOVER}, want: true},
+		{name: "ordinary SNMP poll", msg: &pb.SnmpResult{JobType: pb.JobType_POLL}, want: false},
+		{name: "completed throughput", msg: &pb.ThroughputTestResult{}, want: true},
+		{name: "check result", msg: &pb.CheckResult{}, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := usesReservedLane(tt.msg); got != tt.want {
+				t.Fatalf("usesReservedLane(%T) = %v, want %v", tt.msg, got, tt.want)
+			}
+		})
 	}
 }

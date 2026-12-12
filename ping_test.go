@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net"
 	"os"
@@ -124,6 +125,11 @@ func TestParsePingTime(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:    "time value with only a delimiter",
+			output:  "time= ",
+			wantErr: true,
+		},
+		{
 			name:   "busybox sub-millisecond reply with bare bound",
 			output: "64 bytes from 10.0.0.1: seq=0 ttl=64 time<1",
 			want:   0,
@@ -160,6 +166,13 @@ func TestParsePingTime(t *testing.T) {
 			if tt.wantErr {
 				if err == nil {
 					t.Errorf("expected error, got %v", got)
+					return
+				}
+				if tt.name == "time value with only a delimiter" && !strings.Contains(err.Error(), `parsing ""`) {
+					t.Errorf("empty time value error = %v, want an empty number in the diagnostic", err)
+				}
+				if tt.name == "busybox sub-millisecond reply with unparseable bound" && !strings.Contains(err.Error(), `time bound ""`) {
+					t.Errorf("empty time bound error = %v, want the empty bound in the diagnostic", err)
 				}
 				return
 			}
@@ -1386,6 +1399,40 @@ func TestTpTQuotedEchoIDSeqRejectsMalformed(t *testing.T) {
 		})
 	}
 
+	t.Run("v4 quote ends inside echo header", func(t *testing.T) {
+		truncated := append([]byte(nil), validV4[:19]...)
+		if _, _, _, ok := quotedEchoIDSeq(truncated, true); ok {
+			t.Fatal("19-byte IPv4 quote parsed without a complete echo header")
+		}
+	})
+	t.Run("v6 quote ends inside echo header", func(t *testing.T) {
+		v6 := make([]byte, 47)
+		v6[0], v6[6] = 0x60, 58
+		if _, _, _, ok := quotedEchoIDSeq(v6, false); ok {
+			t.Fatal("47-byte IPv6 quote parsed without a complete echo header")
+		}
+	})
+
+	// A complete IPv6 base header plus exactly the 8-byte echo header is
+	// sufficient to identify a quoted request.
+	exactV6 := make([]byte, 48)
+	exactV6[0], exactV6[6] = 0x60, 58
+	copy(exactV6[24:40], quotedDstV6)
+	exactV6[40] = byte(ipv6.ICMPTypeEchoRequest)
+	binary.BigEndian.PutUint16(exactV6[44:46], 0x55)
+	binary.BigEndian.PutUint16(exactV6[46:48], 0x66)
+	if id, seq, dst, ok := quotedEchoIDSeq(exactV6, false); !ok || id != 0x55 || seq != 0x66 || !dst.Equal(quotedDstV6) {
+		t.Fatalf("minimum v6 quote = (%x, %x, %v, %v), want (55, 66, %v, true)", id, seq, dst, ok, quotedDstV6)
+	}
+
+	minV4 := tpTQuotedDatagram(t, true, echoReq[:8], 0, quotedDstV4)
+	if len(minV4) != 28 {
+		t.Fatalf("minimum v4 quote length = %d, want 28", len(minV4))
+	}
+	if id, seq, dst, ok := quotedEchoIDSeq(minV4, true); !ok || id != 0x1234 || seq != 0xabcd || !dst.Equal(quotedDstV4) {
+		t.Fatalf("minimum v4 quote = (%x, %x, %v, %v), want (1234, abcd, %v, true)", id, seq, dst, ok, quotedDstV4)
+	}
+
 	// Well-formed quotes extract the embedded id, seq and destination.
 	if id, seq, dst, ok := quotedEchoIDSeq(validV4, true); !ok || id != 0x1234 || seq != 0xabcd || !dst.Equal(quotedDstV4) {
 		t.Fatalf("v4 quote = (%x, %x, %v, %v), want (1234, abcd, %v, true)", id, seq, dst, ok, quotedDstV4)
@@ -1476,6 +1523,60 @@ func TestTpTIsTransientICMPReadError(t *testing.T) {
 				t.Fatalf("isTransientICMPReadError(%v) = %v, want %v", tc.err, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestTpTReadLoopBackoffProgression(t *testing.T) {
+	origBackoff := icmpReadBackoffMax
+	origSleep := icmpReadSleep
+	icmpReadBackoffMax = 2 * time.Millisecond
+	t.Cleanup(func() {
+		icmpReadBackoffMax = origBackoff
+		icmpReadSleep = origSleep
+	})
+
+	sleeps := make(chan time.Duration, 4)
+	icmpReadSleep = func(d time.Duration) { sleeps <- d }
+	conn := tpTNewScriptedReadConn()
+	sock := &icmpSocket{conn: conn, proto: 1, replyID: 7, waiters: make(map[pingKey]*pingWaiter)}
+	target := net.ParseIP("192.0.2.8")
+	w := sock.register(pingKey{id: 7, seq: 2}, target, nil)
+	done := make(chan struct{})
+	go func() {
+		sock.readLoop()
+		close(done)
+	}()
+
+	for range 4 {
+		conn.reads <- tpTReadResult{err: tpTRecvErr(syscall.ECONNREFUSED)}
+	}
+	reply, err := (&icmp.Message{Type: ipv4.ICMPTypeEchoReply, Body: &icmp.Echo{ID: 7, Seq: 2}}).Marshal(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.reads <- tpTReadResult{pkt: reply, peer: &net.IPAddr{IP: target}}
+	select {
+	case got := <-w.ch:
+		if got.err != nil {
+			t.Fatalf("reply after transient errors = %v", got.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("readLoop did not process the reply")
+	}
+	close(sleeps)
+	var got []time.Duration
+	for d := range sleeps {
+		got = append(got, d)
+	}
+	want := []time.Duration{time.Millisecond, 2 * time.Millisecond, 2 * time.Millisecond}
+	if !slices.Equal(got, want) {
+		t.Fatalf("transient read backoffs = %v, want %v", got, want)
+	}
+	_ = conn.Close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("readLoop did not stop")
 	}
 }
 
@@ -1793,6 +1894,20 @@ func TestPingCommandOutputUsesPingChildEnv(t *testing.T) {
 	}
 }
 
+func TestTpTDeliverWithoutEngineDoesNotCountDroppedEvent(t *testing.T) {
+	w := &pingWaiter{ch: make(chan icmpReply, 1)}
+	before := processMetrics.pingEventsDropped.Load()
+	(&icmpSocket{}).deliver(w, icmpReply{})
+	if after := processMetrics.pingEventsDropped.Load(); after != before {
+		t.Fatalf("nil engine notify changed dropped events from %d to %d", before, after)
+	}
+	select {
+	case <-w.ch:
+	default:
+		t.Fatal("synchronous waiter did not receive its reply")
+	}
+}
+
 func TestParsePingSeries(t *testing.T) {
 	iputils := "PING 10.0.0.1 (10.0.0.1) 56(84) bytes of data.\n" +
 		"64 bytes from 10.0.0.1: icmp_seq=1 ttl=64 time=0.031 ms\n" +
@@ -1801,7 +1916,12 @@ func TestParsePingSeries(t *testing.T) {
 		"--- 10.0.0.1 ping statistics ---\n" +
 		"3 packets transmitted, 2 received, 33.3333% packet loss, time 402ms\n" +
 		"rtt min/avg/max/mdev = 0.031/0.035/0.040/0.004 ms\n"
-	replies, rtt, err := parsePingSeries(iputils, 3)
+	replies, rtt, err := parsePingSeries("time=2.5 ms\n", 3)
+	if err != nil || replies != 1 || rtt != 2.5 {
+		t.Errorf("line-start reply: replies=%d rtt=%v err=%v, want 1/2.5/nil", replies, rtt, err)
+	}
+
+	replies, rtt, err = parsePingSeries(iputils, 3)
 	if err != nil || replies != 2 || math.Abs(rtt-0.0355) > 1e-12 {
 		t.Errorf("iputils: replies=%d rtt=%v err=%v, want 2/0.0355/nil", replies, rtt, err)
 	}
@@ -1859,7 +1979,11 @@ func TestExecPingSeriesArgsAndErrors(t *testing.T) {
 			pingGOOS = tt.goos
 			var gotCmd string
 			var gotArgs []string
-			pingCommandOutput = func(_ context.Context, name string, args ...string) ([]byte, error) {
+			var gotDeadline time.Duration
+			pingCommandOutput = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+				if deadline, ok := ctx.Deadline(); ok {
+					gotDeadline = time.Until(deadline)
+				}
 				gotCmd = name
 				gotArgs = args
 				return []byte("64 bytes from target: icmp_seq=1 time=1.5 ms\n64 bytes from target: icmp_seq=2 time=2.5 ms\n"), nil
@@ -1876,6 +2000,9 @@ func TestExecPingSeriesArgsAndErrors(t *testing.T) {
 			}
 			if !slices.Equal(gotArgs, tt.wantArgs) {
 				t.Errorf("args = %q, want %q", gotArgs, tt.wantArgs)
+			}
+			if gotDeadline < 2400*time.Millisecond || gotDeadline > 2500*time.Millisecond {
+				t.Errorf("subprocess deadline = %v, want about 2.5s", gotDeadline)
 			}
 		})
 	}
@@ -1908,6 +2035,36 @@ func TestParsePingSeriesRTTBoundaries(t *testing.T) {
 // packetConnWithoutFD hides the embedded connection's SyscallConn, like the
 // unprivileged *icmp.PacketConn.
 type packetConnWithoutFD struct{ net.PacketConn }
+
+func TestApplySocketReadBufferLogsConfigurationFailure(t *testing.T) {
+	open, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen udp4: %v", err)
+	}
+	closed, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		_ = open.Close()
+		t.Fatalf("listen udp4: %v", err)
+	}
+	if err := closed.Close(); err != nil {
+		_ = open.Close()
+		t.Fatalf("close udp4: %v", err)
+	}
+	t.Cleanup(func() { _ = open.Close() })
+
+	var logs strings.Builder
+	oldLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(oldLogger) })
+	applySocketReadBuffer(open, 1<<20, "open")
+	if logs.Len() != 0 {
+		t.Fatalf("successful socket configuration logged %q", logs.String())
+	}
+	applySocketReadBuffer(closed, 1<<20, "closed")
+	if !strings.Contains(logs.String(), "socket read buffer not set") || !strings.Contains(logs.String(), "socket=closed") {
+		t.Fatalf("configuration failure was not diagnosable: %q", logs.String())
+	}
+}
 
 func TestSetSocketReadBuffer(t *testing.T) {
 	open, err := net.ListenPacket("udp4", "127.0.0.1:0")

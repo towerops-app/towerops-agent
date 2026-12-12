@@ -490,6 +490,18 @@ func TestSNMPSentHook(t *testing.T) {
 	}
 }
 
+func TestSNMPDeviceSentHookChargesGlobalWithoutDeviceBucket(t *testing.T) {
+	original := snmpPDUs
+	t.Cleanup(func() { snmpPDUs = original })
+	fixed := time.Now()
+	snmpPDUs = newTokenBucket(100, func() time.Time { return fixed })
+
+	snmpDeviceSentHook(nil)(nil)
+	if snmpPDUs.tokens != 9 {
+		t.Fatalf("global tokens = %v, want 9 after one packet without a device bucket", snmpPDUs.tokens)
+	}
+}
+
 // The querier wrapper must settle the bucket before delegating, so pacing
 // happens outside gosnmp's request deadline.
 func TestRateLimitedQuerier(t *testing.T) {

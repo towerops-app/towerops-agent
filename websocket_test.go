@@ -323,6 +323,14 @@ func TestReadIdleTimeoutKeepsNinetySecondFloor(t *testing.T) {
 	if got := readIdleTimeout(); got != 90*time.Second {
 		t.Fatalf("readIdleTimeout = %v, want the 90s floor", got)
 	}
+
+	// At exact equality either branch yields 90s; pin that boundary so the
+	// floor cannot drift relative to the large-frame write calculation.
+	wsWriteTimeout = 90*time.Second - channelHeartbeatInterval - wsReadMargin -
+		time.Duration(wsLargestOutboundFrame)*time.Second/wsMinWriteBytesPerSec
+	if got := readIdleTimeout(); got != 90*time.Second {
+		t.Fatalf("readIdleTimeout at the exact floor = %v, want 90s", got)
+	}
 }
 
 // With no write in flight and no inbound traffic the read still fails after

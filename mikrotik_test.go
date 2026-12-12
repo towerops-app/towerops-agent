@@ -164,13 +164,18 @@ func TestEncodeLength(t *testing.T) {
 func TestExecuteWordsRejectsEmptyCommandAndWords(t *testing.T) {
 	var buf bytes.Buffer
 	client := &mikrotikClient{conn: &nopCloser{readWriter: &buf}}
-	for _, words := range [][]string{
-		{""},
-		{"/system/resource/print", ""},
-		{"/queue/simple/print", "=stats=", ""},
-	} {
-		if _, err := client.executeWords(words); err == nil {
-			t.Errorf("executeWords(%q) = nil error, want a rejection", words)
+	tests := []struct {
+		words []string
+		want  string
+	}{
+		{words: []string{""}, want: "empty RouterOS command"},
+		{words: []string{"/system/resource/print", ""}, want: "empty RouterOS API word at index 1"},
+		{words: []string{"/queue/simple/print", "=stats=", ""}, want: "empty RouterOS API word at index 2"},
+	}
+	for _, test := range tests {
+		_, err := client.executeWords(test.words)
+		if err == nil || err.Error() != test.want {
+			t.Errorf("executeWords(%q) error = %v, want %q", test.words, err, test.want)
 		}
 	}
 	if _, err := client.execute("", nil); err == nil {
@@ -206,6 +211,24 @@ func TestReadSentenceRejectsTooManyWords(t *testing.T) {
 	_, err := client.readSentence()
 	if err == nil || !strings.Contains(err.Error(), "exceeds 10000 words") {
 		t.Fatalf("readSentence error = %v, want word limit", err)
+	}
+}
+
+func TestReadSentenceRejectsExactlyWordLimitWithoutTerminator(t *testing.T) {
+	var encoded bytes.Buffer
+	for range maxMikrotikWords {
+		encoded.WriteByte(1)
+		encoded.WriteByte('x')
+	}
+	// The terminator belongs to an additional sentence once the word budget
+	// has been exhausted; it must not make the over-budget sentence valid.
+	encoded.WriteByte(0)
+
+	client := &mikrotikClient{conn: &nopCloser{readWriter: &encoded}}
+	_, err := client.readSentenceWords()
+	want := fmt.Sprintf("sentence exceeds %d words", maxMikrotikWords)
+	if err == nil || err.Error() != want {
+		t.Fatalf("readSentenceWords error = %v, want %q", err, want)
 	}
 }
 
@@ -901,6 +924,21 @@ func TestMikrotikConnectSSL(t *testing.T) {
 	}
 }
 
+func TestMikrotikOpenTLSWithoutPeerCertificateFailsWithoutPanic(t *testing.T) {
+	rawConn, peer := net.Pipe()
+	t.Cleanup(func() { _ = rawConn.Close() })
+	if err := peer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	tlsConn := tls.Client(rawConn, &tls.Config{ServerName: "router.test", MinVersion: tls.VersionTLS12})
+	client := &mikrotikClient{conn: tlsConn}
+
+	err := client.open(context.Background(), "192.0.2.1:8729", "admin")
+	if err == nil || !strings.Contains(err.Error(), "auth:") {
+		t.Fatalf("open error = %v, want a login transport failure", err)
+	}
+}
+
 func TestMikrotikConnectSSLWithServer(t *testing.T) {
 	// Generate a self-signed cert at runtime
 	cert := generateTestCert(t)
@@ -1251,6 +1289,38 @@ func TestHmReadResponseExceedsMaxSentences(t *testing.T) {
 	}
 }
 
+func TestHmReadResponseDoneAfterExactSentenceBudgetIsOverBudget(t *testing.T) {
+	stream := bytes.Repeat([]byte{0}, maxMikrotikResultSentences)
+	stream = append(stream, encodeSentence([]string{"!done"})...)
+	client := &mikrotikClient{conn: &nopCloser{readWriter: bytes.NewBuffer(stream)}}
+
+	resp, err := client.readResponse()
+	if err != nil {
+		t.Fatalf("readResponse: %v", err)
+	}
+	want := fmt.Sprintf("response exceeds %d sentences", maxMikrotikResultSentences)
+	if resp.err != want {
+		t.Fatalf("response error = %q, want %q", resp.err, want)
+	}
+}
+
+func TestHmExactWordSentenceAndResponseByteLimitsAreAccepted(t *testing.T) {
+	lastWordSize := maxMikrotikResponse - maxMikrotikWordSize - len("!done")
+	readers := []io.Reader{bytes.NewReader(append(encodeLength(len("!done")), "!done"...))}
+	readers = append(readers, hmTFillerWord(maxMikrotikWordSize)...)
+	readers = append(readers, hmTFillerWord(lastWordSize)...)
+	readers = append(readers, bytes.NewReader([]byte{0}))
+	client := &mikrotikClient{conn: &hmTReadConn{r: io.MultiReader(readers...)}}
+
+	resp, err := client.readResponse()
+	if err != nil {
+		t.Fatalf("readResponse rejected an exactly in-budget reply: %v", err)
+	}
+	if resp.err != "" || len(resp.sentences) != 0 {
+		t.Fatalf("response = %+v, want a successful empty !done", resp)
+	}
+}
+
 func TestHmReadResponseAcceptsLargeTableWithinJobBudget(t *testing.T) {
 	var stream bytes.Buffer
 	for i := range 12000 {
@@ -1335,6 +1405,12 @@ func TestHmCheckedMikrotikLength(t *testing.T) {
 	}
 	if got != 0xFFFFFFFF {
 		t.Fatalf("got %d, want %d", got, 0xFFFFFFFF)
+	}
+
+	maxInt := uint64(^uint(0) >> 1)
+	got, err = checkedMikrotikLength(maxInt)
+	if err != nil || got != int(maxInt) {
+		t.Fatalf("checkedMikrotikLength(maxInt) = %d, %v; want %d, nil", got, err, maxInt)
 	}
 
 	if _, err := checkedMikrotikLength(^uint64(0)); err == nil {
@@ -1475,6 +1551,74 @@ func TestExecuteMikrotikJobDefaultsAPIPort(t *testing.T) {
 			result := decodeQueuedResult[*pb.MikrotikResult](t, <-out.items)
 			if result.Error != "" {
 				t.Fatalf("unexpected result error: %s", result.Error)
+			}
+		})
+	}
+}
+
+func TestMikrotikSentenceWireBytes(t *testing.T) {
+	tests := []struct {
+		name  string
+		attrs map[string]string
+		want  int64
+	}{
+		{name: "empty", want: 2},
+		{name: "one attribute", attrs: map[string]string{"key": "value"}, want: 16},
+		{name: "multiple attributes", attrs: map[string]string{"a": "bc", "long": "value"}, want: 26},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := mikrotikSentenceWireBytes(test.attrs); got != test.want {
+				t.Fatalf("mikrotikSentenceWireBytes(%v) = %d, want %d", test.attrs, got, test.want)
+			}
+		})
+	}
+}
+
+func TestExecuteMikrotikJobDeadlineConfiguration(t *testing.T) {
+	origDial := mikrotikDial
+	t.Cleanup(func() { mikrotikDial = origDial })
+
+	tests := []struct {
+		name         string
+		deadlineMs   uint32
+		wantDeadline bool
+	}{
+		{name: "zero disables deadline"},
+		{name: "positive uses milliseconds", deadlineMs: 10000, wantDeadline: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var gotDeadline time.Time
+			var hasDeadline, called bool
+			var dialCtxErr error
+			mikrotikDial = func(ctx context.Context, _ string, _ uint32, _, _ string, _ bool) (*mikrotikClient, error) {
+				called = true
+				gotDeadline, hasDeadline = ctx.Deadline()
+				dialCtxErr = ctx.Err()
+				return &mikrotikClient{conn: &nopCloser{readWriter: &bytes.Buffer{}}}, nil
+			}
+
+			executeMikrotikJob(context.Background(), &pb.AgentJob{
+				JobId:          "deadline-configuration",
+				DeadlineMs:     test.deadlineMs,
+				MikrotikDevice: &pb.MikrotikDevice{Ip: "192.0.2.1", Port: 8728},
+			}, newResultQueue(1))
+
+			if !called {
+				t.Fatal("MikroTik dial was not called")
+			}
+			if dialCtxErr != nil {
+				t.Fatalf("dial context error = %v, want an active context", dialCtxErr)
+			}
+			if hasDeadline != test.wantDeadline {
+				t.Fatalf("dial context has deadline = %t, want %t", hasDeadline, test.wantDeadline)
+			}
+			if test.wantDeadline {
+				remaining := time.Until(gotDeadline)
+				if remaining <= 5*time.Second || remaining > 10*time.Second {
+					t.Fatalf("deadline remaining = %v, want approximately 10s", remaining)
+				}
 			}
 		})
 	}
@@ -1901,6 +2045,21 @@ func TestMikrotikJobTagsRowsWithCommand(t *testing.T) {
 	}
 }
 
+func TestMikrotikJobArgsWithoutWordsUseLegacyEncoding(t *testing.T) {
+	cmds := []*pb.MikrotikCommand{{
+		Command: "/interface/print",
+		Args:    map[string]string{"name": "ether1", "?disabled": "false"},
+	}}
+	result, sent := runScriptedMikrotikJob(t, encodeSentence([]string{"!done"}), "", cmds)
+	if result.Error != "" {
+		t.Fatalf("job error = %q, want success", result.Error)
+	}
+	want := [][]string{{"/interface/print", "?disabled=false", "=name=ether1"}}
+	if !slices.EqualFunc(sent, want, slices.Equal) {
+		t.Fatalf("command sentences = %v, want %v", sent, want)
+	}
+}
+
 func TestMikrotikJobContinuesPastTrappedCommand(t *testing.T) {
 	cmds := mikrotikServerCommands()
 	const trapped = 7 // /interface/wifi/registration-table/print, absent on RouterOS v6
@@ -2290,6 +2449,27 @@ func TestReadWordReadsLargeWordInChunks(t *testing.T) {
 	}
 	if got != string(payload) {
 		t.Fatalf("got %d bytes, want the %d-byte payload", len(got), size)
+	}
+}
+
+func TestMikrotikResultExactSentenceBudgetIsAccepted(t *testing.T) {
+	var stream bytes.Buffer
+	for range 2 {
+		for range maxMikrotikResultSentences / 2 {
+			stream.Write(encodeSentence([]string{"!re", "=name=row"}))
+		}
+		stream.Write(encodeSentence([]string{"!done"}))
+	}
+
+	result, _ := runScriptedMikrotikJob(t, stream.Bytes(), "", []*pb.MikrotikCommand{
+		{Command: "/dhcp/lease/print"},
+		{Command: "/ip/arp/print"},
+	})
+	if result.Error != "" || len(result.CommandFailures) != 0 {
+		t.Fatalf("exactly in-budget result failed: error %q, failures %v", result.Error, result.CommandFailures)
+	}
+	if len(result.Sentences) != maxMikrotikResultSentences {
+		t.Fatalf("sentences = %d, want %d", len(result.Sentences), maxMikrotikResultSentences)
 	}
 }
 

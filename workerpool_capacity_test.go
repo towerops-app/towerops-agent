@@ -12,6 +12,53 @@ import (
 	"time"
 )
 
+func TestOneShotReserveForBoundaries(t *testing.T) {
+	for _, test := range []struct {
+		workers int
+		want    int
+	}{
+		{workers: 0, want: 1},
+		{workers: 1, want: 1},
+		{workers: 2, want: 1},
+		{workers: 25, want: 10},
+		{workers: 100, want: 10},
+	} {
+		if got := oneShotReserveFor(test.workers); got != test.want {
+			t.Errorf("oneShotReserveFor(%d) = %d, want %d", test.workers, got, test.want)
+		}
+	}
+}
+
+func TestWorkerPoolSuccessfulTaskDoesNotReportPanic(t *testing.T) {
+	logs := agtCaptureLogs(t)
+	pool := newWorkerPool(1)
+	defer pool.stop()
+
+	done := make(chan struct{})
+	if !pool.submitMode(context.Background(), func() { close(done) }, false) {
+		t.Fatal("successful task was rejected")
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("successful task did not run")
+	}
+	if logs.has("worker panic recovered") {
+		t.Fatalf("successful task emitted a panic recovery log\n%s", logs.dump())
+	}
+}
+
+func TestSetWorkerLimitAtCurrentSizeKeepsEveryWorker(t *testing.T) {
+	pool := newWorkerPool(2)
+	defer pool.stop()
+
+	pool.setWorkerLimit(2)
+	stats := pool.stats()
+	if stats.Limit != 2 || stats.Workers != 2 {
+		t.Fatalf("unchanged limit left stats at limit/workers %d/%d, want 2/2", stats.Limit, stats.Workers)
+	}
+}
+
 // A5: a recurring schedule that saturates its lane must not be able to take
 // the queue slots reserved for one-shot work.
 func TestWorkerPoolReservesOneShotCapacity(t *testing.T) {

@@ -646,7 +646,7 @@ func (s *recurringScheduler) run(ctx context.Context, entry *scheduleEntry) {
 			timer = s.clock.NewTimer(wait)
 		} else {
 			wait := phaseInterval
-			if retryPhase && retryWait > 0 {
+			if retryPhase && retryWait > 0 { //nomutant:conditionals-boundary retryDelay is true only for positive configured intervals
 				wait = retryWait
 			}
 			timer = s.clock.NewTimer(wait)
