@@ -7,7 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,7 +25,9 @@ type manualTimerRequest struct {
 }
 
 type manualScheduleTimer struct {
-	ch chan time.Time
+	ch      chan time.Time
+	stopped chan struct{}
+	stop    sync.Once
 }
 
 func newManualScheduleClock() *manualScheduleClock {
@@ -33,13 +35,16 @@ func newManualScheduleClock() *manualScheduleClock {
 }
 
 func (c *manualScheduleClock) NewTimer(interval time.Duration) scheduleTimer {
-	timer := &manualScheduleTimer{ch: make(chan time.Time)}
+	timer := &manualScheduleTimer{ch: make(chan time.Time), stopped: make(chan struct{})}
 	c.requests <- manualTimerRequest{interval: interval, timer: timer}
 	return timer
 }
 
 func (t *manualScheduleTimer) C() <-chan time.Time { return t.ch }
-func (t *manualScheduleTimer) Stop() bool          { return true }
+func (t *manualScheduleTimer) Stop() bool {
+	t.stop.Do(func() { close(t.stopped) })
+	return true
+}
 
 type manualWallScheduleClock struct {
 	*manualScheduleClock
@@ -937,23 +942,11 @@ func TestSchedulerRunUsesLegacyIntervalAtZero(t *testing.T) {
 	}
 }
 
-type schedulerDoneObserveContext struct {
-	context.Context
-	calls atomic.Int32
-	third chan struct{}
-}
-
-func (c *schedulerDoneObserveContext) Done() <-chan struct{} {
-	if c.calls.Add(1) == 3 {
-		close(c.third)
-	}
-	return c.Context.Done()
-}
-
 func TestSchedulerPausedAfterTickWaitsWithoutActiveMarker(t *testing.T) {
-	base, cancel := context.WithCancel(context.Background())
-	ctx := &schedulerDoneObserveContext{Context: base, third: make(chan struct{})}
-	scheduler := newRecurringScheduler(context.Background(), newManualScheduleClock())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	clock := newManualScheduleClock()
+	scheduler := newRecurringScheduler(context.Background(), clock)
 	started, release := make(chan struct{}), make(chan struct{})
 	entry := &scheduleEntry{
 		spec: scheduleSpec{id: "paused-after-tick", interval: time.Minute, submit: func(_ context.Context, _ time.Time, done func()) bool {
@@ -970,16 +963,21 @@ func TestSchedulerPausedAfterTickWaitsWithoutActiveMarker(t *testing.T) {
 	select {
 	case <-started:
 	case <-time.After(time.Second):
-		cancel()
 		t.Fatal("initial tick did not start")
 	}
+	// The interval timer exists only once the loop has passed its paused
+	// check with the first tick still running.
+	timer := nextManualTimer(t, clock).timer
 	scheduler.pause()
+	// The finished tick sends the loop into its paused wait, which must not
+	// dereference the cleared active marker. The loop stops its interval
+	// timer exactly when it takes the finished-tick path, and the context is
+	// still live until then, so no other path can be taken.
 	close(release)
 	select {
-	case <-ctx.third:
+	case <-timer.stopped:
 	case <-time.After(time.Second):
-		cancel()
-		t.Fatal("paused scheduler did not enter its cancellation wait")
+		t.Fatal("scheduler did not observe the finished tick")
 	}
 	cancel()
 	select {

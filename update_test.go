@@ -1869,6 +1869,9 @@ func TestUpdateJoinedClearsPending(t *testing.T) {
 // TestUpdatePathHelpersError covers the executable-resolution failure shared
 // by the marker and result path helpers and the readers built on them.
 func TestUpdatePathHelpersError(t *testing.T) {
+	// A failing executable lookup must never fall back to a relative path
+	// inside the repository.
+	t.Chdir(t.TempDir())
 	origExe := osExecutable
 	defer func() { osExecutable = origExe }()
 	osExecutable = func() (string, error) { return "", errors.New("no executable") }

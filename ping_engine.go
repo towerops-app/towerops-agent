@@ -740,7 +740,6 @@ func (e *pingEngine) execPingRound(pj *pingJob) {
 			pj.localErrors++
 		}
 		pj.probes[i].checked = true
-		pj.resolved++
 	}
 
 	e.mu.Lock()

@@ -321,9 +321,6 @@ func TestExecPingRound(t *testing.T) {
 			if check.GetPacketLossPercent() != 20 || check.ResponseTimeMs != 12.5 {
 				t.Errorf("loss=%f rtt=%f, want loss 20 mean rtt 12.5", check.GetPacketLossPercent(), check.ResponseTimeMs)
 			}
-			if pj.resolved != 5 {
-				t.Errorf("resolved probes = %d, want 5", pj.resolved)
-			}
 		case <-time.After(2 * time.Second):
 			t.Fatal("no result enqueued")
 		}
