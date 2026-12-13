@@ -4327,3 +4327,12 @@ func TestSnmpGetRecoveryAddsAbsentFromBothHalves(t *testing.T) {
 		}
 	}
 }
+
+func TestObserveRTTIgnoresZeroSample(t *testing.T) {
+	state := newSNMPDeviceState(defaultSNMPDevicePDURate)
+	state.observeRTT(100 * time.Millisecond)
+	state.observeRTT(0)
+	if got := state.requestTimeout(); got != 400*time.Millisecond {
+		t.Fatalf("timeout after a zero RTT sample = %v, want 400ms from the unchanged 100ms RTT", got)
+	}
+}

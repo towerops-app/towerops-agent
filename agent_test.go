@@ -7052,3 +7052,18 @@ func TestUsesReservedLaneByResultType(t *testing.T) {
 		})
 	}
 }
+
+func TestResultQueueAdmitsTrapAtExactTrapBudget(t *testing.T) {
+	probe := outbound{event: "trap", payload: json.RawMessage(`{"a":1}`)}
+	size := int64(probe.wireSize())
+	q := newResultQueueForAgentBytes(context.Background(), 1<<20)
+	q.trapLimit = size
+	trap := outbound{event: "trap", payload: json.RawMessage(`{"a":1}`)}
+	if !q.admit(&trap) {
+		t.Fatalf("trap of %d bytes refused with an exactly matching %d-byte trap budget", size, q.trapLimit)
+	}
+	second := outbound{event: "trap", payload: json.RawMessage(`{"a":1}`)}
+	if q.admit(&second) {
+		t.Fatal("trap beyond the trap budget was admitted")
+	}
+}
