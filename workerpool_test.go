@@ -660,6 +660,9 @@ func TestStopReleasesParkedAdmissions(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("stop blocked behind the drained worker")
 	}
+	if stats := pool.stats(); stats.Busy != 0 {
+		t.Fatalf("stopped admissions left busy count at %d, want zero", stats.Busy)
+	}
 	// A late submission must be refused, never panic on the closed channel.
 	if pool.submitMode(context.Background(), func() {}, true) {
 		t.Error("submission after stop must be refused")

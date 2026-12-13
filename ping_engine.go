@@ -421,6 +421,9 @@ func (e *pingEngine) resetTimerLocked() {
 // fireDueLocked pops and processes every event whose time has come.
 // Called with e.mu held.
 func (e *pingEngine) fireDueLocked() {
+	if e.stopped {
+		return
+	}
 	now := time.Now()
 	for e.heap.Len() > 0 && !e.heap[0].at.After(now) {
 		ev := heap.Pop(&e.heap).(pingEvent)
@@ -737,7 +740,6 @@ func (e *pingEngine) execPingRound(pj *pingJob) {
 			pj.localErrors++
 		}
 		pj.probes[i].checked = true
-		pj.resolved++
 	}
 
 	e.mu.Lock()

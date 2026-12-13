@@ -35,6 +35,10 @@ func disconnectGracePeriod() time.Duration {
 	return grace
 }
 
+func shutdownDeadlineExpired(remaining time.Duration) bool {
+	return remaining <= 0
+}
+
 // processPoller owns the recurring inventory, scheduler and worker pools at
 // process level (C1/D2). A WebSocket session is only a transport: when it
 // drops, the poller keeps polling and spooling results for the configured
@@ -242,7 +246,7 @@ func (p *processPoller) stop() {
 		}
 		if p.scheduler != nil {
 			remaining := time.Until(deadline)
-			if remaining <= 0 || !p.scheduler.wait(remaining) {
+			if shutdownDeadlineExpired(remaining) || !p.scheduler.wait(remaining) {
 				slog.Warn("poller scheduler shutdown timed out")
 			}
 		}

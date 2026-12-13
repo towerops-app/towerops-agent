@@ -161,7 +161,7 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 		return s
 	}
 	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
+	for cut > 0 && !utf8.RuneStart(s[cut]) { //nomutant:conditionals-boundary UTF-8 normalization guarantees s[0] starts a rune
 		cut--
 	}
 	return s[:cut]
@@ -530,7 +530,7 @@ func cgroupRootInPrivateNamespace(data []byte) bool {
 func rootIsOverlay(mountInfo []byte) bool {
 	for line := range strings.SplitSeq(string(mountInfo), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) < 7 || fields[4] != "/" {
+		if len(fields) < 7 || fields[4] != "/" { //nomutant:conditionals-boundary seven fields cannot include the required filesystem type after the separator
 			continue
 		}
 		for i, field := range fields {

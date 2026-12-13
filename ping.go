@@ -317,6 +317,9 @@ func (s *icmpSocket) waiterFor(id, seq int) *pingWaiter {
 // so a socket stuck returning errors cannot spin the read loop.
 var icmpReadBackoffMax = 100 * time.Millisecond
 
+// icmpReadSleep is replaceable so tests can verify the backoff without waiting.
+var icmpReadSleep = time.Sleep
+
 func (s *icmpSocket) readLoop() {
 	rb := make([]byte, 1500)
 	transient := 0
@@ -330,7 +333,7 @@ func (s *icmpSocket) readLoop() {
 			// One bad read must not fail every in-flight ping: skip it, and
 			// back off only when errors keep coming back to back.
 			if transient > 0 {
-				time.Sleep(min(time.Duration(transient)*time.Millisecond, icmpReadBackoffMax))
+				icmpReadSleep(min(time.Duration(transient)*time.Millisecond, icmpReadBackoffMax))
 			}
 			transient++
 			continue
@@ -469,7 +472,7 @@ func quotedEchoIDSeq(data []byte, isIPv4 bool) (id, seq int, dst net.IP, ok bool
 	var echoType byte
 	if isIPv4 {
 		echoType = byte(ipv4.ICMPTypeEcho)
-		if len(data) < 20 || data[0]>>4 != 4 || data[9] != 1 {
+		if len(data) < 20 || data[0]>>4 != 4 || data[9] != 1 { //nomutant:conditionals-boundary IPv4 also requires IHL+8 bytes below
 			return 0, 0, nil, false
 		}
 		ihl := int(data[0]&0x0f) * 4
@@ -650,10 +653,10 @@ func parsePingSeries(output string, count int) (int, float64, error) {
 			replies++
 			timeStr := line[idx+5:]
 			end := strings.Index(timeStr, " ms")
-			if end < 0 {
+			if end < 0 { //nomutant:conditionals-boundary at index zero the fallback finds the same delimiter
 				end = strings.IndexByte(timeStr, ' ')
 			}
-			if end < 0 {
+			if end < 0 { //nomutant:conditionals-boundary empty RTT parses as zero with or without the unit suffix
 				end = len(timeStr)
 			}
 			rtt, _ := strconv.ParseFloat(timeStr[:end], 64)
@@ -701,7 +704,7 @@ func parsePingTime(output string) (float64, error) {
 		if idx >= 0 {
 			timeStr := line[idx+5:]
 			end := strings.Index(timeStr, " ms")
-			if end < 0 {
+			if end < 0 { //nomutant:conditionals-boundary at index zero the fallback finds the same delimiter
 				end = strings.IndexByte(timeStr, ' ')
 			}
 			if end < 0 {

@@ -48,6 +48,10 @@ func warnLegacySchedulingDeprecated(enabled bool) {
 	}
 }
 
+func logFlushTimeout() time.Duration {
+	return 2 * time.Second
+}
+
 func runMain(ctx context.Context, args []string) int {
 	// An unproven self-update must count every boot attempt, including the
 	// ones that die in flag parsing or setup below: reaching this line at
@@ -147,7 +151,7 @@ func runMain(ctx context.Context, args []string) int {
 	defer logSink.Close()
 	// The hook flushes instead of closing: a failed exec returns and the
 	// process keeps logging, which Close would silence for good (issue 209).
-	flush := func() { logSink.Flush(2 * time.Second) }
+	flush := func() { logSink.Flush(logFlushTimeout()) }
 	logFlushHook.Store(&flush)
 	slog.SetDefault(slog.New(newLogHandler(logSink, level, format)))
 	if !validLogLevel {

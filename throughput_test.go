@@ -1017,3 +1017,13 @@ func TestApplyJobDeltaSubmitClosure(t *testing.T) {
 	}
 	_ = wantResult[*pb.ThroughputTestResult](t, out, "throughput_test_result", 5*time.Second)
 }
+
+func TestThroughputDurationValidAtExactMaximum(t *testing.T) {
+	max := throughputMaxDurationSeconds * time.Second
+	if !throughputDurationValid(max) {
+		t.Fatal("the maximum duration was rejected")
+	}
+	if throughputDurationValid(max + time.Nanosecond) {
+		t.Fatal("a duration above the maximum was accepted")
+	}
+}

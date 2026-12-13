@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +36,26 @@ func TestLevelColor(t *testing.T) {
 		if got != tt.want {
 			t.Errorf("levelColor(%v) = %q, want %q", tt.level, got, tt.want)
 		}
+	}
+}
+
+func TestWriterSupportsColor(t *testing.T) {
+	regular, err := os.CreateTemp(t.TempDir(), "agent.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = regular.Close() })
+	if writerSupportsColor(regular) {
+		t.Fatal("regular file must not receive ANSI colors")
+	}
+
+	terminal, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = terminal.Close() })
+	if !writerSupportsColor(terminal) {
+		t.Fatal("character device must support ANSI colors")
 	}
 }
 
@@ -119,6 +140,21 @@ func TestColorHandlerWithAttrs(t *testing.T) {
 	output := buf.String()
 	if !strings.Contains(output, "component=test") {
 		t.Errorf("expected 'component=test' in output, got: %s", output)
+	}
+}
+
+func TestColorHandlerWithAttrsAppendsMultipleAfterExisting(t *testing.T) {
+	var buf bytes.Buffer
+	h := newColorHandler(&buf, slog.LevelDebug)
+	derived := h.WithAttrs([]slog.Attr{slog.String("first", "one")}).
+		WithAttrs([]slog.Attr{slog.String("second", "two"), slog.String("third", "three")})
+
+	r := slog.NewRecord(time.Date(2025, 1, 15, 10, 30, 0, 0, time.UTC), slog.LevelInfo, "msg", 0)
+	if err := derived.Handle(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	if output := buf.String(); !strings.HasSuffix(output, " msg first=one second=two third=three\n") {
+		t.Fatalf("attributes are missing or reordered: %q", output)
 	}
 }
 

@@ -15,6 +15,8 @@ import (
 	"time"
 )
 
+func debugServerReadHeaderTimeout() time.Duration { return 5 * time.Second }
+
 // agentMetrics holds the process-wide runtime counters reported on the
 // heartbeat and exposed by --debug-listen. Engines record into it instead of
 // keeping parallel private counters, so one snapshot covers every pool and
@@ -204,7 +206,7 @@ func startDebugServer(address string, loadsFn func() []poolLoadSnapshot) (func()
 	}
 	server := &http.Server{
 		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
+		ReadHeaderTimeout: debugServerReadHeaderTimeout(),
 	}
 	done := make(chan struct{})
 	go func() {

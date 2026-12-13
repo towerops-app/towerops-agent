@@ -23,6 +23,12 @@ import (
 	"pgregory.net/rapid"
 )
 
+func TestLogFlushTimeoutBound(t *testing.T) {
+	if got := logFlushTimeout(); got != 2*time.Second {
+		t.Fatalf("log flush timeout = %v, want 2s", got)
+	}
+}
+
 func TestEnvironmentFallbackPrecedence(t *testing.T) {
 	tests := []struct {
 		name, preferred, legacy string
@@ -166,6 +172,33 @@ func TestToWebSocketURL(t *testing.T) {
 				t.Fatalf("result = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestValidTrapPortBoundaries(t *testing.T) {
+	for _, test := range []struct {
+		port uint
+		want bool
+	}{
+		{port: 0, want: false},
+		{port: 1, want: true},
+		{port: 65535, want: true},
+		{port: 65536, want: false},
+	} {
+		if got := validTrapPort(test.port); got != test.want {
+			t.Errorf("validTrapPort(%d) = %t, want %t", test.port, got, test.want)
+		}
+	}
+}
+
+func TestEnvDurationAcceptsZeroAndRejectsNegative(t *testing.T) {
+	t.Setenv("TOWEROPS_TEST_ZERO_DURATION", "0s")
+	if got := envDuration(time.Minute, "TOWEROPS_TEST_ZERO_DURATION"); got != 0 {
+		t.Fatalf("zero duration = %v, want zero", got)
+	}
+	t.Setenv("TOWEROPS_TEST_NEGATIVE_DURATION", "-1ns")
+	if got := envDuration(time.Minute, "TOWEROPS_TEST_NEGATIVE_DURATION"); got != time.Minute {
+		t.Fatalf("negative duration = %v, want fallback %v", got, time.Minute)
 	}
 }
 
@@ -599,6 +632,10 @@ func TestRunMainJSONLogFormat(t *testing.T) {
 }
 
 func TestRunMainNormalRun(t *testing.T) {
+	originalSettings := agentRuntimeSettings()
+	t.Cleanup(func() { configureAgentRuntime(originalSettings) })
+	t.Setenv("TOWEROPS_RESULT_SPOOL_BYTES", "")
+	t.Setenv("TOWEROPS_DISCONNECT_GRACE", "")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -610,10 +647,24 @@ func TestRunMainNormalRun(t *testing.T) {
 	if code != 0 {
 		t.Errorf("expected exit 0, got %d", code)
 	}
+	settings := agentRuntimeSettings()
+	if settings.ResultSpoolBytes != defaultResultSpoolBytes {
+		t.Errorf("default result spool bytes = %d, want %d", settings.ResultSpoolBytes, defaultResultSpoolBytes)
+	}
+	if settings.DisconnectGrace != 15*time.Minute {
+		t.Errorf("default disconnect grace = %v, want 15m", settings.DisconnectGrace)
+	}
 }
 
 func TestRunMainTokenFlagWarning(t *testing.T) {
-	// This tests the warning path when --token is passed via CLI
+	// This tests the warning path when --token is passed via CLI.
+	originalStderr := os.Stderr
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = writer
+	defer func() { os.Stderr = originalStderr }()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -627,6 +678,18 @@ func TestRunMainTokenFlagWarning(t *testing.T) {
 	})
 	if code != 0 {
 		t.Errorf("expected exit 0, got %d", code)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = originalStderr
+	output, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = reader.Close()
+	if !strings.Contains(string(output), "WARNING: --token flag exposes the token in the process table") {
+		t.Fatalf("CLI token warning is missing from stderr: %q", output)
 	}
 }
 

@@ -600,10 +600,207 @@ func TestHostKeyStoreReadsDoNotWaitOnSave(t *testing.T) {
 	}
 }
 
-// TestHostKeyStoreSavedGenCoverage exercises the "a concurrent save already
-// persisted this generation" guards that keep verify and forget from
-// rolling back mutations another save already wrote. The test drives savedGen
-// ahead under mu to stand in for that concurrent save.
+func TestSameHostKeyFileRequiresSameIdentitySizeAndModificationTime(t *testing.T) {
+	pathA := filepath.Join(t.TempDir(), "a")
+	if err := os.WriteFile(pathA, []byte("same"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a, err := os.Stat(pathA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	same, err := os.Stat(pathA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameHostKeyFile(a, same) {
+		t.Fatal("two stats of the same unchanged file did not match")
+	}
+
+	pathB := filepath.Join(t.TempDir(), "b")
+	if err := os.WriteFile(pathB, []byte("same"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(pathB, a.ModTime(), a.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	other, err := os.Stat(pathB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sameHostKeyFile(a, other) {
+		t.Fatal("distinct inode with equal size and mtime was treated as the same file")
+	}
+}
+
+func TestHostKeyMergeSkipsNonRegularPathAndRefreshHonorsSaveLock(t *testing.T) {
+	s, _ := hmTNewStore(t)
+	s.path = t.TempDir()
+	if changed, err := s.mergeDiskLocked(); err != nil || changed {
+		t.Fatalf("merge from directory = %t, %v; want false, nil", changed, err)
+	}
+
+	s.saveMu.Lock()
+	changed := s.refresh()
+	s.saveMu.Unlock()
+	if changed {
+		t.Fatal("refresh succeeded while another save held the serialization lock")
+	}
+}
+
+func TestHostKeyMergeSkipsUnchangedFileFastPath(t *testing.T) {
+	logs := agtCaptureLogs(t)
+	s, path := hmTNewStore(t)
+	const host = "ssh:192.0.2.45:22"
+	if err := s.verify(host, "fp45"); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents, err := json.MarshalIndent(map[string]string{host: "fp46"}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, contents, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, before.ModTime(), before.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) {
+		t.Fatal("fixture replaced file identity")
+	}
+
+	changed, err := s.mergeDiskLocked()
+	if err != nil || changed {
+		t.Fatalf("merge of unchanged file metadata = %t, %v; want false, nil", changed, err)
+	}
+	s.mu.Lock()
+	got := s.keys[host]
+	s.mu.Unlock()
+	if got != "fp45" {
+		t.Fatalf("fast-path merge changed in-memory key to %q", got)
+	}
+	if s.refresh() {
+		t.Fatal("refresh reported a change for the unchanged file")
+	}
+	if logs.has("failed to reload host key store") {
+		t.Fatalf("successful refresh logged an error\n%s", logs.dump())
+	}
+}
+
+func TestHostKeyRefreshSkipsWhenSaveLockIsHeld(t *testing.T) {
+	s, path := hmTNewStore(t)
+	const host = "ssh:192.0.2.46:22"
+	if err := s.verify(host, "fp46"); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	replacement := path + ".replacement"
+	contents, err := json.Marshal(map[string]string{host: "fp47"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(replacement, contents, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, path); err != nil {
+		t.Fatal(err)
+	}
+
+	s.saveMu.Lock()
+	changed := s.refresh()
+	if s.saveMu.TryLock() {
+		s.saveMu.Unlock()
+		t.Fatal("refresh released a lock it did not acquire")
+	}
+	s.saveMu.Unlock()
+	if changed {
+		t.Fatal("refresh merged disk changes while a save held the lock")
+	}
+	s.mu.Lock()
+	got := s.keys[host]
+	s.mu.Unlock()
+	if got != "fp46" {
+		t.Fatalf("locked refresh changed in-memory key to %q", got)
+	}
+}
+
+func TestHostKeyFailedSavePreservesNewerPendingGeneration(t *testing.T) {
+	s, _ := hmTNewStore(t)
+	const host = "ssh:192.0.2.47:22"
+	original := hostKeyCreateTemp
+	hostKeyCreateTemp = func(string, string) (hostKeyTempFile, error) {
+		s.mu.Lock()
+		s.gen++
+		s.pending[host] = s.gen
+		s.mu.Unlock()
+		return nil, errors.New("injected save failure")
+	}
+	t.Cleanup(func() { hostKeyCreateTemp = original })
+
+	if err := s.verify(host, "fp47"); err == nil {
+		t.Fatal("first-use save unexpectedly succeeded")
+	}
+	s.mu.Lock()
+	pending := s.pending[host]
+	s.mu.Unlock()
+	if pending != 2 {
+		t.Fatalf("newer pending generation = %d, want 2", pending)
+	}
+}
+
+func TestHostKeyPersistClearsPendingAtExactGeneration(t *testing.T) {
+	s, _ := hmTNewStore(t)
+	const host = "ssh:192.0.2.43:22"
+	s.mu.Lock()
+	s.keys[host] = "fp43"
+	s.gen++
+	gen := s.gen
+	s.markPending(host, gen)
+	s.mu.Unlock()
+
+	if err := s.save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	s.mu.Lock()
+	_, pending := s.pending[host]
+	s.mu.Unlock()
+	if pending {
+		t.Fatal("persist retained an entry whose pending generation exactly matched the saved snapshot")
+	}
+}
+
+func TestHostKeyVerifyDoesNotResaveAnEqualDurableGeneration(t *testing.T) {
+	s, _ := hmTNewStore(t)
+	const host = "ssh:192.0.2.44:22"
+	if err := s.verify(host, "fp44"); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	s.mu.Lock()
+	gen := s.gen
+	s.pending[host] = gen
+	s.savedGen = gen
+	s.mu.Unlock()
+
+	original := hostKeyCreateTemp
+	hostKeyCreateTemp = func(string, string) (hostKeyTempFile, error) {
+		t.Fatal("matching durable generation unexpectedly started another save")
+		return nil, nil
+	}
+	t.Cleanup(func() { hostKeyCreateTemp = original })
+	if err := s.verify(host, "fp44"); err != nil {
+		t.Fatalf("matching durable generation: %v", err)
+	}
+}
+
+// TestHostKeyStoreSavedGenCoverage drives savedGen ahead under mu to stand
+// in for a concurrent save, ensuring rollback never erases a durable entry.
 func TestHostKeyStoreSavedGenCoverage(t *testing.T) {
 	failSave := func(t *testing.T) {
 		t.Helper()
@@ -716,6 +913,7 @@ func TestHostKeyStoreSavedGenCoverage(t *testing.T) {
 // the rename already put on disk. Rolling it back let the next save write a
 // snapshot without the host and re-ran TOFU on the next connection.
 func TestHostKeyStoreDirectorySyncFailureKeepsSavedEntry(t *testing.T) {
+	logs := agtCaptureLogs(t)
 	s, path := hmTNewStore(t)
 	orig := syncDirectory
 	t.Cleanup(func() { syncDirectory = orig })
@@ -732,6 +930,9 @@ func TestHostKeyStoreDirectorySyncFailureKeepsSavedEntry(t *testing.T) {
 	}
 	if got := hmTReadStore(t, path)["ssh:192.0.2.31:22"]; got != "fp31" {
 		t.Fatalf("a later save dropped the first host: %q", got)
+	}
+	if !logs.has("host key store saved but its directory fsync failed") {
+		t.Fatalf("directory fsync failure was not logged\n%s", logs.dump())
 	}
 	if err := s.verify("ssh:192.0.2.31:22", "other"); err == nil {
 		t.Fatal("a changed key was trusted again: the entry was rolled back")

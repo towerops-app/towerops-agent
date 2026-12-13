@@ -224,7 +224,7 @@ func (s *snmpDeviceState) getSize() int {
 // It never grows the size: recovery moves back up on clean-batch evidence,
 // which is the only way a one-off loss does not pin the device small.
 func (s *snmpDeviceState) rememberGETSize(size int) {
-	if size <= 0 || size > snmpMaxOIDsPerGet {
+	if size <= 0 || size > snmpMaxOIDsPerGet { //nomutant:conditionals-boundary max-sized success cannot increase the monotonic remembered size
 		return
 	}
 	s.mu.Lock()

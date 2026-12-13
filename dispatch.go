@@ -228,12 +228,7 @@ func submitJob(
 			if ctx.Err() != nil {
 				return
 			}
-			if !planned.IsZero() {
-				lag := time.Since(planned) - jitter
-				if lag > 0 {
-					processMetrics.recordScheduleLag(lag)
-				}
-			}
+			recordDispatchLag(planned, jitter, time.Now())
 			// The "run" count lives here alone: executors record failure and
 			// partial outcomes but must never count the run, or a poll counts
 			// twice (issue 5168).
@@ -270,12 +265,7 @@ func submitJob(
 		pools.ping.dispatchGated(ctx, ctx, pools.targets, jobTargetKey(job),
 			pingJitter,
 			func(release func()) {
-				if !planned.IsZero() {
-					lag := time.Since(planned) - pingJitter
-					if lag > 0 {
-						processMetrics.recordScheduleLag(lag)
-					}
-				}
+				recordDispatchLag(planned, pingJitter, time.Now())
 				verdict := pingSubmitFull
 				if pools.pingEngine != nil {
 					verdict = submitPingJob(ctx, pools.pingEngine, job, out, func() {
@@ -484,6 +474,18 @@ func submitCheck(
 	return submitCheckReport(ctx, check, pools, out, done, wait, planned, nil)
 }
 
+func recordDispatchLag(planned time.Time, jitter time.Duration, started time.Time) bool {
+	if planned.IsZero() {
+		return false
+	}
+	lag := started.Sub(planned) - jitter
+	if lag <= 0 {
+		return false
+	}
+	processMetrics.recordScheduleLag(lag)
+	return true
+}
+
 func submitCheckReport(
 	ctx context.Context,
 	check *pb.Check,
@@ -504,11 +506,7 @@ func submitCheckReport(
 		if ctx.Err() != nil {
 			return
 		}
-		if !planned.IsZero() {
-			if lag := time.Since(planned); lag > 0 {
-				processMetrics.recordScheduleLag(lag)
-			}
-		}
+		recordDispatchLag(planned, 0, time.Now())
 		result := ExecuteCheck(ctx, check)
 		recordJobRun()
 		if result.Status != checkOK {

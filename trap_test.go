@@ -1953,3 +1953,261 @@ func TestWatchRebindDiesAfterReady(t *testing.T) {
 		t.Fatal("watcher for an iteration that died after ready never returned")
 	}
 }
+
+func TestTrapTokenBucketRefillsAtConfiguredRate(t *testing.T) {
+	now := time.Unix(100, 0)
+	bucket := trapTokenBucket{last: now}
+
+	if bucket.allow(now.Add(50*time.Millisecond), 10, 10) {
+		t.Fatal("half a token admitted a trap")
+	}
+	if !bucket.allow(now.Add(100*time.Millisecond), 10, 10) {
+		t.Fatal("one full token after 100ms at 10 tokens/s was not admitted")
+	}
+}
+
+type trapLogObservation struct {
+	message string
+	attrs   map[string]slog.Value
+}
+
+type trapLogObserver struct {
+	records chan<- trapLogObservation
+	attrs   []slog.Attr
+}
+
+func (h *trapLogObserver) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *trapLogObserver) Handle(_ context.Context, record slog.Record) error {
+	observation := trapLogObservation{message: record.Message, attrs: make(map[string]slog.Value)}
+	for _, attr := range h.attrs {
+		observation.attrs[attr.Key] = attr.Value
+	}
+	record.Attrs(func(attr slog.Attr) bool {
+		observation.attrs[attr.Key] = attr.Value
+		return true
+	})
+	h.records <- observation
+	return nil
+}
+
+func (h *trapLogObserver) WithAttrs(attrs []slog.Attr) slog.Handler {
+	combined := make([]slog.Attr, 0, len(h.attrs)+len(attrs))
+	combined = append(combined, h.attrs...)
+	combined = append(combined, attrs...)
+	return &trapLogObserver{records: h.records, attrs: combined}
+}
+
+func (h *trapLogObserver) WithGroup(string) slog.Handler { return h }
+
+func TestTrapListenerStartedLogReportsCommunityFilterWithoutCommunity(t *testing.T) {
+	records := make(chan trapLogObservation, 8)
+	previousLogger := slog.Default()
+	slog.SetDefault(slog.New(&trapLogObserver{records: records}))
+	t.Cleanup(func() { slog.SetDefault(previousLogger) })
+
+	const community = "test-only-community"
+	listener, err := startTrapListener("127.0.0.1", freeUDPPort(t), community)
+	if err != nil {
+		t.Skipf("cannot bind trap listener: %v", err)
+	}
+	t.Cleanup(func() {
+		listener.Close()
+		<-listener.probeDone
+	})
+
+	for {
+		select {
+		case record := <-records:
+			if record.message != "snmp trap listener started" {
+				continue
+			}
+			filter, ok := record.attrs["community_filter"]
+			if !ok || filter.Kind() != slog.KindBool || !filter.Bool() {
+				t.Fatalf("community_filter attribute = %v, want true", filter)
+			}
+			for key, value := range record.attrs {
+				if value.Kind() == slog.KindString && value.String() == community {
+					t.Fatalf("startup log disclosed the community in attribute %q", key)
+				}
+			}
+			return
+		default:
+			t.Fatal("synchronous startup log did not report community filtering")
+		}
+	}
+}
+
+func TestTrapProbeLogsSendFailuresAndHonorsMissLimit(t *testing.T) {
+	tpTFastProbes(t, time.Millisecond, 3)
+	sendFailureLogged := tpTWatchLog(t, "snmp trap probe send failed", 1)
+
+	previousSend := sendTrapProbe
+	t.Cleanup(func() { sendTrapProbe = previousSend })
+	calls := 0
+	sendTrapProbe = func(string, uint16) error {
+		calls++
+		return errors.New("test probe send failure")
+	}
+
+	listener := &trapListener{bindAddr: "127.0.0.1", port: 162}
+	listener.probe(nil, make(chan struct{}))
+
+	if calls != 3 {
+		t.Fatalf("probe sends = %d, want exactly the configured 3 misses", calls)
+	}
+	select {
+	case <-sendFailureLogged:
+	default:
+		t.Fatal("probe send failure was not logged")
+	}
+}
+
+func TestTrapCloseWithoutDropsDoesNotWarn(t *testing.T) {
+	warned := tpTWatchLog(t, "snmp traps dropped while queue was full", 1)
+	listener := &trapListener{
+		closed: make(chan struct{}),
+		done:   make(chan struct{}),
+		ready:  make(chan struct{}),
+	}
+	close(listener.done)
+
+	listener.Close()
+
+	select {
+	case <-warned:
+		t.Fatal("Close warned about dropped traps when the drop count was zero")
+	default:
+	}
+}
+
+func TestTrapListenerAcceptsServerValidationBoundaries(t *testing.T) {
+	base := "1.3.6.1.4.1."
+	enterprise := base + strings.Repeat("9", maxTrapOIDBytes-len(base))
+	listener := &trapListener{traps: make(chan *pb.SnmpTrap, 1)}
+
+	listener.handle(&gosnmp.SnmpPacket{
+		Version:   gosnmp.Version1,
+		PDUType:   gosnmp.Trap,
+		Community: "public",
+		SnmpTrap: gosnmp.SnmpTrap{
+			Enterprise:  "." + enterprise,
+			GenericTrap: 0,
+		},
+	}, &net.UDPAddr{IP: net.ParseIP("192.0.2.90"), Port: 5000})
+
+	select {
+	case trap := <-listener.traps:
+		if trap.GenericTrap != 0 {
+			t.Errorf("generic_trap = %d, want the valid coldStart value 0", trap.GenericTrap)
+		}
+		if trap.Enterprise != enterprise {
+			t.Errorf("enterprise length = %d, want the accepted 255-byte value", len(trap.Enterprise))
+		}
+	default:
+		t.Fatal("valid generic trap 0 with a 255-byte enterprise was dropped")
+	}
+}
+
+func TestTrapAdmitFullMapSweepsIdleSourcesBeforePeriodicDeadline(t *testing.T) {
+	oldMax, oldIdle := trapSourceMaxTracked, trapSourceMaxIdle
+	trapSourceMaxTracked, trapSourceMaxIdle = 1, time.Minute
+	t.Cleanup(func() { trapSourceMaxTracked, trapSourceMaxIdle = oldMax, oldIdle })
+
+	now := time.Unix(200, 0)
+	listener := &trapListener{
+		rateSources: map[string]*trapTokenBucket{
+			"192.0.2.1": {last: now.Add(-2 * time.Minute)},
+		},
+		rateLastSweep: now,
+	}
+	fresh := &net.UDPAddr{IP: net.ParseIP("192.0.2.2")}
+
+	if !listener.admit(fresh, now) {
+		t.Fatal("a full map did not evict its idle source to admit a fresh source")
+	}
+	if _, ok := listener.rateSources["192.0.2.1"]; ok {
+		t.Fatal("idle source survived a capacity-forced sweep")
+	}
+}
+
+func TestTrapAdmitPeriodicSweepRunsAtIdleInterval(t *testing.T) {
+	oldMax, oldIdle := trapSourceMaxTracked, trapSourceMaxIdle
+	trapSourceMaxTracked, trapSourceMaxIdle = 4, time.Minute
+	t.Cleanup(func() { trapSourceMaxTracked, trapSourceMaxIdle = oldMax, oldIdle })
+
+	now := time.Unix(300, 0)
+	listener := &trapListener{
+		rateSources: map[string]*trapTokenBucket{
+			"192.0.2.1": {last: now.Add(-time.Second)},
+		},
+		rateLastSweep: now,
+	}
+	atDeadline := now.Add(time.Minute)
+	fresh := &net.UDPAddr{IP: net.ParseIP("192.0.2.2")}
+
+	if !listener.admit(fresh, atDeadline) {
+		t.Fatal("fresh source was refused during the periodic sweep")
+	}
+	if _, ok := listener.rateSources["192.0.2.1"]; ok {
+		t.Fatal("periodic sweep did not run at the exact idle interval")
+	}
+}
+
+func TestTrapAdmitRetainsSourceUntilItIsOlderThanIdleInterval(t *testing.T) {
+	oldMax, oldIdle := trapSourceMaxTracked, trapSourceMaxIdle
+	trapSourceMaxTracked, trapSourceMaxIdle = 1, time.Minute
+	t.Cleanup(func() { trapSourceMaxTracked, trapSourceMaxIdle = oldMax, oldIdle })
+
+	now := time.Unix(400, 0)
+	listener := &trapListener{
+		rateSources: map[string]*trapTokenBucket{
+			"192.0.2.1": {last: now},
+		},
+		rateLastSweep: now,
+	}
+	fresh := &net.UDPAddr{IP: net.ParseIP("192.0.2.2")}
+
+	if listener.admit(fresh, now.Add(time.Minute)) {
+		t.Fatal("source exactly at the idle interval was evicted too early")
+	}
+	if _, ok := listener.rateSources["192.0.2.1"]; !ok {
+		t.Fatal("source exactly at the idle interval was removed")
+	}
+}
+
+func TestTrapEncodeDropWarningRateLimit(t *testing.T) {
+	previousInterval := trapDropLogInterval
+	previousLast := trapEncodeDropLog.Load()
+	trapDropLogInterval = time.Hour
+	t.Cleanup(func() {
+		trapDropLogInterval = previousInterval
+		trapEncodeDropLog.Store(previousLast)
+	})
+
+	t.Run("first failure warns", func(t *testing.T) {
+		warned := tpTWatchLog(t, "snmp traps failed protobuf encoding", 1)
+		trapEncodeDropLog.Store(0)
+
+		countTrapEncodeDrop()
+
+		select {
+		case <-warned:
+		default:
+			t.Fatal("first encode failure did not warn")
+		}
+	})
+
+	t.Run("failure within interval stays silent", func(t *testing.T) {
+		warned := tpTWatchLog(t, "snmp traps failed protobuf encoding", 1)
+		trapEncodeDropLog.Store(time.Now().UnixNano())
+
+		countTrapEncodeDrop()
+
+		select {
+		case <-warned:
+			t.Fatal("encode failure warned again within the rate-limit interval")
+		default:
+		}
+	})
+}

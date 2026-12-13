@@ -353,7 +353,7 @@ func (p *workerPool) setWorkerLimit(limit int) {
 		return
 	}
 	p.limit.Store(int64(limit))
-	for len(p.workers) < limit {
+	for range max(0, limit-len(p.workers)) {
 		p.startWorkerLocked()
 	}
 	for len(p.workers) > limit {

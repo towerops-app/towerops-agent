@@ -406,6 +406,45 @@ func TestHandleReplyPaths(t *testing.T) {
 	}
 }
 
+func TestPingEngineDoesNotFireTimersAfterShutdown(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	out := newResultQueue(2)
+	done := make(chan struct{}, 1)
+	pj := &pingJob{
+		ctx:    ctx,
+		cancel: cancel,
+		job:    &pb.AgentJob{JobId: "stopped-timer", DeviceId: "stopped-timer"},
+		out:    out,
+		probes: []pingProbe{{localErr: true, err: errors.New("local failure")}},
+		done:   func() { done <- struct{}{} },
+	}
+	e := newPingEngine(context.Background())
+	e.mu.Lock()
+	e.stopped = true
+	e.live[pj] = struct{}{}
+	heapPushPing(e, pingEvent{
+		at: time.Now().Add(-time.Second), job: pj, probe: 0,
+	})
+	e.fireDueLocked()
+	_, live := e.live[pj]
+	e.mu.Unlock()
+
+	if !live || pj.finishing {
+		t.Fatal("stopped engine processed a due probe")
+	}
+	select {
+	case <-out.items:
+		t.Fatal("stopped engine published a result")
+	default:
+	}
+	select {
+	case <-done:
+		t.Fatal("stopped engine completed a queued job")
+	default:
+	}
+}
+
 func TestFinishJobLockedGuards(t *testing.T) {
 	e, pj, _ := newTestPingJob(t, false)
 	// finishing → early return.
