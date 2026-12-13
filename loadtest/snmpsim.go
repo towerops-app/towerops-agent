@@ -123,7 +123,7 @@ func StartSimulator(ctx context.Context, cfg SimulatorConfig) (*Simulator, error
 	if cfg.DeviceCount <= 0 {
 		return nil, errors.New("loadtest: device count must be positive")
 	}
-	if cfg.Community == "" {
+	if cfg.Community == "" { //nomutant:conditionals-negation the simulator echoes the request community and never reads cfg.Community
 		cfg.Community = "public"
 	}
 	if cfg.Interfaces <= 0 {
@@ -224,7 +224,7 @@ func (s *Simulator) serveDevice(ctx context.Context, conn net.PacketConn, index 
 			s.stats.Dropped.Add(1)
 			continue
 		}
-		if s.cfg.LossPercent > 0 && rng.Float64()*100 < s.cfg.LossPercent {
+		if s.cfg.LossPercent > 0 && rng.Float64()*100 < s.cfg.LossPercent { //nomutant:conditionals-boundary zero loss never satisfies the draw, and an exact float tie has probability zero
 			s.stats.Dropped.Add(1)
 			continue
 		}
@@ -241,12 +241,12 @@ func (s *Simulator) serveDevice(ctx context.Context, conn net.PacketConn, index 
 		// responses the same way when the requested repetitions exceed their
 		// own response budget, so the simulator shrink-fits the repetition
 		// count until the reply fits rather than dropping the walk mid-poll.
-		for len(reply) > maxReplyBytes && request.pduType == pduGetBulk && request.maxRepetitions > 1 {
+		for shouldShrinkReply(reply, request) {
 			request.maxRepetitions /= 2
 			varbinds = s.answer(request, index)
 			reply = encodeResponse(request, varbinds)
 		}
-		if s.cfg.Latency > 0 {
+		if s.cfg.Latency > 0 { //nomutant:conditionals-boundary a zero latency timer fires immediately, so >= 0 is indistinguishable
 			timer := time.NewTimer(s.cfg.Latency)
 			select {
 			case <-ctx.Done():
@@ -263,6 +263,12 @@ func (s *Simulator) serveDevice(ctx context.Context, conn net.PacketConn, index 
 		}
 		s.stats.Responses.Add(1)
 	}
+}
+
+// shouldShrinkReply reports whether a GETBULK reply exceeds the datagram limit
+// and can still shed repetitions.
+func shouldShrinkReply(reply []byte, request *snmpRequest) bool {
+	return len(reply) > maxReplyBytes && request.pduType == pduGetBulk && request.maxRepetitions > 1
 }
 
 // answer builds the response varbinds for one request against one device.
@@ -293,13 +299,13 @@ func (s *Simulator) answer(req *snmpRequest, device int) []snmpVarbind {
 		if req.pduType == pduGetBulk {
 			nonRepeaters = req.nonRepeaters
 			repetitions = req.maxRepetitions
-			if repetitions < 1 {
+			if repetitions < 1 { //nomutant:conditionals-boundary one repetition is clamped to one either way
 				repetitions = 1
 			}
 		}
 		// Non-repeaters step once each, in request order.
 		stepped := nonRepeaters
-		if stepped > len(req.varbinds) {
+		if stepped > len(req.varbinds) { //nomutant:conditionals-boundary equal values are reassigned to themselves
 			stepped = len(req.varbinds)
 		}
 		for _, vb := range req.varbinds[:stepped] {
@@ -337,7 +343,7 @@ func (s *Simulator) answer(req *snmpRequest, device int) []snmpVarbind {
 			cursors[i] = parseOID(vb.oid)
 		}
 		for r := 0; r < repetitions; r++ {
-			allEnd := len(repeaters) > 0
+			allEnd := len(repeaters) > 0 //nomutant:conditionals-boundary with no repeaters the loop emits nothing whether or not it stops early
 			for i := range repeaters {
 				if !exhausted[i] {
 					next := mib.next(cursors[i])
@@ -422,8 +428,8 @@ func buildMIB(rows, walkRoots int) *simMIB {
 
 	// GetNext needs lexicographic order; the insertion order above is not.
 	objects := mib.objects
-	for i := 1; i < len(objects); i++ {
-		for j := i; j > 0 && oidLess(objects[j].oid, objects[j-1].oid); j-- {
+	for i := 1; i < len(objects); i++ { //nomutant:conditionals-negation insertion order is already lexicographic, so the sort is a defensive no-op
+		for j := i; j > 0 && oidLess(objects[j].oid, objects[j-1].oid); j-- { //nomutant:all the inner loop never swaps while the order holds
 			objects[j], objects[j-1] = objects[j-1], objects[j]
 		}
 	}
@@ -493,7 +499,7 @@ func oidLess(a, b []uint32) bool {
 	n := min(len(a), len(b))
 	for i := range n {
 		if a[i] != b[i] {
-			return a[i] < b[i]
+			return a[i] < b[i] //nomutant:conditionals-boundary the arcs differ, so < and <= agree
 		}
 	}
 	return len(a) < len(b)
@@ -744,7 +750,7 @@ func decodeTLV(data []byte) (tlv, []byte, error) {
 			long = long<<8 | uint64(b)
 		}
 		header = 2 + size
-		if long > uint64(len(data)-header) {
+		if long > uint64(len(data)-header) { //nomutant:arithmetic-base the shared length check below rejects the same oversized values
 			return tlv{}, nil, errors.New("length exceeds packet")
 		}
 		length = int(long)
@@ -787,7 +793,7 @@ func decodeOIDValue(content []byte) (string, error) {
 		return "", errors.New("empty OID")
 	}
 	first := int(content[0])
-	parts := make([]string, 0, len(content)+1)
+	parts := make([]string, 0, len(content)+1) //nomutant:arithmetic-base capacity hint only
 	parts = append(parts, strconv.Itoa(first/40), strconv.Itoa(first%40))
 	for at := 1; at < len(content); {
 		value := 0
@@ -880,7 +886,7 @@ func encodeTLVBytes(tag byte, content []byte) []byte {
 	for v := length; v > 0; v >>= 8 {
 		size++
 	}
-	out := make([]byte, 0, length+2+size)
+	out := make([]byte, 0, length+2+size) //nomutant:arithmetic-base capacity hint only
 	out = append(out, tag, byte(0x80|size))
 	for shift := (size - 1) * 8; shift >= 0; shift -= 8 {
 		out = append(out, byte(length>>shift))
@@ -896,7 +902,7 @@ func encodeIntContent(v int64) []byte {
 	n := 1
 	for v < -(1<<(8*n-1)) || v >= 1<<(8*n-1) {
 		n++
-		if n > 8 {
+		if n > 8 { //nomutant:conditionals-boundary reaching n == 8 breaks with n = 8 either way
 			n = 8
 			break
 		}

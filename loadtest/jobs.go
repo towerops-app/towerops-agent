@@ -63,7 +63,7 @@ func BuildJobs(cfg SimulatorConfig, intervalSeconds uint32, ports []int) []*pb.A
 	}
 	columns, indexes, _ := GETOIDColumns(cfg.Interfaces)
 	walkRoots := WalkRoots(cfg.WalkRoots)
-	jobs := make([]*pb.AgentJob, 0, cfg.DeviceCount*2)
+	jobs := make([]*pb.AgentJob, 0, cfg.DeviceCount*2) //nomutant:arithmetic-base capacity hint only
 	for i := range cfg.DeviceCount {
 		deviceID := "sim-" + itoa(i)
 		address := DeviceAddress(i)

@@ -163,7 +163,7 @@ func (s *ChannelServer) StartDrop(duration time.Duration) {
 
 // Dropping reports whether the outage window is still active.
 func (s *ChannelServer) Dropping() bool {
-	return time.Now().UnixNano() < s.dropUntil.Load()
+	return time.Now().UnixNano() < s.dropUntil.Load() //nomutant:conditionals-boundary a nanosecond tie cannot be arranged
 }
 
 func (s *ChannelServer) closeActive() {
@@ -262,7 +262,7 @@ func (c *throttledConn) Read(p []byte) (int, error) {
 	elapsed := now.Sub(c.last).Seconds()
 	c.last = now
 	c.budget = min(float64(c.bytesPerSec), c.budget+elapsed*float64(c.bytesPerSec))
-	if c.budget < 1 {
+	if c.budget < 1 { //nomutant:conditionals-boundary a budget of exactly one needs a zero-length wait
 		wait := time.Duration((1 - c.budget) / float64(c.bytesPerSec) * float64(time.Second))
 		refillFrom := c.last
 		c.mu.Unlock()
@@ -277,7 +277,7 @@ func (c *throttledConn) Read(p []byte) (int, error) {
 		return 0, nil
 	}
 	n := min(len(p), 16<<10, int(c.budget))
-	if n < 1 {
+	if n < 1 { //nomutant:conditionals-boundary n == 1 is reassigned to 1
 		n = 1
 	}
 	c.budget -= float64(n)
@@ -809,7 +809,7 @@ func expandColumnOIDs(columns []string, indexes []uint32) []string {
 	if len(columns) == 0 || len(indexes) == 0 {
 		return nil
 	}
-	oids := make([]string, 0, len(columns)*len(indexes))
+	oids := make([]string, 0, len(columns)*len(indexes)) //nomutant:arithmetic-base capacity hint only
 	for _, column := range columns {
 		column = strings.TrimSuffix(column, ".")
 		for _, index := range indexes {
@@ -847,10 +847,10 @@ func (s *resultState) complete() bool {
 	if !s.final {
 		return false
 	}
-	if s.maxSeq <= 1 {
+	if s.maxSeq <= 1 { //nomutant:conditionals-boundary maxSeq is itself a recorded frame, so the loop below would agree
 		return true
 	}
-	for sequence := uint32(1); sequence <= s.maxSeq; sequence++ {
+	for sequence := uint32(1); sequence <= s.maxSeq; sequence++ { //nomutant:conditionals-boundary frames[maxSeq] is always recorded
 		if s.frames[sequence] == 0 {
 			return false
 		}
@@ -882,7 +882,7 @@ func (l *ResultLedger) Record(record ResultRecord) {
 		l.byKey[record.Key] = state
 	}
 	state.frames[record.Sequence]++
-	if record.Sequence > state.maxSeq {
+	if record.Sequence > state.maxSeq { //nomutant:conditionals-boundary equal values are reassigned to themselves
 		state.maxSeq = record.Sequence
 	}
 	state.arrivals = append(state.arrivals, record.Arrived)
@@ -955,7 +955,7 @@ func (l *ResultLedger) lagP95() (time.Duration, int) {
 	}
 	slices.Sort(samples)
 	index := len(samples) * 95 / 100
-	if index >= len(samples) {
+	if index >= len(samples) { //nomutant:conditionals-boundary len*95/100 is always below len, so equality never occurs
 		index = len(samples) - 1
 	}
 	return samples[index], len(samples)

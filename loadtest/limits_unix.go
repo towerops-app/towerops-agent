@@ -21,7 +21,7 @@ func RaiseFileLimit(want uint64) (bool, error) {
 		return false, nil
 	}
 	changed := false
-	if limit.Max >= want {
+	if limit.Max >= want { //nomutant:conditionals-boundary Max == want lands on Cur = Max through either branch
 		limit.Cur = want
 		changed = true
 	} else if limit.Cur < limit.Max {
