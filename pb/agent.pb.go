@@ -2491,8 +2491,9 @@ type AgentError struct {
 	JobId     string                 `protobuf:"bytes,2,opt,name=job_id,json=jobId,proto3" json:"job_id,omitempty"`
 	Message   string                 `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
 	Timestamp int64                  `protobuf:"varint,4,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
-	// Name of the inventory frame this error refuses ("jobs", "check_jobs",
-	// "inventory_update" or "discovery_job"); empty on ordinary job failures (issue #2755). The
+	// Name of the inventory frame this error refuses ("jobs", "check_jobs" or
+	// "inventory_update"); empty on ordinary job failures and on refused
+	// one-shot frames such as "discovery_job" (issues #2755, #5887). The
 	// server records it so a refused schedule is visible on the agent page
 	// instead of only in the agent's log.
 	InventoryRejection string `protobuf:"bytes,5,opt,name=inventory_rejection,json=inventoryRejection,proto3" json:"inventory_rejection,omitempty"`
