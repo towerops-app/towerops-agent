@@ -717,7 +717,7 @@ type DnsCheckConfig struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Hostname      string                 `protobuf:"bytes,1,opt,name=hostname,proto3" json:"hostname,omitempty"`
 	Server        string                 `protobuf:"bytes,2,opt,name=server,proto3" json:"server,omitempty"`                           // DNS server (optional)
-	RecordType    string                 `protobuf:"bytes,3,opt,name=record_type,json=recordType,proto3" json:"record_type,omitempty"` // A, AAAA, CNAME, MX, TXT
+	RecordType    string                 `protobuf:"bytes,3,opt,name=record_type,json=recordType,proto3" json:"record_type,omitempty"` // A, AAAA, CNAME, MX, TXT, NS, PTR
 	Expected      string                 `protobuf:"bytes,4,opt,name=expected,proto3" json:"expected,omitempty"`                       // Expected result (optional)
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2857,12 +2857,16 @@ func (x *MikrotikCommand) GetWords() []string {
 }
 
 type MikrotikResult struct {
-	state     protoimpl.MessageState `protogen:"open.v1"`
-	DeviceId  string                 `protobuf:"bytes,1,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
-	JobId     string                 `protobuf:"bytes,2,opt,name=job_id,json=jobId,proto3" json:"job_id,omitempty"`
-	Sentences []*MikrotikSentence    `protobuf:"bytes,3,rep,name=sentences,proto3" json:"sentences,omitempty"`
-	Error     string                 `protobuf:"bytes,4,opt,name=error,proto3" json:"error,omitempty"`
-	Timestamp int64                  `protobuf:"varint,5,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	DeviceId string                 `protobuf:"bytes,1,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
+	JobId    string                 `protobuf:"bytes,2,opt,name=job_id,json=jobId,proto3" json:"job_id,omitempty"`
+	// Rows from every command of the job, at most 50,000 per result. The
+	// server rejects a larger result whole; senders must keep a job-wide budget
+	// of 50,000 and report a command whose rows would exceed it as a command
+	// failure.
+	Sentences []*MikrotikSentence `protobuf:"bytes,3,rep,name=sentences,proto3" json:"sentences,omitempty"`
+	Error     string              `protobuf:"bytes,4,opt,name=error,proto3" json:"error,omitempty"`
+	Timestamp int64               `protobuf:"varint,5,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
 	// One entry per command the device rejected; the other commands' rows are
 	// still in `sentences`. Agents before this field stop at the first failure.
 	CommandFailures []*MikrotikCommandFailure `protobuf:"bytes,6,rep,name=command_failures,json=commandFailures,proto3" json:"command_failures,omitempty"`

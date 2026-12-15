@@ -65,7 +65,7 @@ message TcpCheckConfig {
 message DnsCheckConfig {
   string hostname = 1;
   string server = 2;  // DNS server (optional)
-  string record_type = 3;  // A, AAAA, CNAME, MX, TXT
+  string record_type = 3;  // A, AAAA, CNAME, MX, TXT, NS, PTR
   string expected = 4;  // Expected result (optional)
 }
 
@@ -475,6 +475,10 @@ message MikrotikCommand {
 message MikrotikResult {
   string device_id = 1;
   string job_id = 2;
+  // Rows from every command of the job, at most 50,000 per result. The
+  // server rejects a larger result whole; senders must keep a job-wide budget
+  // of 50,000 and report a command whose rows would exceed it as a command
+  // failure.
   repeated MikrotikSentence sentences = 3;
   string error = 4;
   int64 timestamp = 5;
