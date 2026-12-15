@@ -2473,8 +2473,33 @@ func TestMikrotikResultExactSentenceBudgetIsAccepted(t *testing.T) {
 	}
 }
 
+// The server accepts up to 50,000 sentences per MikrotikResult (server issue
+// 5881). A job whose commands together stay within that must deliver every
+// row; a smaller agent budget would drop a table the server would take.
+func TestMikrotikResultSentenceBudgetMatchesServerLimit(t *testing.T) {
+	var stream bytes.Buffer
+	for _, count := range []int{20000, 20000, 9999} {
+		for range count {
+			stream.Write(encodeSentence([]string{"!re", "=name=row"}))
+		}
+		stream.Write(encodeSentence([]string{"!done"}))
+	}
+
+	result, _ := runScriptedMikrotikJob(t, stream.Bytes(), "", []*pb.MikrotikCommand{
+		{Command: "/ip/dhcp-server/lease/print"},
+		{Command: "/ip/arp/print"},
+		{Command: "/ppp/active/print"},
+	})
+	if result.Error != "" || len(result.CommandFailures) != 0 {
+		t.Fatalf("in-budget result failed: error %q, failures %v", result.Error, result.CommandFailures)
+	}
+	if len(result.Sentences) != 49999 {
+		t.Fatalf("sentences = %d, want 49999", len(result.Sentences))
+	}
+}
+
 // The server counts sentences per result, not per command: two in-cap
-// commands whose rows pass 20,000 combined must not go out as one oversized
+// commands whose rows pass 50,000 combined must not go out as one oversized
 // result. The over-budget command is reported as failed so the server does
 // not mistake a truncated table for a complete roster (issue 224).
 func TestMikrotikResultSentenceBudgetDropsOverBudgetCommand(t *testing.T) {
@@ -2485,8 +2510,8 @@ func TestMikrotikResultSentenceBudgetDropsOverBudgetCommand(t *testing.T) {
 		}
 		stream.Write(encodeSentence([]string{"!done"}))
 	}
-	rows(12000)
-	rows(9000)
+	rows(30000)
+	rows(25000)
 	rows(10)
 
 	origDial := mikrotikDial
@@ -2508,10 +2533,10 @@ func TestMikrotikResultSentenceBudgetDropsOverBudgetCommand(t *testing.T) {
 
 	queued := <-out.items
 	result := decodeQueuedResult[*pb.MikrotikResult](t, queued)
-	if len(result.Sentences) != 12010 {
-		t.Fatalf("sentences = %d, want 12010 (first and third commands only)", len(result.Sentences))
+	if len(result.Sentences) != 30010 {
+		t.Fatalf("sentences = %d, want 30010 (first and third commands only)", len(result.Sentences))
 	}
-	for _, sentence := range result.Sentences[12000:] {
+	for _, sentence := range result.Sentences[30000:] {
 		if sentence.Attributes[mikrotikCommandAttr] != "/system/identity/print" {
 			t.Fatalf("tail row tagged %q, want the small third command", sentence.Attributes[mikrotikCommandAttr])
 		}

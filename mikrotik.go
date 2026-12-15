@@ -30,9 +30,11 @@ const (
 	maxMikrotikResponse  = 16 << 20 // 16 MB aggregate decoded response
 	maxMikrotikWords     = 10000
 	// maxMikrotikResultSentences is the job-wide sentence budget shared with
-	// the server. One table may use the whole budget; counting it per command
-	// would discard a full table exactly when it reaches five digits (issue 224).
-	maxMikrotikResultSentences = 20000
+	// the server, which rejects a MikrotikResult carrying more sentences whole
+	// (server issue 5881). One table may use the whole budget; counting it per
+	// command would discard a full table exactly when it reaches five digits
+	// (issue 224).
+	maxMikrotikResultSentences = 50000
 	// maxMikrotikFailureLen bounds a rejected command's device message.
 	maxMikrotikFailureLen = 300
 	// mikrotikCommandAttr tags each returned row with the command that
