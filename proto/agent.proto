@@ -416,8 +416,9 @@ message AgentError {
   string job_id = 2;
   string message = 3;
   int64 timestamp = 4;
-  // Name of the inventory frame this error refuses ("jobs", "check_jobs",
-  // "inventory_update" or "discovery_job"); empty on ordinary job failures (issue #2755). The
+  // Name of the inventory frame this error refuses ("jobs", "check_jobs" or
+  // "inventory_update"); empty on ordinary job failures and on refused
+  // one-shot frames such as "discovery_job" (issues #2755, #5887). The
   // server records it so a refused schedule is visible on the agent page
   // instead of only in the agent's log.
   string inventory_rejection = 5;
