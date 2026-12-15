@@ -1896,7 +1896,7 @@ func handleMessage(
 			Reason string `json:"reason"`
 		}
 		if err := json.Unmarshal(msg.Payload, &payload); err != nil {
-			slog.Debug("close_reason payload undecodable, ignoring", "error", err)
+			slog.Warn("close_reason payload undecodable, ignoring", "error", err)
 			return false, nil
 		}
 		switch payload.Reason {
@@ -1910,7 +1910,9 @@ func handleMessage(
 			slog.Warn("phoenix channel closed by server, reconnecting", "reason", payload.Reason)
 			return true, errChannelReloaded
 		default:
-			slog.Debug("close_reason unknown, ignoring", "reason", payload.Reason)
+			// Logged at the default level so a reason added on the server
+			// is visible in the field before the agent learns it.
+			slog.Info("close_reason unknown, ignoring", "reason", payload.Reason)
 			return false, nil
 		}
 

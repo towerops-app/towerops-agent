@@ -432,6 +432,27 @@ func TestHandleMessage(t *testing.T) {
 		}
 	})
 
+	t.Run("close_reason unknown and malformed logged at default level", func(t *testing.T) {
+		var logs bytes.Buffer
+		previous := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+		t.Cleanup(func() { slog.SetDefault(previous) })
+
+		out := testQueue()
+		for _, payload := range []string{`{"reason":"future_reason"}`, `not json`} {
+			_, _ = handleMessage(context.Background(), channelMsg{
+				Topic: "agent:test", Event: "close_reason",
+				Payload: json.RawMessage(payload),
+			}, "agent:test", testPools(t), out)
+		}
+		got := logs.String()
+		for _, want := range []string{"reason=future_reason", "close_reason payload undecodable"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("default-level log missing %q:\n%s", want, got)
+			}
+		}
+	})
+
 	t.Run("update runs asynchronously without session cancellation", func(t *testing.T) {
 		origUpdate := doSelfUpdate
 		t.Cleanup(func() {
