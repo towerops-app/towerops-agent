@@ -1538,7 +1538,14 @@ type AgentJob struct {
 	PingTimeoutMs    uint32                 `protobuf:"varint,9,opt,name=ping_timeout_ms,json=pingTimeoutMs,proto3" json:"ping_timeout_ms,omitempty"`  // Ping timeout; zero means the agent default
 	SnmpTimeoutMs    uint32                 `protobuf:"varint,10,opt,name=snmp_timeout_ms,json=snmpTimeoutMs,proto3" json:"snmp_timeout_ms,omitempty"` // Per-request SNMP timeout; zero means the agent default
 	SnmpRetries      uint32                 `protobuf:"varint,11,opt,name=snmp_retries,json=snmpRetries,proto3" json:"snmp_retries,omitempty"`         // SNMP request retries; zero means the agent default
-	DeadlineMs       uint32                 `protobuf:"varint,12,opt,name=deadline_ms,json=deadlineMs,proto3" json:"deadline_ms,omitempty"`            // Whole-job deadline; zero means no job deadline. SNMP jobs only
+	// Whole-job deadline for DISCOVER, POLL and MIKROTIK jobs; zero means no
+	// job deadline. For one-shot DISCOVER and POLL jobs (live polls, on-demand
+	// walks, discovery sent outside the recurring schedule) the clock starts
+	// when the agent receives the job, so time queued behind another job for
+	// the same device counts. For recurring scheduled jobs and for MIKROTIK
+	// jobs it starts when the run begins executing. When the budget is spent
+	// the agent sends a partial result (for SNMP, naming the completed roots).
+	DeadlineMs uint32 `protobuf:"varint,12,opt,name=deadline_ms,json=deadlineMs,proto3" json:"deadline_ms,omitempty"`
 	// Bound on the base64-encoded result payload the agent sends back, in
 	// bytes; zero means the agent default (8 MiB). Results larger than this are
 	// split across SnmpResult frames sharing job_id.
@@ -1850,9 +1857,9 @@ type SnmpQuery struct {
 	QueryType QueryType              `protobuf:"varint,1,opt,name=query_type,json=queryType,proto3,enum=towerops.agent.QueryType" json:"query_type,omitempty"`
 	Oids      []string               `protobuf:"bytes,2,rep,name=oids,proto3" json:"oids,omitempty"`
 	// Column roots and the ifIndex values to collect from each, on any query
-	// type. Parallel entries in oid_columns and oid_indexes form (root, index)
-	// pairs the agent expands into column.index instance OIDs, skipping index
-	// 0. Empty fields preserve the legacy `oids` representation.
+	// type. Every column root is crossed with every index to form column.index
+	// instance OIDs, appended after `oids` with duplicates dropped; index 0 is
+	// skipped. Either field empty means only `oids` is used.
 	OidColumns    []string `protobuf:"bytes,3,rep,name=oid_columns,json=oidColumns,proto3" json:"oid_columns,omitempty"`
 	OidIndexes    []uint32 `protobuf:"varint,4,rep,packed,name=oid_indexes,json=oidIndexes,proto3" json:"oid_indexes,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -2135,8 +2142,9 @@ type AgentHeartbeat struct {
 	// from "traps off", so absent means old build, the server only treats a
 	// heartbeat that explicitly carries traps_enabled=true and a non-
 	// listening state as a dead listener. `traps_dropped` is the cumulative
-	// queue-full plus spool-full drop count since process start; packets
-	// refused by the rate ceilings are counted separately and are not on the
+	// count of traps lost to a full trap queue or a full result spool since
+	// process start. Packets refused by the agent's trap rate ceilings and
+	// traps that failed to encode are not included and are not on the
 	// heartbeat.
 	TrapsEnabled      bool   `protobuf:"varint,16,opt,name=traps_enabled,json=trapsEnabled,proto3" json:"traps_enabled,omitempty"`
 	TrapListenerState string `protobuf:"bytes,17,opt,name=trap_listener_state,json=trapListenerState,proto3" json:"trap_listener_state,omitempty"`
