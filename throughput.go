@@ -46,6 +46,10 @@ const (
 // a stale duration to the server.
 var throughputFlight = make(chan struct{}, 1)
 
+// iperf3MissingMessage leads every result the agent reports because the
+// iperf3 binary is absent, so the device page names the fix (issue 5849).
+const iperf3MissingMessage = "iperf3 is not installed on the agent host"
+
 // iperf3LookPath is a var so tests can inject a fake or absent binary.
 var iperf3LookPath = exec.LookPath
 
@@ -298,7 +302,7 @@ func measureThroughput(ctx context.Context, cfg throughputConfig, result *pb.Thr
 		return measureThroughputIperf3(ctx, binary, cfg, result)
 	}
 	if cfg.protocol == pb.ThroughputProtocol_THROUGHPUT_PROTOCOL_UDP {
-		return fmt.Errorf("iperf3 not found on agent PATH; UDP throughput tests require it")
+		return errors.New(iperf3MissingMessage + "; UDP throughput tests require it (install the iperf3 package)")
 	}
 	// Fallback (issue #3715): no iperf3 on the host. For TCP jobs the agent
 	// still answers with a real measurement , a raw TCP download against
@@ -396,7 +400,16 @@ func measureThroughputIperf3(ctx context.Context, binary string, cfg throughputC
 		return errors.New("iperf3: unparseable JSON output")
 	}
 	applyIperf3End(doc.End, cfg, result)
+	if result.ThroughputMbps <= 0 {
+		// A run that moved no bytes measured nothing; a 0 Mbps success would
+		// read as a dead link rather than a failed test.
+		return fmt.Errorf("iperf3 transferred no data with %s", throughputAddress(cfg))
+	}
 	return nil
+}
+
+func throughputAddress(cfg throughputConfig) string {
+	return net.JoinHostPort(cfg.target, fmt.Sprint(cfg.port))
 }
 
 // applyIperf3End maps one parsed "end" document onto the result.
@@ -433,7 +446,7 @@ func applyIperf3End(end *iperf3End, cfg throughputConfig, result *pb.ThroughputT
 // protocol wants its own control exchange); it is a best-effort measurement
 // against plain streaming endpoints.
 func measureThroughputTCP(ctx context.Context, cfg throughputConfig, result *pb.ThroughputTestResult) error {
-	address := net.JoinHostPort(cfg.target, fmt.Sprint(cfg.port))
+	address := throughputAddress(cfg)
 	dialer := net.Dialer{Timeout: cfg.connectTimeout}
 	conn, err := dialer.DialContext(ctx, "tcp", address)
 	if err != nil {
@@ -479,9 +492,9 @@ func measureThroughputConn(ctx context.Context, cfg throughputConfig, conn net.C
 		// A silent endpoint is almost always an iperf3 server: its protocol
 		// waits for a control exchange the fallback never sends. Reporting 0
 		// Mbps as a success hid the missing binary behind a false measurement.
-		return fmt.Errorf("no data received from %s: iperf3 not found on agent PATH, "+
-			"and the built-in TCP fallback only measures endpoints that stream data "+
-			"on connect; install iperf3 on the agent host", conn.RemoteAddr())
+		return fmt.Errorf("%s, and %s sent no data to the built-in TCP fallback, "+
+			"which only measures endpoints that stream on connect; install the iperf3 package",
+			iperf3MissingMessage, throughputAddress(cfg))
 	}
 	elapsed := max(time.Since(started), time.Nanosecond)
 	result.ThroughputMbps = throughputMbps(bytesRead, elapsed)

@@ -276,8 +276,42 @@ func TestMeasureThroughputUDPWithoutIperf3Fails(t *testing.T) {
 		bandwidthMbps:  50,
 	}
 	err := measureThroughput(context.Background(), cfg, result)
-	if err == nil || !strings.Contains(err.Error(), "iperf3") {
-		t.Errorf("error = %v, want an iperf3-missing failure", err)
+	if err == nil || !strings.HasPrefix(err.Error(), iperf3MissingMessage) {
+		t.Errorf("error = %v, want it to lead with %q", err, iperf3MissingMessage)
+	}
+}
+
+// Issue 5849: a real iperf3 run whose "end" document carries no bytes in any
+// direction measured nothing. Reporting it as a 0 Mbps success would read as
+// a dead link, so the job fails and says why.
+func TestThroughputIperf3NoDataReportsFailure(t *testing.T) {
+	stubIperf3(t, writeFakeIperf3(t, `{
+		"end": {
+			"streams": [],
+			"sum": {"bits_per_second": 0},
+			"sum_sent": {"bits_per_second": 0, "retransmits": 0},
+			"sum_received": {"bits_per_second": 0}
+		}
+	}`, "", 0))
+	job := &pb.AgentJob{
+		JobId:    "job-tp-nodata",
+		DeviceId: "dev-1",
+		JobType:  pb.JobType_THROUGHPUT_TEST,
+		ThroughputTest: &pb.ThroughputTestJob{
+			Target:          "192.0.2.1",
+			DurationSeconds: 1,
+		},
+	}
+	out := testQueue()
+	executeThroughputJob(context.Background(), job, out)
+
+	result := wantResult[*pb.ThroughputTestResult](t, out, "throughput_test_result", 5*time.Second)
+	if result.Ok {
+		t.Fatalf("an iperf3 run with no data reported ok with %v Mbps", result.ThroughputMbps)
+	}
+	want := "iperf3 transferred no data with 192.0.2.1:5201"
+	if result.ErrorMessage != want {
+		t.Errorf("error_message = %q, want %q", result.ErrorMessage, want)
 	}
 }
 
@@ -472,8 +506,11 @@ func TestThroughputFallbackSilentServerReportsFailure(t *testing.T) {
 	if result.Ok {
 		t.Fatalf("silent server reported ok with %v Mbps", result.ThroughputMbps)
 	}
-	if !strings.Contains(result.ErrorMessage, "iperf3") {
-		t.Errorf("error_message = %q, want it to name iperf3", result.ErrorMessage)
+	if !strings.HasPrefix(result.ErrorMessage, iperf3MissingMessage) {
+		t.Errorf("error_message = %q, want it to lead with %q", result.ErrorMessage, iperf3MissingMessage)
+	}
+	if !strings.Contains(result.ErrorMessage, addr.String()) {
+		t.Errorf("error_message = %q, want it to name the target %s", result.ErrorMessage, addr)
 	}
 }
 
@@ -973,7 +1010,8 @@ func TestMeasureThroughputConnNonpositiveDuration(t *testing.T) {
 	cfg := throughputFallbackConfig()
 	cfg.duration = -time.Nanosecond
 	err := measureThroughputConn(context.Background(), cfg, &throughputScriptConn{}, &pb.ThroughputTestResult{})
-	if err == nil || !strings.Contains(err.Error(), "no data received") {
+	want := iperf3MissingMessage + ", and 192.0.2.1:5201 sent no data"
+	if err == nil || !strings.HasPrefix(err.Error(), want) {
 		t.Fatalf("nonpositive duration reads nothing and must report it: %v", err)
 	}
 }
