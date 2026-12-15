@@ -125,7 +125,11 @@ schema bodies. Cross-language fixtures in `testdata/` and the server's
 `test/fixtures/proto/` check actual message semantics; their producer source
 values are recorded in `proto_interop_test.go` and the server's
 `test/towerops/proto/interop_test.exs`. Binding regeneration does not regenerate
-those fixtures.
+those fixtures. `testdata/go_messages.json` comes from the Go marshaler and the
+server copies it. `testdata/elixir_messages.json` comes from the server's
+`Towerops.Proto.Encode` and is copied here byte for byte from the server's
+`test/fixtures/proto/elixir_messages.json`; never rewrite it from Go, or it
+stops proving that the agent decodes the server's actual bytes.
 
 After upgrades, run the quality gates and exercise the binary against the
 actual Phoenix agent endpoint with disposable credentials. Cover complete
