@@ -232,6 +232,11 @@ func TestCredentialProbeInt32Interop(t *testing.T) {
 func TestServerProducedInteropFixtures(t *testing.T) {
 	// Actual Elixir producer: Towerops.Proto.Encode, with the source structs in
 	// towerops-web/test/towerops/proto/interop_test.exs server_messages/0.
+	// testdata/elixir_messages.json is a byte-for-byte copy of the server's
+	// test/fixtures/proto/elixir_messages.json. Never regenerate it from Go:
+	// proto.Marshal orders oneof fields last and writes empty map values, so a
+	// Go-written file would not prove that Go decodes the server's bytes. When
+	// the server fixture changes, copy the server file here unchanged.
 	// This consumer asserts full message semantics, including absence/defaults,
 	// rather than comparing schemas or round-tripping through a local encoder.
 	fixtures := interopFixtures(t, "elixir_messages")
