@@ -62,3 +62,23 @@ ignore:
     package:
       name: glibc-2.44
       type: apk
+
+  # CVE-2026-146837: catopen(3) accepts LANG entries containing '/' or "..",
+  # so an attacker who controls LANG can make it load a message catalog from
+  # an arbitrary path; a crafted catalog can crash the program or feed
+  # mismatched printf format directives (possible code execution).
+  #
+  # No fixed glibc exists yet: Grype reports no fix version for Wolfi's
+  # glibc 2.44-r38, the newest in wolfi-base.
+  #
+  # Same mitigation as CVE-2026-84243 above. LANG is never attacker-chosen
+  # here: the Dockerfile pins LANG=C/LC_ALL=C, and the ping(8) fallback - the
+  # only glibc-linked binary the agent spawns - runs with the fixed C-locale
+  # environment from pingChildEnv (ping.go). The agent binary itself is
+  # CGO_ENABLED=0 and never calls into glibc. Delete this entry when a fixed
+  # glibc ships in wolfi-base.
+  - vulnerability: CVE-2026-146837
+    reason: LANG is pinned to C in the image and the ping child; agent is CGO-free.
+    package:
+      name: glibc-2.44
+      type: apk
