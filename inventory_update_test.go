@@ -404,6 +404,30 @@ func TestInventoryCapabilitiesExactlyFour(t *testing.T) {
 	}
 }
 
+// Issue 9031: the server may ship a hostname target to a cloud poller only
+// when the poller proves its private-target guard is active. Advertise the
+// capability only in that configuration.
+func TestInventoryCapabilitiesAdvertiseDenyPrivateTargets(t *testing.T) {
+	withDenyPrivateTargets(t, true)
+
+	got := inventoryCapabilities()
+	want := []string{
+		"inventory_update_v1",
+		"result_batch_v1",
+		"result_ack_v1",
+		"snmp_octets_v1",
+		"deny_private_targets_v1",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("inventoryCapabilities() = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("inventoryCapabilities()[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
 func TestInventoryUpdateRefusedDuringDrain(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

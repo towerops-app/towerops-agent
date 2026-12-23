@@ -21,6 +21,7 @@ const (
 	capabilityResultBatch     = "result_batch_v1"
 	capabilityResultAck       = "result_ack_v1"
 	capabilitySNMPOctets      = "snmp_octets_v1"
+	capabilityDenyPrivate     = "deny_private_targets_v1"
 )
 
 // snmpOctetsEnabled records whether the joined server confirmed raw OCTET
@@ -35,12 +36,16 @@ var snmpOctetsEnabled atomic.Bool
 // lane implements run-once; the server then falls back to those frames
 // (issue 208).
 func inventoryCapabilities() []string {
-	return []string{
+	capabilities := []string{
 		capabilityInventoryUpdate,
 		capabilityResultBatch,
 		capabilityResultAck,
 		capabilitySNMPOctets,
 	}
+	if agentRuntimeSettings().DenyPrivateTargets {
+		capabilities = append(capabilities, capabilityDenyPrivate)
+	}
+	return capabilities
 }
 
 // estimatedInventoryDeviceBytes is the initial per-device inventory cost used
