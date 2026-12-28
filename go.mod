@@ -3,7 +3,7 @@ module github.com/towerops-app/towerops-agent
 go 1.27.3
 
 require (
-	github.com/coder/websocket v1.8.16
+	github.com/coder/websocket v1.8.17
 	github.com/gosnmp/gosnmp v1.47.0
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
@@ -17,7 +17,7 @@ require (
 	github.com/bluekeyes/go-gitdiff v0.9.0 // indirect
 	github.com/fatih/color v1.19.0 // indirect
 	github.com/fsnotify/fsnotify v1.9.0 // indirect
-	github.com/go-gremlins/gremlins v0.9.2 // indirect
+	github.com/go-gremlins/gremlins v0.10.2 // indirect
 	github.com/go-viper/mapstructure/v2 v2.4.0 // indirect
 	github.com/hako/durafmt v0.0.0-20210608085754-5c1018a4e16b // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
