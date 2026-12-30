@@ -255,13 +255,19 @@ func (s *Simulator) serveDevice(ctx context.Context, conn net.PacketConn, index 
 			case <-timer.C:
 			}
 		}
+		// Responses is incremented before the write, not after: a loopback
+		// datagram can reach the client and unblock its final assertions
+		// before this goroutine resumes, so counting after WriteTo races
+		// with readers of Stats. The decrement on failure keeps the counter
+		// faithful to packets actually written.
+		s.stats.Responses.Add(1)
 		if _, err := conn.WriteTo(reply, from); err != nil {
+			s.stats.Responses.Add(^uint64(0)) // atomic.Uint64 has no Sub; this is -1
 			s.stats.SendErrors.Add(1)
 			fmt.Fprintf(os.Stderr, "simulator write failed: device=%d peer=%s reply_bytes=%d err=%v\n",
 				index, from, len(reply), err)
 			return
 		}
-		s.stats.Responses.Add(1)
 	}
 }
 
